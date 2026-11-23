@@ -18,6 +18,9 @@ repository root lists every entry point.
 | booleans tracking a lifecycle | `StateMachine` |
 | cleanup needing `await`, or in `deinit` | `withScope` + `scope.acquire(…, release:)` |
 | `DispatchSemaphore` in async code | `AsyncSemaphore` / `AsyncMutex` |
+| `DispatchSemaphore` bridging an async call to a thread that cannot await | `runBlocking(timeout:label:)`; never inside async code |
+| a thread polling with `usleep` until something holds | `pollUntil(timeout:every:)` |
+| a lock kept by a holder that is stuck or abandoned | `RevocableLock`: `withLease(as:)`, `revoke(_:because:)` |
 | `AsyncStream` with default (unbounded) buffering | `Channel(capacity:overflow:)` |
 | unbounded task group over a large collection | `mapConcurrent(_:limit:)` |
 | `while true { do {…} catch { sleep } }` keeping work alive | `Supervisor` |

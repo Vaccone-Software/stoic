@@ -17,6 +17,9 @@ Short on purpose: each rule is one you can check.
 | several booleans tracking a lifecycle                      | `StateMachine`                                        |
 | cleanup in `defer` that needs `await`, or in `deinit`      | `withScope` + `scope.acquire(…, release:)`            |
 | `DispatchSemaphore` around async work                      | `AsyncSemaphore` / `AsyncMutex`                       |
+| `DispatchSemaphore` + a task + a mutex, to answer a caller that cannot await | `runBlocking(timeout:label:) { … }`: bounded even when the pool is starved (design/35) |
+| `while !done { usleep(…) }` on a thread, against `Date()`   | `pollUntil(timeout:every:) { … }`, with a `BlockingClock` a test replaces (design/35) |
+| a lock a stuck holder keeps for ever                       | `RevocableLock`: a holder's lease can be revoked by its supervisor (design/03) |
 | `AsyncStream` with an unbounded buffer                     | `Channel(capacity:overflow:)`                         |
 | a task group with no limit over a big collection           | `mapConcurrent(_:limit:)`                             |
 | a "while true, catch, sleep" loop keeping work alive       | `Supervisor`                                          |

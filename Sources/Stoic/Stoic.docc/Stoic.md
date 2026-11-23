@@ -34,6 +34,12 @@ program beneath runs on virtual time with a fixed seed.
 - ``CancellationCause``
 - ``ExpiringWork``
 
+### Threads that cannot await
+
+- ``runBlocking(timeout:label:backstop:limit:priority:clock:fileID:line:operation:)``
+- ``pollUntil(timeout:every:clock:fileID:line:_:)``
+- ``BlockingClock``
+
 ### Retry
 
 - ``Schedule``
@@ -55,6 +61,7 @@ program beneath runs on virtual time with a fixed seed.
 - ``Racer``
 - ``AsyncSemaphore``
 - ``AsyncMutex``
+- ``RevocableLock``
 - ``SingleFlight``
 - ``Channel``
 
