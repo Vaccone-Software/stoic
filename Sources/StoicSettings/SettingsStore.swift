@@ -268,9 +268,11 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
     /// A test seam: run between a reload's read of the file and its
     /// publication, to put another writer exactly there.
     let betweenReloadAndPublish = Mutex<(@Sendable () -> Void)?>(nil)
+    /// How long a lock is polled for, between tries, by a caller that blocks.
+    static var blockingPollInterval: Duration { .milliseconds(25) }
     /// What ``blockingUpdate(waitingUpTo:_:)`` measures and paces its wait
     /// with: real time. A test seam.
-    let blockingWait = Mutex(BlockingWait.real)
+    let blockingWait = Mutex(BlockingClock.real)
 
     /// Opens the settings at `path`. Never fails because of what is in the
     /// file (a hand-edited file that cannot be read is a ``fileProblem``, not a
@@ -792,9 +794,9 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         }
     }
 
-    /// ``lockWithoutWaiting()``, trying again every ``BlockingWait/pollInterval``
+    /// ``lockWithoutWaiting()``, trying again every ``blockingPollInterval``
     /// for up to `timeout`, on the thread. Real time, for the reason
-    /// ``BlockingWait`` gives.
+    /// `BlockingClock` gives.
     func lockBlocking(waitingUpTo timeout: Duration) throws -> FileLock? {
         guard lock == nil else { return nil }
         let wait = blockingWait.withLock { $0 }
@@ -809,7 +811,7 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
                 recordBusy(waited: waited)
                 throw UpdateError.busy
             }
-            wait.pause(min(BlockingWait.pollInterval, timeout - waited))
+            wait.pause(min(Self.blockingPollInterval, timeout - waited))
         }
     }
 
