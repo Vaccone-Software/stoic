@@ -38,6 +38,8 @@ public enum EventCatalog {
         Entry(name: "attest.service_unavailable", level: .notice, meaning: "Apple's App Attest service could not be reached while attesting; the same key and hash are asked again after retry_in."),
         Entry(name: "attest.unsupported", level: .notice, meaning: "This process cannot use App Attest: the reason (mac, simulator, app-extension, device). Once per attester."),
         Entry(name: "attest.unsupported_client", level: .info, meaning: "A client said it cannot use App Attest: the reason, and whether the gate let it through as a claim."),
+        Entry(name: "blocking.in_task", level: .warning, meaning: "A blocking wait (runBlocking, pollUntil, RevocableLock.acquireBlocking) was made on a task's thread other than the main thread: it holds a thread of the cooperative pool for the whole wait. Reports the call."),
+        Entry(name: "blocking.starved", level: .error, meaning: "runBlocking's work had not begun by its deadline plus the backstop: the cooperative pool (or the ambient executor) gave it no thread. The caller stopped waiting and the work never runs. Reports the timeout, the backstop and how many calls under the label are outstanding."),
         Entry(name: "breaker.closed", level: .info, meaning: "A circuit breaker closed: its probes succeeded, or it was forced closed."),
         Entry(name: "breaker.defect", level: .error, meaning: "A call through a breaker failed with a defect: a bug, not counted against the dependency."),
         Entry(name: "breaker.half_open", level: .info, meaning: "A circuit breaker's open period ended; it admits probe calls."),
