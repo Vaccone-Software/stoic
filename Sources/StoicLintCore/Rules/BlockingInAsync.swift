@@ -179,6 +179,19 @@ final class BlockingInAsyncRule: RuleVisitor {
     }
 
     private func checkFreeFunction(_ name: String, _ call: FunctionCallExprSyntax) {
+        // Stoic's bridges for threads that cannot await (design/35), known by
+        // their first label: another `runBlocking` is somebody else's.
+        if name == "runBlocking" || name == "pollUntil" {
+            guard call.arguments.first?.label?.text == "timeout" else { return }
+            reporter.report(
+                .blockingInAsync, at: call,
+                message:
+                    "`\(name)` blocks its thread for the whole wait: inside async code, a thread of the cooperative pool, which what it waits for may need.",
+                fixIt: name == "runBlocking"
+                    ? "`await` the work directly, under `withTimeout`"
+                    : "`await` what changes the condition, or loop on `try await Ambient.sleep(for:)` under `withTimeout`")
+            return
+        }
         // The C functions take one unlabeled argument; `sleep(for:)` and
         // friends are somebody's async API.
         guard name == "sleep" || name == "usleep", call.arguments.count == 1,
@@ -210,6 +223,15 @@ final class BlockingInAsyncRule: RuleVisitor {
             } else if let module = base.referencedName, ["Darwin", "Glibc", "Musl", "Foundation"].contains(module) {
                 checkFreeFunction(name, call)
             }
+        case "acquireBlocking":
+            reporter.report(
+                .blockingInAsync, at: call,
+                message:
+                    "`acquireBlocking` parks a thread of the cooperative pool inside async code; the holder it waits for may need that thread.",
+                fixIt: "use `try await acquire(as:timeout:)` or `withLease(as:)`")
+        case "runBlocking", "pollUntil":
+            // `Stoic.runBlocking(timeout:)`, as a module is named.
+            if base.referencedName == "Stoic" { checkFreeFunction(name, call) }
         case "sync":
             guard call.arguments.allSatisfy({ ["execute", "flags", nil].contains($0.label?.text) }),
                 call.hasClosure || call.argument(labeled: "execute") != nil,

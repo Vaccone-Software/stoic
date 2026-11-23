@@ -53,9 +53,10 @@ let attributes = try await abandoningAfter(.seconds(2), label: "stat") {
 | an inner timeout is longer than the outer deadline    | The outer deadline wins                                                                   |
 | every slot for a label is held by abandoned work      | New calls are refused with `.abandonmentLimit`                                            |
 | the Mac sleeps past the deadline                      | The deadline fires on wake                                                                |
+| a thread needs an async answer and the pool is full   | `runBlocking` stops waiting at its timeout plus a backstop; the work never runs           |
 
-The full contract, with every case, is `design/01-time-and-deadlines.md` in
-the repository.
+The full contracts, with every case, are `design/01-time-and-deadlines.md` and
+`design/35-blocking.md` in the repository.
 
 ## The API
 
@@ -65,3 +66,5 @@ the repository.
 - ``abandoningAfter(_:label:limit:clock:qos:fileID:line:operation:)``
 - ``CancellationCause``
 - ``ExpiringWork``
+- ``runBlocking(timeout:label:backstop:limit:priority:clock:fileID:line:operation:)``
+- ``pollUntil(timeout:every:clock:fileID:line:_:)``

@@ -373,7 +373,7 @@ It counts *real* time, by the monotonic clock, and not the ambient clock: a
 synchronous caller cannot await the ambient clock's `sleep`, and a test clock
 does not advance while a thread is blocked, so a wait counted on it would never
 end. (The cost is that a test of the wait itself cannot be driven by `TestClock`;
-the wait is a value (`BlockingWait`) that a test stands in for, with a pause that
+the wait is a value (`BlockingClock`, design/35) that a test stands in for, with a pause that
 advances made-up time and hands the lock over, and one test runs the real wait
 for 120 ms.) A cancelled calling task leaves with `CancellationError`, checked
 before each try (so a task cancelled before it began does not take a free lock
@@ -561,7 +561,7 @@ a real one would; one test runs the watch on the real file system, where the
 platform's own mechanism (kqueue or inotify) delivers a create, a write in place
 and a save by rename, and waits on the store's own value, never on a sleep. The synchronous wait
 (`blockingUpdate`) cannot be driven by a test clock, so its test seam is a value
-(`BlockingWait`: a made-up time and a pause that hands the lock over), and one test
+(`BlockingClock`: a made-up time and a pause that hands the lock over), and one test
 runs the real wait for 120 ms to see that it ends at its timeout. A replacement of
 an unusable file is crashed at every operation: the broken file or the new one,
 whole, and never the new one without the person's bytes beside it. A stream of

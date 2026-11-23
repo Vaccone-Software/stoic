@@ -240,7 +240,7 @@ them on.
 **Fault points (buggify).** Scheduling explores orderings; it cannot make a
 finalizer slow or a retry attempt late. So Stoic's primitives carry named
 fault points where timing decides the path — `semaphore.arriving`,
-`admission.arriving`, `singleflight.arriving`, `channel.send`,
+`admission.arriving`, `lease.arriving`, `singleflight.arriving`, `channel.send`,
 `slot.deliver`, `scope.finalizer`, `statemachine.work`, `service.start`,
 `supervisor.child`, `retry.attempt`.
 Under simulation (`faults: .standard`) each site is switched on for a

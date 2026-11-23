@@ -227,7 +227,7 @@ private nonisolated(nonsending) func abandonable<R: Sendable, Failure: Error>(
 
 /// Why a cancelled caller was cancelled, in a rejection's words: an
 /// enclosing deadline is a deadline, anything else is cancellation.
-private func cancellationReason() -> Rejection.Reason {
+func cancellationReason() -> Rejection.Reason {
     CancellationCause.current == .deadline ? .deadlineExceeded : .cancelled
 }
 

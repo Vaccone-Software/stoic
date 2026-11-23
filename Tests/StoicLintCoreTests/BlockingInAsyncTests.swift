@@ -201,5 +201,33 @@ struct BlockingInAsyncTests {
             """
         #expect(rules(in: source) == [])
     }
+
+    @Test func stoicsBlockingWaitsAreFlaggedInAsyncCode() {
+        let source = """
+            func f() async throws {
+                _ = try runBlocking(timeout: .seconds(1), label: "x") { await work() }
+                _ = pollUntil(timeout: .seconds(1), every: .milliseconds(50)) { done() }
+                _ = try lock.acquireBlocking(as: "ear", timeout: .seconds(1))
+                _ = try Stoic.runBlocking(timeout: .seconds(1), label: "x") { await work() }
+            }
+            """
+        #expect(rules(in: source) == Array(repeating: blocking, count: 4))
+    }
+
+    /// Where they belong, and what only shares their name.
+    @Test func blockingWaitsOutsideAsyncCodeAndOtherFunctionsOfTheirNameAreNot() {
+        let source = """
+            func f() throws {
+                _ = try runBlocking(timeout: .seconds(1), label: "x") { await work() }
+                queue.async { _ = try lock.acquireBlocking(as: "ear", timeout: .seconds(1)) }
+            }
+            func g() async {
+                queue.async { _ = pollUntil(timeout: .seconds(1), every: .milliseconds(50)) { done() } }
+                Programs.runBlocking(command, timeout: .seconds(1))
+                runBlocking { work() }
+            }
+            """
+        #expect(rules(in: source) == [])
+    }
 }
 #endif

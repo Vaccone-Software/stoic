@@ -24,8 +24,8 @@ final class FakeTime: Sendable {
         onPause.withLock { $0 = action }
     }
 
-    var wait: BlockingWait {
-        BlockingWait(
+    var wait: BlockingClock {
+        BlockingClock(
             now: { self.state.withLock { $0.now } },
             pause: { duration in
                 let count = self.state.withLock { state -> Int in

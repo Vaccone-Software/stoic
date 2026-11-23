@@ -60,6 +60,22 @@ public final class AsyncSemaphore: Sendable {
 }
 public final class AsyncMutex: Sendable { public func withLock<R, Failure>(…) async throws(PolicyError<Failure>) -> R }
 
+// One holder at a time, holding a lease a supervisor can take back.
+public final class RevocableLock: Sendable {
+    public struct Lease: Sendable, Hashable { public let holder: String }
+    public struct Holding: Sendable { public let lease: Lease; public let since: AnyClock.Instant; public let heldFor: Duration }
+    public init(label: String, livenessClock: AnyClock? = nil)      // nil: Ambient.livenessClock
+    public func acquire(as holder: String, timeout: Duration? = nil) async throws(Rejection) -> Lease
+    public func acquireBlocking(as holder: String, timeout: Duration, clock: BlockingClock = .real) throws(Rejection) -> Lease
+    public func withLease<R, Failure: Error>(as holder: String, timeout: Duration? = nil,
+                                             _ body: (Lease) async throws(Failure) -> R) async throws(PolicyError<Failure>) -> R
+    public func release(_ lease: Lease)                            // a lease that no longer holds: nothing
+    @discardableResult public func revoke(_ lease: Lease, because reason: String) -> Bool
+    public func holds(_ lease: Lease) -> Bool
+    public var holding: Holding? { get }
+    public var waiterCount: Int { get }
+}
+
 // Concurrent callers for the same key share one execution.
 public final class SingleFlight<Key: Hashable & Sendable, Value: Sendable, Failure: Error>: Sendable {
     public func run(_ key: Key, operation: @escaping @concurrent @Sendable () async throws(Failure) -> Value) async throws(PolicyError<Failure>) -> Value
@@ -168,6 +184,42 @@ a fork) do not, since nothing waits for them as for a child. A hand-written
 `Task {}` copies task-locals, so it counts. `AsyncMutex` is the
 one-permit form: the cure for actor reentrancy's check–await–act race.
 
+**RevocableLock.** `AsyncMutex` holds for exactly the length of a body,
+which is what makes it safe, and what a resource shared with abandonable work
+cannot live with: work given up on at its deadline keeps running, and keeps
+the mutex, until it returns, which may be never. Lodestar's GPU met it: two
+users evaluated on it unaware of each other, the editor's generations
+overran and were abandoned still running, and the editor refused every
+question for as long as the app ran, up to 50 minutes. So a holder here is handed
+a `Lease`, a value, and whoever supervises the holder can `revoke` it: the
+next waiter is handed the lock in the same critical section, and the stuck
+holder's own `release`, if it ever comes, does nothing (`lease.stale_release`,
+`revoked: true`). A second release of a lease that was released is the same
+no-op (`revoked: false`, at debug level). Revocation ends mutual exclusion
+with the revoked holder on purpose, since it may still be running: revoke
+only work that has been abandoned, have a holder that might be revoked ask
+`holds(lease)` before it commits, and where overlap is never acceptable use
+`AsyncMutex`, which cannot be revoked and whose `withLock` is unchanged.
+
+Waiting is the semaphore's, one line for async and blocking waiters alike:
+strict FIFO counted from arrival (an async waiter on its way to the queue
+keeps its place, with the same `Arrivals` bookkeeping and the fault point
+`lease.arriving`); a waiter that is cancelled, or whose `timeout` on the
+ambient clock or `Deadline.current` passes, leaves without the lease and
+never takes it from the one behind (`lease.rejected`); an enclosing deadline's
+cancellation is `.deadlineExceeded`. `acquireBlocking` is for a thread that may
+block, a Dispatch queue of the caller's own: it queues in the critical
+section that gives it its place, and its wait is bounded by `timeout` of real
+time (`BlockingClock`, design/35), since a blocked thread can neither be
+cancelled nor wait on a test clock; it is refused at once from a task already
+cancelled, and reported as `blocking.in_task` from a pool thread. The thrown
+type is `Rejection` (`PolicyError` for `withLease`, whose body may fail).
+`holding` says who holds, since when and for how long on the liveness clock
+(a Mac asleep is not a holder stuck), for the supervisor that decides; it is
+not automatic, because only the supervisor knows the holder was abandoned.
+`withLease` reports `lease.reentrant` in debug builds when its holder asks
+again.
+
 **SingleFlight.** The flight owns the operation. Callers leave with a
 rejection (`cancelled` or `deadlineExceeded`) when they stop waiting; the
 operation is cancelled only when the last caller leaves, and the key is
@@ -233,6 +285,14 @@ that keeps the promise, and the lint rule against
 | a permit frees while a waiter is on its way to the queue              | The waiter keeps its place: the permit is kept for it, and a newcomer queues behind it                                                                                                                           |
 | a waiter on its way to the queue is cancelled                         | It leaves without a permit; the waiters it held up are let through at once                                                                                                                                       |
 | a body inside `withPermit` throws                                     | Permit returned; error passed through as `.failed`                                                                                                                                                               |
+| a lease holder is stuck and its supervisor revokes it                  | The next waiter is handed the lock at once; `lease.revoked` (holder, held for, why, who is next); `holds` is false for the old lease                                    |
+| a revoked lease holder releases late                                  | Nothing: the new holder keeps the lock; `lease.stale_release` with `revoked: true`                                                                               |
+| a lease is released twice                                             | The second release does nothing; `lease.stale_release` with `revoked: false`                                                                                     |
+| a lease waiter is cancelled while queued                              | Removed; never holds the lease; `.cancelled`; `lease.rejected`                                                                                                   |
+| a lease waiter's timeout passes while queued                          | Removed; `.deadlineExceeded`; the lock goes to the next waiter, or stays free                                                                                    |
+| a lease frees while a waiter is on its way to the queue               | The waiter keeps its place: the lock is kept for it, and a newcomer queues behind it                                                                             |
+| a blocking lease waiter's timeout passes                              | It leaves the queue: `.deadlineExceeded`, `lease.rejected`; the waiter behind it is next                                                                         |
+| async and blocking lease waiters queue together                       | One line, first in, first out, whichever way each waits                                                                                                          |
 | two single-flight waiters, the first cancels                          | The operation continues for the second                                                                                                                                                                           |
 | every single-flight waiter cancels                                    | The operation is cancelled                                                                                                                                                                                       |
 | a higher-priority caller joins a single flight                        | The shared operation is escalated to that priority (SE-0462); it is never lowered when that caller leaves                                                                                                        |
@@ -241,7 +301,8 @@ that keeps the promise, and the lint rule against
 
 `slot.superseded`, `slot.superseded_late`, `race.won` (index, latency),
 `race.all_failed`, `map.failed`, `hedge.started` (attempt), `hedge.won`, `semaphore.rejected`,
-`semaphore.reentrant`, `singleflight.joined`, `singleflight.abandoned`,
+`semaphore.reentrant`, `lease.rejected`, `lease.revoked`, `lease.stale_release`,
+`lease.reentrant`, `singleflight.joined`, `singleflight.abandoned`,
 `channel.dropped`.
 
 Considered and not built: `slot.dropped` and `slot.stragglers` (a slot has
@@ -263,6 +324,10 @@ the waits that matter, and `Diagnostics` shows the queue).
 - `race` and `hedge`: no child is running when the function returns (checked
   by the test kit's task ledger), under seeded random completion orders.
 - `SingleFlight` reference-counting model test.
+- `RevocableLock` against a reference model: async and blocking waiters in one
+  line, random cancellations, timeouts, releases, revocations and stale
+  releases, compared at every step; and tasks and threads racing for it, with
+  one lease at a time and no lost wake-up.
 
 ## Non-goals
 
