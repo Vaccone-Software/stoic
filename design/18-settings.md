@@ -369,10 +369,11 @@ omitted; zero tries once, as `update` does), then throws `.busy`. **It blocks th
 calling thread for as long as it waits, and must not be called on the main actor
 in new code**: use `coordinatedUpdate` wherever the caller can `await`. The wait
 is bounded, and is as long as the other writer holds the lock (one small write).
-It counts *real* time, by the monotonic clock, and not the ambient clock: a
-synchronous caller cannot await the ambient clock's `sleep`, and a test clock
-does not advance while a thread is blocked, so a wait counted on it would never
-end. (The cost is that a test of the wait itself cannot be driven by `TestClock`;
+It is `pollUntil` (design/35), so a call from a thread of the cooperative pool
+is reported as `blocking.in_task`. It counts *real* time, by the monotonic
+clock, and not the ambient clock: a synchronous caller cannot await the ambient
+clock's `sleep`, and a test clock does not advance while a thread is blocked, so
+a wait counted on it would never end. (The cost is that a test of the wait itself cannot be driven by `TestClock`;
 the wait is a value (`BlockingClock`, design/35) that a test stands in for, with a pause that
 advances made-up time and hands the lock over, and one test runs the real wait
 for 120 ms.) A cancelled calling task leaves with `CancellationError`, checked
