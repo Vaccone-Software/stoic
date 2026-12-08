@@ -437,6 +437,34 @@ struct XPCPeerTests {
         }
     }
 
+    @Test(.failureMode("design/25", "the service answers that it is exiting as the app ends the run"))
+    func aRunThatAnswersExitingIsEndingBeforeThePeerActsOnIt() async throws {
+        let executor = HoldingExecutor()
+        try await withRig(
+            policy: XPCPeerPolicy(endGrace: .seconds(10)), host: XPCHostPolicy(idleExit: .seconds(10)), exitLag: .seconds(3),
+            peerExecutor: executor
+        ) { (rig) async throws in
+            _ = try await rig.peer.call(Probe.echo, "first")
+            await rig.advance(by: .seconds(10))
+            await eventually { rig.events.count("xpc.idle_exit") == 1 }
+            // The peer's own tasks wait: what it decided on the "exiting"
+            // answer, it decided then.
+            executor.hold()
+            let call = rig.start(Probe.echo, "second")
+            await eventually { rig.events.count("retry.attempt_failed") == 1 }
+            #expect(rig.peer.isEnding, "the answer moved the run to ending, its end asked in the same step")
+            let peer = rig.peer
+            let end = Task { await peer.end(reason: "reload") }
+            await eventually { rig.peer.isEnding }
+            executor.release()
+            #expect(try await rig.value(of: call) == "second")
+            #expect(await end.value == .exited)
+            let ended = try #require(rig.events.events(named: "xpc.run_ended").first)
+            #expect(ended.text("reason") == "the service is exiting", "the exit was the service's, not the app's")
+            #expect(rig.service.runs == 2)
+        }
+    }
+
     @Test(.failureMode("design/25", "a second peer is made for the same service"))
     func aSecondPeerForOneServiceIsReported() async throws {
         let events = RecordingInstrumentation()

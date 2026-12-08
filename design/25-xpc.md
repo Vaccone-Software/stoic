@@ -288,6 +288,7 @@ that session's handlers.
 | the reply's failure and the session's end arrive in either order | one loss: one `xpc.run_lost`, every waiting call failed once                             |
 | a call is made while an ended run is still exiting               | it waits for the run to be gone, then reaches a new run                                  |
 | a request reaches a run that has decided to exit                 | it is refused, never executed, and resent to the next run                                |
+| the service answers that it is exiting as the app ends the run | the run is ending from that answer, and nothing more is sent to it; the app's end joins the service's own, which `xpc.run_ended` reports |
 | a new session reaches a process that is exiting | its handshake is answered "exiting", with its pid; the peer waits for it to go, then starts the next |
 | many calls arrive while no run is live                           | one session, one handshake                                                               |
 | the caller's deadline is shorter than the handshake              | that caller fails at its deadline; the handshake goes on for the others                  |

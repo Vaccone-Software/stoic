@@ -167,6 +167,50 @@ func makeHost(_ control: Control, build: String, policy: XPCHostPolicy) -> XPCHo
     return host
 }
 
+/// A task executor that runs its jobs in order until it is told to hold
+/// them: the peer's own tasks (its handshakes, its ends) made to wait while
+/// the test looks at what the peer did synchronously.
+final class HoldingExecutor: TaskExecutor, Sendable {
+    private struct State {
+        var held: [UnownedJob] = []
+        var holding = false
+    }
+
+    private let state = Mutex(State())
+    private let queue = DispatchQueue(label: "test.holding-executor")
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        let runNow = state.withLock { state -> Bool in
+            if !state.holding { return true }
+            state.held.append(job)
+            return false
+        }
+        if runNow { run(job) }
+    }
+
+    func hold() {
+        state.withLock { $0.holding = true }
+    }
+
+    /// Runs every job held so far, and every job after at once.
+    func release() {
+        let held = state.withLock { state -> [UnownedJob] in
+            state.holding = false
+            defer { state.held = [] }
+            return state.held
+        }
+        for job in held { run(job) }
+    }
+
+    private func run(_ job: UnownedJob) {
+        let executor = unsafe asUnownedTaskExecutor()
+        // unsafe: each job is run exactly once, on this executor, as the
+        // runtime requires of every executor.
+        queue.async { unsafe job.runSynchronously(on: executor) }
+    }
+}
+
 /// A peer over a simulated service, on a test clock.
 struct Rig {
     let clock: TestClock
@@ -249,6 +293,7 @@ func withRig(
     host hostPolicy: XPCHostPolicy = XPCHostPolicy(watchdogGrace: .seconds(1)),
     exitLag: Duration = .zero,
     permitsKill: Bool = true,
+    peerExecutor: (any TaskExecutor)? = nil,
     _ body: (Rig) async throws -> Void
 ) async throws {
     let clock = TestClock()
@@ -258,7 +303,9 @@ func withRig(
         let service = XPCSimulatedService(exitLag: exitLag, permitsKill: permitsKill) {
             makeHost(control, build: hostBuild, policy: hostPolicy)
         }
-        let peer = XPCPeer(service: "xpc.tests", build: build, policy: policy, transport: service)
+        let peer = await withAmbient({ $0.taskExecutor = peerExecutor ?? $0.taskExecutor }) {
+            XPCPeer(service: "xpc.tests", build: build, policy: policy, transport: service)
+        }
         defer {
             peer.shutdown()
             control.pause.open()

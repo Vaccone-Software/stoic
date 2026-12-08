@@ -571,19 +571,23 @@ public final class XPCPeer: Sendable {
     }
 
     /// The service said its run is exiting: it is ending, by its own choice.
+    /// As in `end(_:reason:byApp:)`, the ask and the move to ending are one
+    /// step under the peer's lock; only the escalation waits for a task.
     private func exiting(_ run: RunState) {
-        let ending = state.withLock { state -> Bool in
+        let now = ambient.clock.now
+        let outcome = state.withLock { state -> Gate<XPCEndResult>? in
             switch state.phase {
             case .starting(let current), .running(let current):
-                guard current === run else { return false }
+                guard current === run else { return nil }
                 state.phase = .ending(run)
-                return true
+                let (outcome, first) = run.askToEnd(reason: "the service is exiting", byApp: false, at: now)
+                return first ? outcome : nil
             default:
-                return false
+                return nil
             }
         }
-        guard ending else { return }
-        background { [self] in _ = await self.end(run, reason: "the service is exiting", byApp: false) }
+        guard let outcome else { return }
+        background { [self] in outcome.open(await escalate(run)) }
     }
 
     /// The run is gone: the first sign of it wins, and every call still
