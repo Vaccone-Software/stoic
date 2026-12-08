@@ -296,9 +296,12 @@ public actor AppAttester {
 
     /// The steps of design/29's Enrolment, each written before the next.
     private func steps(until deadline: AnyClock.Instant, progress: EnrolmentProgress) async throws(AppAttestError) -> EnrolmentProgress.Enrolled {
-        var record = try readRecord()
-        let startingKey = record?.phase == .refused ? nil : record?.key
-        var keysTried = startingKey != nil && record?.phase != .enrolled ? 1 : 0
+        var stage = try readRecord()
+        let startingKey = stage?.key
+        var keysTried = switch stage {
+        case .generated, .attesting, .attested: 1
+        case .enrolled, .refused, nil: 0
+        }
         var backoff = policy.unavailableBackoff.makeStepper(random: ambient.random.generator())
         let backoffStarted = ambient.clock.now
         var systemFailures = 0
@@ -311,7 +314,7 @@ public actor AppAttester {
         }
         while true {
             if Task.isCancelled { throw progress.timedOut }
-            guard let current = record else {
+            guard let current = stage else {
                 guard keysTried < policy.keysPerEnrolment else {
                     AppAttestEvents.keyRefused(account: account)
                     progress.held(until: refusalEnds(), error: .keyRefused)
@@ -320,39 +323,37 @@ public actor AppAttester {
                 }
                 keysTried += 1
                 let key = try await generateKey()
-                record = .generated(key)
-                try write(.generated(key))
+                stage = .generated(key: key)
+                try write(.generated(key: key))
                 continue
             }
-            guard let key = current.key ?? (current.phase == .refused ? "" : nil) else { record = nil; continue }
-            switch current.phase {
-            case .enrolled:
+            switch current {
+            case .enrolled(let key):
                 return done(key)
 
-            case .refused:
+            case .refused(let code, let until):
                 let now = ambient.wallClock.now
-                if let until = current.until, now < until, now.duration(to: until) <= policy.refusedRetryAfter {
-                    let error: AppAttestError = current.code == "key_refused" ? .keyRefused : .enrolmentRefused(code: current.code ?? "")
+                if now < until, now.duration(to: until) <= policy.refusedRetryAfter {
+                    let error: AppAttestError = code == "key_refused" ? .keyRefused : .enrolmentRefused(code: code)
                     progress.held(until: ambient.clock.now.advanced(by: now.duration(to: until)), error: error)
                     throw error
                 }
                 try deleteRecord()
-                record = nil
+                stage = nil
 
-            case .generated:
-                let next = AppAttestRecord.attesting(key, try await enrolmentChallenge(), at: ambient.wallClock.now)
+            case .generated(let key):
+                let next = AppAttestRecord.Stage.attesting(key: key, challenge: try await enrolmentChallenge(), at: ambient.wallClock.now)
                 try write(next)
-                record = next
+                stage = next
 
-            case .attesting:
-                guard let challenge = current.heldChallenge, let arrived = current.challengeAt else { record = nil; continue }
+            case .attesting(let key, let challenge, let arrived):
                 // Measured by the wall clock from the arrival on record: the
                 // record outlives the process. A wrong clock costs at worst a
                 // server refusal of an expired challenge.
                 if arrived.duration(to: ambient.wallClock.now) > challenge.lifetime {
-                    let next = AppAttestRecord.attesting(key, try await enrolmentChallenge(), at: ambient.wallClock.now)
+                    let next = AppAttestRecord.Stage.attesting(key: key, challenge: try await enrolmentChallenge(), at: ambient.wallClock.now)
                     try write(next)
-                    record = next
+                    stage = next
                     continue
                 }
                 let hash = Array(SHA256.hash(data: challenge.bytes))
@@ -365,16 +366,16 @@ public actor AppAttester {
                 switch result {
                 case .success(let attestation):
                     progress.reached()
-                    let next = AppAttestRecord.attested(key, challenge, attestation: Array(attestation))
+                    let next = AppAttestRecord.Stage.attested(key: key, challenge: challenge, attestation: Array(attestation))
                     try write(next)
-                    record = next
+                    stage = next
                 case .failure(let error):
                     switch DeviceCheckFailure(error) {
                     case .invalidKey:
                         // Spent: already attested (a crash after `attestKey`),
                         // or rejected. A new key, within keysPerEnrolment.
                         try deleteRecord()
-                        record = nil
+                        stage = nil
                     case .serverUnavailable:
                         progress.unreachable()
                         // The same key and hash, after the backoff, while the
@@ -402,8 +403,7 @@ public actor AppAttester {
                     }
                 }
 
-            case .attested:
-                guard let challenge = current.heldChallenge, let attestation = current.heldAttestation else { record = nil; continue }
+            case .attested(let key, let challenge, let attestation):
                 let first: AppAttestChallenge?
                 do throws(AppAttestServerError) {
                     first = try await server.enrol(AppAttestKeyID(base64: key), attestation: attestation, challenge: challenge)
@@ -413,7 +413,7 @@ public actor AppAttester {
                         // The attestation names that challenge, and the key
                         // cannot be attested again: a new key.
                         try deleteRecord()
-                        record = nil
+                        stage = nil
                         continue
                     case .refused(let code):
                         try deleteRecord()
@@ -424,7 +424,7 @@ public actor AppAttester {
                         throw .serverUnavailable(decision)
                     }
                 }
-                try write(.enrolled(key))
+                try write(.enrolled(key: key))
                 if let first { firstRequestChallenge = (first, ambient.clock.now) }
                 return done(key)
             }
@@ -510,14 +510,14 @@ public actor AppAttester {
     /// The record on file, or `nil`: none, one that does not decode or lacks
     /// what its phase needs, or one naming a key this process found dead.
     /// A locked store throws, and is never a reason to generate a key.
-    private func readRecord() throws(AppAttestError) -> AppAttestRecord? {
-        guard let record = try storedRecord() else { return nil }
-        if let key = record.key, deadKeys.contains(key) { return nil }
-        return record
+    private func readRecord() throws(AppAttestError) -> AppAttestRecord.Stage? {
+        guard let stage = try storedRecord() else { return nil }
+        if let key = stage.key, deadKeys.contains(key) { return nil }
+        return stage
     }
 
     /// The record as stored, whatever key it names; `nil` as for ``readRecord()``.
-    private func storedRecord() throws(AppAttestError) -> AppAttestRecord? {
+    private func storedRecord() throws(AppAttestError) -> AppAttestRecord.Stage? {
         let data: Data?
         do throws(SecretStoreError) {
             data = try secrets.get(recordKey)
@@ -533,17 +533,17 @@ public actor AppAttester {
         } catch {
             return nil
         }
-        return decoded.isComplete ? decoded : nil
+        return decoded.stage
     }
 
     /// Deletes the record if it is `key`'s: a record another enrolment wrote
     /// since is not this key's to delete.
     private func deleteRecord(ifItNames key: AppAttestKeyID) throws(AppAttestError) {
-        if let record = try storedRecord(), record.key == key.base64 { try deleteRecord() }
+        if try storedRecord()?.key == key.base64 { try deleteRecord() }
     }
 
-    private func write(_ record: AppAttestRecord) throws(AppAttestError) {
-        let data = try record.encoded()
+    private func write(_ stage: AppAttestRecord.Stage) throws(AppAttestError) {
+        let data = try AppAttestRecord(stage).encoded()
         do throws(SecretStoreError) {
             try secrets.set(data, for: recordKey)
         } catch {

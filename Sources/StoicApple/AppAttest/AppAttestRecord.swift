@@ -18,6 +18,22 @@ struct AppAttestRecord: Codable, Equatable, Sendable {
         case generated, attesting, attested, enrolled, refused
     }
 
+    /// A phase with what it holds: the record as the attester reads it.
+    enum Stage: Equatable, Sendable {
+        case generated(key: String)
+        case attesting(key: String, challenge: AppAttestChallenge, at: Moment)
+        case attested(key: String, challenge: AppAttestChallenge, attestation: [UInt8])
+        case enrolled(key: String)
+        case refused(code: String, until: Moment)
+
+        var key: String? {
+            switch self {
+            case .generated(let key), .attesting(let key, _, _), .attested(let key, _, _), .enrolled(let key): key
+            case .refused: nil
+            }
+        }
+    }
+
     var v = 1
     var phase: Phase
     var key: String?
@@ -28,42 +44,34 @@ struct AppAttestRecord: Codable, Equatable, Sendable {
     var until: Moment?
     var code: String?
 
-    static func generated(_ key: String) -> Self { Self(phase: .generated, key: key) }
-
-    static func attesting(_ key: String, _ challenge: AppAttestChallenge, at moment: Moment) -> Self {
-        Self(phase: .attesting, key: key, challenge: Data(challenge.bytes).base64EncodedString(),
-             lifetime: challenge.lifetime.components.seconds, challengeAt: moment)
+    /// The record's stage, or `nil` if it lacks what its phase needs: such a
+    /// record is treated as absent (its key, if any, cannot be used without it).
+    var stage: Stage? {
+        guard v == 1 else { return nil }
+        switch phase {
+        case .generated:
+            return key.map { .generated(key: $0) }
+        case .attesting:
+            guard let key, let challenge = heldChallenge, let challengeAt else { return nil }
+            return .attesting(key: key, challenge: challenge, at: challengeAt)
+        case .attested:
+            guard let key, let challenge = heldChallenge, let attestation = heldAttestation else { return nil }
+            return .attested(key: key, challenge: challenge, attestation: attestation)
+        case .enrolled:
+            return key.map { .enrolled(key: $0) }
+        case .refused:
+            guard let code, let until else { return nil }
+            return .refused(code: code, until: until)
+        }
     }
 
-    static func attested(_ key: String, _ challenge: AppAttestChallenge, attestation: [UInt8]) -> Self {
-        Self(phase: .attested, key: key, challenge: Data(challenge.bytes).base64EncodedString(),
-             lifetime: challenge.lifetime.components.seconds, attestation: Data(attestation).base64EncodedString())
-    }
-
-    static func enrolled(_ key: String) -> Self { Self(phase: .enrolled, key: key) }
-
-    static func refused(code: String, until: Moment) -> Self { Self(phase: .refused, until: until, code: code) }
-
-    /// The challenge it holds, if it holds one that decodes.
-    var heldChallenge: AppAttestChallenge? {
+    private var heldChallenge: AppAttestChallenge? {
         guard let challenge, let bytes = Data(base64Encoded: challenge), let lifetime else { return nil }
         return AppAttestChallenge(bytes: Array(bytes), lifetime: .seconds(lifetime))
     }
 
-    var heldAttestation: [UInt8]? {
+    private var heldAttestation: [UInt8]? {
         attestation.flatMap { Data(base64Encoded: $0) }.map(Array.init)
-    }
-
-    /// Whether the record has what its phase needs. A record that does not
-    /// is treated as absent (its key, if any, cannot be used without it).
-    var isComplete: Bool {
-        guard v == 1 else { return false }
-        switch phase {
-        case .generated, .enrolled: return key != nil
-        case .attesting: return key != nil && heldChallenge != nil && challengeAt != nil
-        case .attested: return key != nil && heldChallenge != nil && heldAttestation != nil
-        case .refused: return until != nil && code != nil
-        }
     }
 
     /// The record's JSON. A moment outside RFC 3339's years (a wall clock
@@ -73,6 +81,25 @@ struct AppAttestRecord: Codable, Equatable, Sendable {
             return try JSONEncoder().encode(self)
         } catch {
             throw .keychain(.invalidValue)
+        }
+    }
+}
+
+extension AppAttestRecord {
+    init(_ stage: Stage) {
+        switch stage {
+        case .generated(let key):
+            self.init(phase: .generated, key: key)
+        case .attesting(let key, let challenge, let moment):
+            self.init(phase: .attesting, key: key, challenge: Data(challenge.bytes).base64EncodedString(),
+                      lifetime: challenge.lifetime.components.seconds, challengeAt: moment)
+        case .attested(let key, let challenge, let attestation):
+            self.init(phase: .attested, key: key, challenge: Data(challenge.bytes).base64EncodedString(),
+                      lifetime: challenge.lifetime.components.seconds, attestation: Data(attestation).base64EncodedString())
+        case .enrolled(let key):
+            self.init(phase: .enrolled, key: key)
+        case .refused(let code, let until):
+            self.init(phase: .refused, until: until, code: code)
         }
     }
 }
