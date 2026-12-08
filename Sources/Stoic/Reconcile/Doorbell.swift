@@ -4,24 +4,29 @@ internal import Synchronization
 /// next due instant, and a trigger rings it so it looks again.
 ///
 /// A ring with nobody waiting is kept, so the next wait returns at once:
-/// a trigger that arrives while the loop is busy is never lost.
+/// a trigger that arrives while the loop is busy is never lost. It has one
+/// waiter at a time; a second concurrent wait is a precondition failure.
 final class Doorbell: Sendable {
+    private enum Bell {
+        case quiet
+        case rung
+        case waiting(UInt64, CheckedContinuation<Void, Never>)
+    }
+
     private struct State {
-        var rung = false
-        var waiter: CheckedContinuation<Void, Never>?
-        // The waiter was cancelled before it could be stored.
-        var cancelled = false
+        var bell = Bell.quiet
+        var waits: UInt64 = 0
     }
 
     private let state = Mutex(State())
 
     func ring() {
         let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
-            if let waiter = state.waiter {
-                state.waiter = nil
+            if case .waiting(_, let waiter) = state.bell {
+                state.bell = .quiet
                 return waiter
             }
-            state.rung = true
+            state.bell = .rung
             return nil
         }
         waiter?.resume()
@@ -31,20 +36,21 @@ final class Doorbell: Sendable {
     /// `instant` on `clock`, whichever comes first. `nil` waits for the bell
     /// alone.
     func wait(until instant: AnyClock.Instant?, clock: AnyClock) async throws(CancellationError) {
-        let rung = state.withLock { state -> Bool in
-            // A ring that raced the last wait's timer can leave its
-            // cancellation noted with nobody waiting: it was that wait's.
-            state.cancelled = false
-            defer { state.rung = false }
-            return state.rung
+        let wait = state.withLock { state -> UInt64? in
+            if case .rung = state.bell {
+                state.bell = .quiet
+                return nil
+            }
+            state.waits &+= 1
+            return state.waits
         }
-        if rung { return }
+        guard let wait else { return }
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 if let instant {
                     group.addTask { try await clock.sleep(until: instant, tolerance: nil) }
                 }
-                group.addTask { await self.rung() }
+                group.addTask { await self.rung(wait) }
                 _ = try await group.next()
                 group.cancelAll()
             }
@@ -55,27 +61,28 @@ final class Doorbell: Sendable {
     }
 
     /// Suspends until rung; returns at once when cancelled.
-    private func rung() async {
+    private func rung(_ wait: UInt64) async {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 let now = state.withLock { state -> Bool in
-                    if state.rung || state.cancelled {
-                        state.rung = false
-                        state.cancelled = false
+                    switch state.bell {
+                    case .rung:
+                        state.bell = .quiet
                         return true
+                    case .waiting:
+                        preconditionFailure("a Doorbell has one waiter at a time")
+                    case .quiet:
+                        if Task.isCancelled { return true }
+                        state.bell = .waiting(wait, continuation)
+                        return false
                     }
-                    state.waiter = continuation
-                    return false
                 }
                 if now { continuation.resume() }
             }
         } onCancel: {
             let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
-                guard let waiter = state.waiter else {
-                    state.cancelled = true
-                    return nil
-                }
-                state.waiter = nil
+                guard case .waiting(let waiting, let waiter) = state.bell, waiting == wait else { return nil }
+                state.bell = .quiet
                 return waiter
             }
             waiter?.resume()
