@@ -72,6 +72,7 @@ struct SubscribeSource<Value: Sendable>: Sendable {
                 do {
                     for try await element in updates {
                         if Task.isCancelled { return .success(()) }
+                        await FaultPoint.hit("live.receive")
                         await receive(element)
                     }
                     // Ended without failing: the next read subscribes again.

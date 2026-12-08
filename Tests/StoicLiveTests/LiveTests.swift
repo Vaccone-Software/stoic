@@ -269,6 +269,99 @@ struct LiveTests {
         }
     }
 
+    @Test(.timeLimit(.minutes(1)), .failureMode("design/31", "refreshed() is awaited on a subscription"))
+    func refreshedOnASubscriptionReturnsWithTheNewSubscriptionsFirstValue() async throws {
+        try await onLiveTime { clock, _ in
+            let feeds = [Feed(), Feed(), Feed()]
+            let established = SendableCounter()
+            let live = Live(subscribing: API.feed) { _ async throws(Refused) -> AsyncThrowingStream<Int, any Error> in
+                feeds[min(established.next(), feeds.count - 1)].stream
+            }
+            let other = Live(API.detail) { _ in 10 }
+            let sum = Live<Int>.combining(live, other) { $0 + $1 }
+            _ = live.phase
+            feeds[0].continuation.yield(1)
+            await until { sum.phase == .fresh(11) }
+            await clock.advance(by: .seconds(1))
+            feeds[1].continuation.yield(2)
+            #expect(await live.refreshed() == .fresh(2))
+            await clock.advance(by: .seconds(1))
+            feeds[2].continuation.yield(3)
+            #expect(await sum.refreshed() == .fresh(13), "a combination waits for its subscribing input's first value too")
+            #expect(established.value == 3)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), .failureMode("design/31", "a live subscription is invalidated"))
+    func anInvalidatedSubscriptionIsStaleUntilTheNextReadSubscribesAgain() async throws {
+        try await onLiveTime { clock, _ in
+            let feeds = [Feed(), Feed()]
+            let established = SendableCounter()
+            let live = Live(subscribing: API.feed) { _ async throws(Refused) -> AsyncThrowingStream<Int, any Error> in
+                feeds[min(established.next(), feeds.count - 1)].stream
+            }
+            _ = live.phase
+            feeds[0].continuation.yield(1)
+            await until { live.current == .fresh(1) }
+            live.invalidate()
+            #expect(live.current == .stale(1, refreshing: false))
+            feeds[0].continuation.yield(2)   // from the subscription the invalidation predates
+            await until { live.current == .stale(2, refreshing: false) }
+            _ = live.phase   // the next read subscribes again…
+            await until { live.current == .stale(2, refreshing: true) }
+            #expect(established.value == 1, "…no sooner than a second after the last began")
+            feeds[1].continuation.yield(3)
+            await clock.advance(by: .seconds(1))
+            await until { live.current == .fresh(3) }
+            #expect(established.value == 2)
+        }
+    }
+
+    /// Holds a subscription's element on its way to the main actor.
+    /// Once armed, holds the next element past the subscription's own
+    /// cancellation check, and opens `arrived`.
+    private final class StallReceive: FaultPolicy {
+        let arrived = TestGate()
+        private let armed = Mutex(false)
+
+        func arm() { armed.withLock { $0 = true } }
+
+        func action(at site: String) -> FaultAction {
+            guard site == "live.receive", armed.withLock({ armed in defer { armed = false }; return armed }) else { return .proceed }
+            arrived.open()
+            return .delay(.seconds(3_600))
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), .failureMode("design/31", "a superseded subscription brings an element late"))
+    func aSupersededSubscriptionsLateElementChangesNothing() async throws {
+        try await onLiveTime { clock, events in
+            FaultPoint.install()
+            defer { FaultPoint.uninstall() }
+            let stall = StallReceive()
+            try await withAmbient({ $0.faultPolicy = stall }) { () async throws in
+                let feeds = [Feed(), Feed()]
+                let established = SendableCounter()
+                let live = Live(subscribing: API.feed) { _ async throws(Refused) -> AsyncThrowingStream<Int, any Error> in
+                    feeds[min(established.next(), feeds.count - 1)].stream
+                }
+                _ = live.phase
+                feeds[0].continuation.yield(1)
+                await until { live.current == .fresh(1) }
+                await clock.advance(by: .seconds(1))   // past the resubscription spacing
+                stall.arm()
+                feeds[0].continuation.yield(99)
+                await stall.arrived.wait()   // 99 is on its way…
+                live.refresh()   // …when a new subscription supersedes the old
+                await events.wait(for: "slot.superseded_late")
+                #expect(live.current.value == 1, "the old subscription's 99 is dropped")
+                await until { live.current == .stale(1, refreshing: true) }
+                feeds[1].continuation.yield(2)
+                await until { live.current == .fresh(2) }
+            }
+        }
+    }
+
     // MARK: Combinations
 
     @Test(.failureMode("design/31", "one input of a combination is refreshing"))

@@ -56,28 +56,21 @@ public final class Live<Value: Sendable>: Observable {
 
     // What the phase is made of. Mutated only through `change`, so every
     // change is observed.
-    private var value: Value?
-    private var loaded: Moment?
+    private var held: Held?
     private var failure: Presented?
-    private var isStale = false
     /// A load is out, as the phase shows it: set from the main actor's turn
     /// after the read that started it.
     private var loading = false
 
     // Bookkeeping no view observes.
-    private var started = false
-    private var inFlight = false
-    /// An invalidation came while a load was out: what it brings predates
-    /// it, so it arrives stale.
-    private var invalidatedInFlight = false
-    /// Bumped on every value delivered: what a combination's snapshot and the
-    /// freshness timer compare.
+    private var activity = Activity.notStarted
+    /// Bumped on every value delivered: what a combination's snapshot compares.
     private(set) var version = 0
     /// Callers of ``refreshed()`` waiting for the load in flight. Behind a
     /// lock so a caller's cancellation can leave without the main actor.
     private let waiters = Mutex(LoadWaiters())
+    /// Spaces resubscriptions: kept across them, and across a failure.
     private var subscriptionBegan: AnyClock.Instant?
-    private var subscriptionEnded = false
 
     private let loads: TaskSlot<Result<Value, any Error>, Never>
     private let subscription: TaskSlot<Result<Void, any Error>, Never>
@@ -120,7 +113,8 @@ public final class Live<Value: Sendable>: Observable {
     /// `.stale(v, refreshing: true)` (or `.pending` before any value); when
     /// establishing it fails, `.failed`. A subscription that ends without
     /// failing leaves `.stale(v, refreshing: false)`, and the next read
-    /// subscribes again, no sooner than a second after the last began.
+    /// subscribes again, no sooner than a second after the last began; so
+    /// does ``invalidate()``.
     ///
     /// - Parameters:
     ///   - operation: The declared operation that establishes it. Must be
@@ -137,6 +131,30 @@ public final class Live<Value: Sendable>: Observable {
         self.init(
             label: label ?? Self.name(of: operation),
             source: .subscribe(SubscribeSource(operation: operation, subscribe: subscribe)))
+    }
+
+    private struct Held {
+        let value: Value
+        let loaded: Moment
+        var isStale: Bool
+    }
+
+    /// What is out. `invalidated`: an invalidation came after it started, so
+    /// what it brings predates it and arrives stale.
+    private enum Activity {
+        /// Nothing has been asked for: the next read starts.
+        case notStarted
+        /// A load has ended, and nothing is out.
+        case idle
+        case loading(invalidated: Bool)
+        /// A subscription is out that has brought nothing yet.
+        case subscribing(invalidated: Bool)
+        /// A subscription is out that has brought a value; once invalidated,
+        /// the next read subscribes again.
+        case subscribed(invalidated: Bool)
+        /// The subscription ended or failed: the next read of a value that is
+        /// not failed subscribes again.
+        case subscriptionEnded
     }
 
     private static func name(of operation: Backend.Operation) -> String {
@@ -158,16 +176,16 @@ public final class Live<Value: Sendable>: Observable {
     public var loadedAt: Moment? {
         registrar.access(self, keyPath: phaseKeyPath)
         if case .combination(let combination) = source { return combination.loadedAt(for: self) }
-        return value == nil ? nil : loaded
+        return held?.loaded
     }
 
     /// The phase from what is held, without starting anything; observed, as
     /// ``phase`` is.
     var current: Phase {
         registrar.access(self, keyPath: phaseKeyPath)
-        if let failure { return .failed(failure, last: value) }
-        guard let value else { return .pending }
-        return isStale || loading ? .stale(value, refreshing: loading) : .fresh(value)
+        if let failure { return .failed(failure, last: held?.value) }
+        guard let held else { return .pending }
+        return held.isStale || loading ? .stale(held.value, refreshing: loading) : .fresh(held.value)
     }
 
     /// What a combination needs of an input: its phase (read, so it loads and
@@ -209,8 +227,8 @@ public final class Live<Value: Sendable>: Observable {
     }
 
     /// ``refresh()``, waiting for its outcome, at `.interactive` (a pull to
-    /// refresh). Returns the phase as it is when the caller is cancelled; the
-    /// load goes on.
+    /// refresh): on a subscription, its first value, or its end. Returns the
+    /// phase as it is when the caller is cancelled; the load goes on.
     @discardableResult
     public func refreshed() async -> Phase {
         refresh(urgency: .interactive)
@@ -222,50 +240,53 @@ public final class Live<Value: Sendable>: Observable {
     func refresh(urgency: Urgency?) {
         if case .combination(let combination) = source { return combination.refreshAll(urgency: urgency) }
         change {
-            if value != nil { isStale = true }
+            held?.isStale = true
             failure = nil
         }
-        start(urgency: urgency ?? (value == nil ? .interactive : .utility))
+        start(urgency: urgency ?? (held == nil ? .interactive : .utility))
     }
 
-    /// The value is stale now: the next read refreshes it. A failed value
-    /// loads again at the next read too.
+    /// The value is stale now: the next read refreshes it, and a live
+    /// subscription subscribes again. A failed value loads again at the next
+    /// read too.
     public func invalidate() {
         if case .combination(let combination) = source { return combination.invalidateAll() }
-        if inFlight { invalidatedInFlight = true }
-        guard value != nil || failure != nil else { return }
+        switch activity {
+        case .loading: activity = .loading(invalidated: true)
+        case .subscribing: activity = .subscribing(invalidated: true)
+        case .subscribed: activity = .subscribed(invalidated: true)
+        case .notStarted, .idle, .subscriptionEnded: break
+        }
+        guard held != nil || failure != nil else { return }
         change {
-            if value != nil { isStale = true }
+            held?.isStale = true
             if failure != nil {
                 failure = nil
                 // Nothing held and nothing out: the next read starts again.
-                if value == nil { started = false }
+                if held == nil { activity = .notStarted }
             }
         }
     }
 
     private func startIfNeeded() {
-        guard !inFlight else { return }
-        if !started {
-            started = true
+        switch activity {
+        case .notStarted:
             start(urgency: .interactive)
-            return
-        }
-        guard failure == nil, value != nil else { return }
-        if case .subscribe = source, subscriptionEnded {
+        case .idle where failure == nil && held?.isStale == true:
             start(urgency: .utility)
-        } else if isStale {
+        case .subscriptionEnded where failure == nil && held != nil:
             start(urgency: .utility)
+        case .subscribed(invalidated: true):
+            start(urgency: .utility)
+        case .idle, .subscriptionEnded, .loading, .subscribing, .subscribed:
+            break
         }
     }
 
     private func start(urgency: Urgency) {
-        started = true
-        inFlight = true
-        // This load starts after any invalidation so far.
-        invalidatedInFlight = false
         switch source {
         case .load(let load):
+            activity = .loading(invalidated: false)
             loads.run(for: self) { [weak self] () async -> Result<Value, any Error> in
                 self?.markLoading()
                 return await load.run(urgency)
@@ -276,12 +297,14 @@ public final class Live<Value: Sendable>: Observable {
             }
         case .subscribe(let subscribing):
             let notBefore = subscriptionBegan.map { $0.advanced(by: .seconds(1)) }
-            subscriptionEnded = false
+            activity = .subscribing(invalidated: false)
             subscription.run(for: self) { [weak self, clock] () async -> Result<Void, any Error> in
                 self?.markLoading()
                 return await subscribing.run(
                     urgency: urgency, clock: clock, notBefore: notBefore,
-                    began: { @MainActor [weak self] instant in self?.subscriptionBegan = instant },
+                    began: { @MainActor [weak self] instant in
+                        if !Task.isCancelled { self?.subscriptionBegan = instant }
+                    },
                     receive: { @MainActor [weak self] value in self?.received(value) },
                     reconnecting: { @MainActor [weak self] in self?.markLoading() })
             } deliver: { @MainActor live, result in
@@ -294,16 +317,21 @@ public final class Live<Value: Sendable>: Observable {
         }
     }
 
+    // The work's callbacks run on this actor in the work's own task. A slot
+    // cancels the work it supersedes here, before it starts the next, so a
+    // callback that finds its task cancelled is from superseded work, and
+    // changes nothing.
     private func markLoading() {
-        guard !loading else { return }
+        guard !loading, !Task.isCancelled else { return }
         change { loading = true }
     }
 
     private func delivered(_ result: Result<Value, any Error>) {
-        inFlight = false
+        let invalidated = if case .loading(invalidated: true) = activity { true } else { false }
+        activity = .idle
         switch result {
         case .success(let value):
-            received(value)
+            hold(value, stale: invalidated)
         case .failure(let error):
             fail(error)
         }
@@ -311,17 +339,26 @@ public final class Live<Value: Sendable>: Observable {
     }
 
     private func received(_ value: Value) {
+        guard !Task.isCancelled else { return }
+        switch activity {
+        case .subscribing(let invalidated), .subscribed(let invalidated):
+            activity = .subscribed(invalidated: invalidated)
+            hold(value, stale: invalidated)
+            resumeWaiters()
+        case .notStarted, .idle, .loading, .subscriptionEnded:
+            return
+        }
+    }
+
+    private func hold(_ value: Value, stale: Bool) {
         change {
-            self.value = value
-            loaded = wallClock.now
+            held = Held(value: value, loaded: wallClock.now, isStale: stale)
             failure = nil
-            isStale = invalidatedInFlight
             // A value is what a load, or a subscription that is live, ends
             // waiting with.
             loading = false
             version += 1
         }
-        invalidatedInFlight = false
         armFreshness()
     }
 
@@ -342,13 +379,12 @@ public final class Live<Value: Sendable>: Observable {
     }
 
     private func subscriptionStopped(_ result: Result<Void, any Error>) {
-        inFlight = false
-        subscriptionEnded = true
+        activity = .subscriptionEnded
         switch result {
         case .success:
             change {
                 loading = false
-                if value != nil { isStale = true }
+                held?.isStale = true
             }
         case .failure(let error):
             fail(error)
@@ -361,7 +397,6 @@ public final class Live<Value: Sendable>: Observable {
     private func armFreshness() {
         guard case .load(let load) = source, let freshFor = load.freshFor else { return }
         let until = clock.now.advanced(by: freshFor)
-        let armed = version
         freshness.run(for: self) { [clock] () async -> Bool in
             do {
                 try await clock.sleep(until: until, tolerance: nil)
@@ -370,19 +405,23 @@ public final class Live<Value: Sendable>: Observable {
                 return false
             }
         } deliver: { @MainActor live, result in
-            guard case .success(true) = result, live.version == armed else { return }
+            guard case .success(true) = result else { return }
             live.change {
-                if live.value != nil { live.isStale = true }
+                live.held?.isStale = true
                 live.failure = nil
             }
         }
     }
 
-    /// Returns when the load in flight ends (at once if none is), or when the
+    /// Returns when the load in flight ends, or the subscription starting
+    /// brings its first value or ends (at once if neither is out), or when the
     /// caller is cancelled.
     func waitForLoad() async {
         if case .combination(let combination) = source { return await combination.loadedAll() }
-        guard inFlight else { return }
+        switch activity {
+        case .loading, .subscribing: break
+        case .notStarted, .idle, .subscribed, .subscriptionEnded: return
+        }
         let id = waiters.withLock { $0.next() }
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
