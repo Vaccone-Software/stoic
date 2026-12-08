@@ -76,8 +76,7 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
     // MARK: What the loop owes
 
     var owed: OwedPass<Key>?
-    var verify: Set<Key> = []
-    var verifyDue: AnyClock.Instant?
+    var verify: (keys: Set<Key>, due: AnyClock.Instant)?
     var scheduleDue: AnyClock.Instant?
     var failedDue: AnyClock.Instant?
     var failedStepper: Schedule.Stepper?
@@ -125,13 +124,12 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         switch scope {
         case .all:
             owed = nil
-            verify = []
-            verifyDue = nil
+            verify = nil
         case .keys(let covered):
             owed?.keys.subtract(covered)
             if let owed, owed.keys.isEmpty, !owed.full { self.owed = nil }
-            verify.subtract(covered)
-            if verify.isEmpty { verifyDue = nil }
+            verify?.keys.subtract(covered)
+            if verify?.keys.isEmpty == true { verify = nil }
         }
         // A key whose backoff has ended is read now: whatever this pass makes
         // of it (or fails to), it is not due again on that backoff.
@@ -196,7 +194,7 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         if let due = changeAt, due <= now { return (.pass(NextPass(scope: .all, cause: .nextChange)), overdue) }
         var scoped: Set<Key> = []
         if let owed, owed.due <= now { scoped.formUnion(owed.keys) }
-        if let due = verifyDue, due <= now { scoped.formUnion(verify) }
+        if let verify, verify.due <= now { scoped.formUnion(verify.keys) }
         for (key, state) in keys where differences.contains(key) {
             if let wait = state.waitUntil, wait <= now { scoped.insert(key) }
         }
@@ -211,7 +209,7 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         consider(failedDue)
         consider(owed?.due)
         consider(changeAt)
-        if !verify.isEmpty { consider(verifyDue) }
+        consider(verify?.due)
         for (key, state) in keys where differences.contains(key) { consider(state.waitUntil) }
         if !overdueReported { consider(now.advanced(by: max(.zero, moment.duration(to: overdueAt)))) }
         return (.sleep(until: earliest), overdue)
@@ -424,8 +422,13 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             }
         }
         if !corrected.isEmpty {
-            verify.formUnion(corrected)
-            verifyDue = now.advanced(by: policy.verifyAfter)
+            let due = now.advanced(by: policy.verifyAfter)
+            if verify == nil {
+                verify = (corrected, due)
+            } else {
+                verify?.keys.formUnion(corrected)
+                verify?.due = due
+            }
         }
         let deferred = selection.overLimit + cutOff
         if deferred > 0, !cancelled {
