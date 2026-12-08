@@ -363,25 +363,26 @@ would break every such caller that does not write `await`.
 
 **A synchronous caller that has to wait** (a settings writer that cannot become
 `async`: it is called from a command handler, or from code that cannot suspend)
-uses `blockingUpdate(waitingUpTo:)`: it tries the lock every 25 ms and sleeps the
-thread between tries, for up to `waitingUpTo` (the store's `lockTimeout` when
-omitted; zero tries once, as `update` does), then throws `.busy`. **It blocks the
-calling thread for as long as it waits, and must not be called on the main actor
-in new code**: use `coordinatedUpdate` wherever the caller can `await`. The wait
-is bounded, and is as long as the other writer holds the lock (one small write).
-It is `pollUntil` (design/35), so a call from a thread of the cooperative pool
-is reported as `blocking.in_task`. It counts *real* time, by the monotonic
-clock, and not the ambient clock: a synchronous caller cannot await the ambient
-clock's `sleep`, and a test clock does not advance while a thread is blocked, so
-a wait counted on it would never end. (The cost is that a test of the wait itself cannot be driven by `TestClock`;
-the wait is a value (`BlockingClock`, design/35) that a test stands in for, with a pause that
+uses `blockingUpdate(waitingUpTo:)`: it tries the lock every 25 ms and sleeps
+the thread between tries, for up to `waitingUpTo` (the store's `lockTimeout`
+when omitted; zero tries once, as `update` does), then throws `.busy`. **It
+blocks the calling thread for as long as it waits, and must not be called on the
+main actor in new code**: use `coordinatedUpdate` wherever the caller can
+`await`. The wait is bounded, and is as long as the other writer holds the lock
+(one small write). It is `pollUntil` (design/35), so a call from a thread of the
+cooperative pool is reported as `blocking.in_task`. It counts *real* time, by
+the monotonic clock, and not the ambient clock: a synchronous caller cannot
+await the ambient clock's `sleep`, and a test clock does not advance while a
+thread is blocked, so a wait counted on it would never end. (The cost is that a
+test of the wait itself cannot be driven by `TestClock`; the wait is a value
+(`BlockingClock`, design/35) that a test stands in for, with a pause that
 advances made-up time and hands the lock over, and one test runs the real wait
 for 120 ms.) A cancelled calling task leaves with `CancellationError`, checked
 before each try (so a task cancelled before it began does not take a free lock
-and write); and it ends at the timeout whatever the lock's holder does. A store opened with
-`crossProcessLock` holds the same lock for its whole life, which every
-command-line tool that takes it per edit would then wait on for ever: with it
-set, the store's own hold is the lock its updates use.
+and write); and it ends at the timeout whatever the lock's holder does. A store
+opened with `crossProcessLock` holds the same lock for its whole life, which
+every command-line tool that takes it per edit would then wait on for ever: with
+it set, the store's own hold is the lock its updates use.
 
 **Changes from outside arrive through `reload()` and `watch`.** `reload()`
 re-reads the file and publishes what it holds, or keeps the last good value and

@@ -802,14 +802,14 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         let clock = blockingWait.withLock { $0 }
         let started = clock.now()
         var held: FileLock?
-        _ = try pollUntil(timeout: timeout, every: Self.blockingPollInterval, clock: clock) { () throws -> Bool in
+        let taken = try pollUntil(timeout: timeout, every: Self.blockingPollInterval, clock: clock) { () throws -> Bool in
             // Cancellation is cancellation, not a reason the lock was busy; and a
             // task that was cancelled does not go on to write.
             if Task.isCancelled { throw CancellationError() }
             held = try tryLock()
             return held != nil
         }
-        if let held { return held }
+        if taken, let held { return held }
         if Task.isCancelled { throw CancellationError() }
         recordBusy(waited: clock.now() - started)
         throw UpdateError.busy

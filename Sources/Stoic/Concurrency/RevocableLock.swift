@@ -101,12 +101,8 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
         // queues in the critical section that gives it its id, so it is never
         // on its way.
         var arrivals = Arrivals<Void, Rejection>()
-        // The latest leases taken back whose holders have not released them
-        // yet, oldest first: so their release can be told from a second
-        // release, and reported as late. Held ids only grow, so this is in id
-        // order. A holder that never releases must not keep its id for ever:
-        // past `revocationMemory` the oldest is forgotten, and any stale
-        // release of an id up to it is taken as a revoked holder's.
+        // Bounded, as a revoked holder may never release; ids up to
+        // `forgottenRevocation` count as revoked.
         var revoked: [UInt64] = []
         var forgottenRevocation: UInt64?
         static let revocationMemory = 64
