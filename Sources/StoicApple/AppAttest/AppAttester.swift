@@ -58,6 +58,7 @@ public actor AppAttester {
     }
 
     private var phase = Phase.idle(lastFailure: nil)
+    private var lastLeftWork: Task<Void, Never>?
     private var reportedUnsupported = false
     /// Keys this process found dead: a record naming one is not trusted.
     private var deadKeys: Set<String> = []
@@ -116,6 +117,11 @@ public actor AppAttester {
             return lastFailure.map(AppAttestState.failed) ?? .notEnrolled
         case .unsupported: return .unsupported(.device)
         }
+    }
+
+    /// Returns once the work of the enrolment last left has ended, for tests.
+    func leftEnrolmentEnded() async {
+        await lastLeftWork?.value
     }
 
     /// The callers waiting on the enrolment in flight, for tests.
@@ -275,6 +281,7 @@ public actor AppAttester {
         phase = next
         guard case .enrolling(let flight, let work) = before, let error = left(flight) else { return }
         work.cancel()
+        lastLeftWork = work
         flight.finish(.failure(error))
     }
 
@@ -308,16 +315,21 @@ public actor AppAttester {
                 return .failure(error)
             }
         }
+        let holdOff = progress.holdOff
+        let reported = left(flight) == nil
         switch outcome {
         case .success(let enrolled):
-            AppAttestEvents.enrolled(
-                account: account, took: started.duration(to: clock.now), keys: enrolled.keysTried, replaced: enrolled.replaced)
+            if reported {
+                AppAttestEvents.enrolled(
+                    account: account, took: started.duration(to: clock.now), keys: enrolled.keysTried, replaced: enrolled.replaced)
+            }
             return (.success(enrolled.key), nil)
         case .failure(let failure):
-            // A refusal holds even if writing it failed: phase and waiters agree.
-            let holdOff = progress.holdOff
+            // A refusal is the answer, whatever else ended the steps: phase and waiters agree.
             let error = holdOff?.error ?? failure
-            AppAttestEvents.enrolmentFailed(error, account: account, retryIn: holdOff.map { clock.now.duration(to: $0.until) })
+            if reported {
+                AppAttestEvents.enrolmentFailed(error, account: account, retryIn: holdOff.map { clock.now.duration(to: $0.until) })
+            }
             return (.failure(error), holdOff)
         }
     }

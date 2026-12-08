@@ -406,7 +406,7 @@ struct AppAttesterTests {
         await rig.clock.advance(by: .seconds(1))
         #expect(await waiter.value == .failure(.enrolmentRefused(code: "revoked")))
         #expect(await attester.state == .failed(.enrolmentRefused(code: "revoked")))
-        await eventually { rig.service.calls(.attestKey).count == 1 }
+        await attester.leftEnrolmentEnded()
         #expect(rig.server.enrolments.isEmpty, "the enrolment left goes no further")
         #expect(rig.store.phase(of: "volunteer-7") == "refused")
         #expect(await rig.outcome(await rig.attester()) == .failure(.enrolmentRefused(code: "revoked")))
@@ -447,7 +447,7 @@ struct AppAttesterTests {
         await rig.clock.advance(by: .seconds(4))
         #expect(await waiter.value == .failure(.unsupported(.device)))
         #expect(await attester.state == .unsupported(.device))
-        await eventually { rig.service.calls(.attestKey).count == 2 }
+        await attester.leftEnrolmentEnded()
         #expect(rig.server.enrolments.count == 1, "the enrolment left goes no further")
         #expect(rig.store.phase(of: "volunteer-7") == "attesting")
     }
