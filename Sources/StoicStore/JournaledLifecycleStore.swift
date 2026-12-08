@@ -72,9 +72,13 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
     }
     private let compactionThreshold: Int
     private var state: Contents
-    /// Callers waiting for the hand-off in progress to finish.
-    private var handOffWaiters: [CheckedContinuation<Void, Never>] = []
-    private var handingOff = false
+    private var handingOff = HandOff.idle
+
+    private enum HandOff {
+        case idle
+        /// With the callers waiting for it to finish.
+        case running(waiters: [CheckedContinuation<Void, Never>])
+    }
 
     /// Everything the journal holds, decoded where this build can.
     struct Contents {
@@ -529,16 +533,16 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
     /// owed or one fails (`lifecycle.handoff_deferred`). One hand-off runs
     /// at a time; a caller that finds one running waits for it to finish.
     func handOff() async {
-        if handingOff {
-            await withCheckedContinuation { handOffWaiters.append($0) }
+        if case .running(let waiters) = handingOff {
+            await withCheckedContinuation { handingOff = .running(waiters: waiters + [$0]) }
             return
         }
-        handingOff = true
+        handingOff = .running(waiters: [])
         defer {
-            handingOff = false
-            let waiters = handOffWaiters
-            handOffWaiters = []
-            for waiter in waiters { waiter.resume() }
+            if case .running(let waiters) = handingOff {
+                handingOff = .idle
+                for waiter in waiters { waiter.resume() }
+            }
         }
         while let next = state.handOff.first {
             for effect in next.effects {
