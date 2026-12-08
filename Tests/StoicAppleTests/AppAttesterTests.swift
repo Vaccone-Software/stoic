@@ -415,6 +415,20 @@ struct AppAttesterTests {
         #expect(rig.server.enrolments.map(\.key) == ["key-2"])
     }
 
+    @Test func aKeyDiscardedDuringItsEnrolmentIsReplacedWithinIt() async throws {
+        let rig = AttesterRig()
+        rig.service.delay(.attestKey, by: .seconds(1))
+        let attester = await rig.attester()
+        let waiter = Task { await rig.outcome(attester) }
+        await rig.clock.waitForSleepers(count: 2)
+        try await attester.discard(AppAttestKeyID(base64: "key-1"), because: "unknown_key")
+        await rig.clock.advance(by: .seconds(1))
+        #expect(try await waiter.value.get().base64 == "key-2")
+        #expect(rig.server.enrolments.map(\.key) == ["key-2"], "the discarded key is never enrolled")
+        #expect(rig.store.phase(of: "volunteer-7") == "enrolled")
+        #expect(try await rig.outcome(await rig.attester()).get().base64 == "key-2")
+    }
+
     @Test func aDeviceFoundUnsupportedDuringAnEnrolmentEndsIt() async throws {
         let rig = AttesterRig()
         let attester = await rig.attester()

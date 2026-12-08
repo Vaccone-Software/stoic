@@ -355,9 +355,13 @@ public actor AppAttester {
                 key: AppAttestKeyID(base64: key), keysTried: max(keysTried, 1),
                 replaced: startingKey.map { $0 != key } ?? !deadKeys.isEmpty)
         }
-        func save(_ next: AppAttestRecord.Stage) throws(AppAttestError) {
+        /// Writes `next`, unless its key was discarded meanwhile: then
+        /// nothing is written, and the steps begin again from a new key.
+        func save(_ next: AppAttestRecord.Stage) throws(AppAttestError) -> AppAttestRecord.Stage? {
             try stillIn(flight)
+            if let key = next.key, deadKeys.contains(key) { return nil }
             try write(next)
+            return next
         }
         func erase() throws(AppAttestError) {
             try stillIn(flight)
@@ -379,8 +383,7 @@ public actor AppAttester {
                 }
                 keysTried += 1
                 let key = try await generateKey()
-                stage = .generated(key: key)
-                try save(.generated(key: key))
+                stage = try save(.generated(key: key))
                 continue
             }
             switch current {
@@ -399,8 +402,7 @@ public actor AppAttester {
 
             case .generated(let key):
                 let next = AppAttestRecord.Stage.attesting(key: key, challenge: try await enrolmentChallenge(), at: ambient.wallClock.now)
-                try save(next)
-                stage = next
+                stage = try save(next)
 
             case .attesting(let key, let challenge, let arrived):
                 // Measured by the wall clock from the arrival on record: the
@@ -408,8 +410,7 @@ public actor AppAttester {
                 // server refusal of an expired challenge.
                 if arrived.duration(to: ambient.wallClock.now) > challenge.lifetime {
                     let next = AppAttestRecord.Stage.attesting(key: key, challenge: try await enrolmentChallenge(), at: ambient.wallClock.now)
-                    try save(next)
-                    stage = next
+                    stage = try save(next)
                     continue
                 }
                 let hash = Array(SHA256.hash(data: challenge.bytes))
@@ -423,8 +424,7 @@ public actor AppAttester {
                 case .success(let attestation):
                     progress.reached()
                     let next = AppAttestRecord.Stage.attested(key: key, challenge: challenge, attestation: Array(attestation))
-                    try save(next)
-                    stage = next
+                    stage = try save(next)
                 case .failure(let error):
                     switch DeviceCheckFailure(error) {
                     case .invalidKey:
@@ -479,7 +479,10 @@ public actor AppAttester {
                         throw .serverUnavailable(decision)
                     }
                 }
-                try save(.enrolled(key: key))
+                guard try save(.enrolled(key: key)) != nil else {
+                    stage = nil
+                    continue
+                }
                 if let first { firstRequestChallenge = (first, ambient.clock.now) }
                 return done(key)
             }
