@@ -313,8 +313,10 @@ public actor AppAttester {
             AppAttestEvents.enrolled(
                 account: account, took: started.duration(to: clock.now), keys: enrolled.keysTried, replaced: enrolled.replaced)
             return (.success(enrolled.key), nil)
-        case .failure(let error):
+        case .failure(let failure):
+            // A refusal holds even if writing it failed: phase and waiters agree.
             let holdOff = progress.holdOff
+            let error = holdOff?.error ?? failure
             AppAttestEvents.enrolmentFailed(error, account: account, retryIn: holdOff.map { clock.now.duration(to: $0.until) })
             return (.failure(error), holdOff)
         }

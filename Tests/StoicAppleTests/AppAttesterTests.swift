@@ -236,6 +236,18 @@ struct AppAttesterTests {
         #expect(try await rig.outcome(attester).get().base64 == "key-2")
     }
 
+    @Test func aRefusalThatCannotBeWrittenStillHoldsOff() async throws {
+        let rig = AttesterRig()
+        rig.server.failEnrol(with: .refused(code: "invalid_attestation"))
+        rig.store.failWrite(4)
+        let attester = await rig.attester()
+        #expect(await rig.outcome(attester) == .failure(.enrolmentRefused(code: "invalid_attestation")))
+        #expect(await attester.state == .failed(.enrolmentRefused(code: "invalid_attestation")))
+        #expect(rig.store.phase(of: "volunteer-7") == nil, "the key is discarded; the refusal could not be kept")
+        #expect(await rig.outcome(attester) == .failure(.enrolmentRefused(code: "invalid_attestation")))
+        #expect(rig.service.calls(.generateKey).count == 1)
+    }
+
     @Test(.failureMode("design/29", "the enrolment challenge expired between attestKey and the POST"))
     func aSpentChallengeSpendsTheKeyAndEnrolsAnother() async throws {
         let rig = AttesterRig()
