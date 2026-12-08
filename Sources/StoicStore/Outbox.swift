@@ -235,9 +235,13 @@ public actor Outbox<Item: Sendable> {
     }
 
     private struct Turn {
-        var held = false
+        var holder = Holder.free
         var nextID: UInt64 = 0
-        var queue: [(id: UInt64, continuation: CheckedContinuation<Void, any Error>)] = []
+    }
+
+    private enum Holder {
+        case free
+        case held(queue: [(id: UInt64, continuation: CheckedContinuation<Void, any Error>)])
     }
 
     private init(
@@ -686,13 +690,18 @@ public actor Outbox<Item: Sendable> {
     /// How many ``deliver(_:using:)`` calls are waiting their turn: for the
     /// tests, which must know a call has met the delivery in progress before
     /// they let it finish.
-    var waitingDeliveries: Int { turn.withLock { $0.queue.count } }
+    var waitingDeliveries: Int {
+        turn.withLock { turn in
+            guard case .held(let queue) = turn.holder else { return 0 }
+            return queue.count
+        }
+    }
 
     /// Takes the turn if nobody holds it; a run that finds it taken gives up.
     private func takeTurnIfFree() -> Bool {
         turn.withLock { turn in
-            if turn.held { return false }
-            turn.held = true
+            guard case .free = turn.holder else { return false }
+            turn.holder = .held(queue: [])
             return true
         }
     }
@@ -710,12 +719,14 @@ public actor Outbox<Item: Sendable> {
                     // cancel that came first is seen here, one that comes after
                     // finds the waiter queued.
                     if Task.isCancelled { return .failure(CancellationError()) }
-                    if !turn.held {
-                        turn.held = true
+                    switch turn.holder {
+                    case .free:
+                        turn.holder = .held(queue: [])
                         return .success(())
+                    case .held(let queue):
+                        turn.holder = .held(queue: queue + [(id, continuation)])
+                        return nil
                     }
-                    turn.queue.append((id, continuation))
-                    return nil
                 }
                 switch immediate {
                 case .success?: continuation.resume()
@@ -725,8 +736,10 @@ public actor Outbox<Item: Sendable> {
             }
         } onCancel: {
             let waiter = turn.withLock { turn -> CheckedContinuation<Void, any Error>? in
-                guard let index = turn.queue.firstIndex(where: { $0.id == id }) else { return nil }
-                return turn.queue.remove(at: index).continuation
+                guard case .held(var queue) = turn.holder, let index = queue.firstIndex(where: { $0.id == id }) else { return nil }
+                let waiter = queue.remove(at: index).continuation
+                turn.holder = .held(queue: queue)
+                return waiter
             }
             waiter?.resume(throwing: CancellationError())
         }
@@ -735,11 +748,13 @@ public actor Outbox<Item: Sendable> {
     /// Hands the turn to the first waiter, or frees it.
     private func endTurn() {
         let next = turn.withLock { turn -> CheckedContinuation<Void, any Error>? in
-            if turn.queue.isEmpty {
-                turn.held = false
+            guard case .held(var queue) = turn.holder, !queue.isEmpty else {
+                turn.holder = .free
                 return nil
             }
-            return turn.queue.removeFirst().continuation
+            let next = queue.removeFirst().continuation
+            turn.holder = .held(queue: queue)
+            return next
         }
         next?.resume()
     }
