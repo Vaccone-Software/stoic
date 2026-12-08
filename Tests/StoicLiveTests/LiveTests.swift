@@ -360,21 +360,40 @@ struct LiveTests {
         }
     }
 
-    /// Blocks its thread, not a sleep: a superseded subscription's delay
-    /// would end at its cancellation, before the new one has begun.
+    /// Blocks its thread: a fault point cannot await, and a delay would end
+    /// at the old subscription's cancellation, before the new one began.
     private final class HoldBegan: FaultPolicy {
+        enum Stage { case off, armed, held, released, passed }
         let arrived = TestGate()
-        private let armed = Mutex(false)
+        let passed = TestGate()
+        private let stage = Mutex(Stage.off)
         private let release = DispatchSemaphore(value: 0)
 
-        func arm() { armed.withLock { $0 = true } }
+        func arm() { stage.withLock { $0 = .armed } }
 
-        func letGo() { release.signal() }
+        func letGo() {
+            stage.withLock { $0 = .released }
+            release.signal()
+        }
 
         func action(at site: String) -> FaultAction {
-            guard site == "live.began", armed.withLock({ armed in defer { armed = false }; return armed }) else { return .proceed }
-            arrived.open()
-            _ = release.wait(timeout: .now() + .seconds(30))
+            let now = stage.withLock { stage -> Stage in
+                switch (stage, site) {
+                case (.armed, "live.began"): stage = .held
+                case (.released, "live.establish"): stage = .passed
+                default: return .off
+                }
+                return stage
+            }
+            switch now {
+            case .held:
+                arrived.open()
+                _ = release.wait(timeout: .now() + .seconds(30))
+            case .passed:
+                passed.open()
+            case .off, .armed, .released:
+                break
+            }
             return .proceed
         }
     }
@@ -405,6 +424,7 @@ struct LiveTests {
                 live.refresh()
                 await until { live.current == .fresh(2) }
                 hold.letGo()
+                await hold.passed.wait()
                 feeds[1].continuation.finish()
                 await until { live.current == .stale(2, refreshing: false) }
                 _ = live.phase

@@ -62,6 +62,7 @@ struct SubscribeSource<Value: Sendable>: Sendable {
                 let started = clock.now
                 await FaultPoint.hit("live.began")
                 await began(started)
+                await FaultPoint.hit("live.establish")
                 let updates: Updates
                 do throws(OperationError<Failure>) {
                     updates = try await withUrgency(urgency) { () async throws(OperationError<Failure>) -> Updates in
