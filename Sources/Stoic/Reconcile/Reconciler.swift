@@ -157,16 +157,7 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
     /// begins with a full pass, which covers them.
     public func changed(_ keys: some Sequence<Key>) {
         let now = clock.now
-        let overflow = core.withLock { core -> Int? in
-            core.pending.formUnion(keys)
-            core.triggered(at: now, policy: policy)
-            guard core.pending.count > policy.pendingKeys else { return nil }
-            defer {
-                core.pending = []
-                core.fullRequested = true
-            }
-            return core.pending.count
-        }
+        let overflow = core.withLock { core in core.triggered(keys, full: false, at: now, policy: policy) }
         if let overflow {
             Ambient.record(Event("reconciler.pending_overflow", level: .notice, label: name, fields: [
                 .init("pending", .int(overflow)),
@@ -185,10 +176,7 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
     /// no schedule.
     public func requestFullPass() {
         let now = clock.now
-        core.withLock { core in
-            core.fullRequested = true
-            core.triggered(at: now, policy: policy)
-        }
+        _ = core.withLock { core in core.triggered(EmptyCollection(), full: true, at: now, policy: policy) }
         bell.ring()
     }
 
@@ -283,12 +271,7 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
 
     private func loop() async throws(CancellationError) {
         // Triggers recorded while nothing ran are covered by the first pass.
-        core.withLock { core in
-            core.pending = []
-            core.fullRequested = false
-            core.triggerDue = nil
-            core.triggerSince = nil
-        }
+        core.withLock { $0.owed = nil }
         var next = NextPass<Key>(scope: .all, cause: .start)
         while true {
             if Task.isCancelled { throw CancellationError() }

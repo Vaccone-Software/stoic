@@ -27,6 +27,18 @@ struct ReconcileSelection<Key: Hashable & Sendable>: Sendable {
     let confirmation: String?
 }
 
+/// Triggered keys, or a full pass, that the loop owes.
+struct OwedPass<Key: Hashable & Sendable>: Sendable {
+    var keys: Set<Key>
+    var full: Bool
+    /// When the oldest trigger not yet served arrived: a pass follows no
+    /// later than `coalesceAtMost` after it, however many arrive behind it.
+    let since: AnyClock.Instant
+    /// `coalesce` after the latest trigger, and no later than
+    /// `coalesceAtMost` after `since`.
+    var due: AnyClock.Instant
+}
+
 /// Where the loop goes next.
 enum LoopDecision<Key: Hashable & Sendable>: Sendable {
     case pass(NextPass<Key>)
@@ -63,14 +75,7 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
 
     // MARK: What the loop owes
 
-    var pending: Set<Key> = []
-    var fullRequested = false
-    /// When the triggers (and a full pass request) fall due: `coalesce` after
-    /// the latest, and no later than `coalesceAtMost` after `triggerSince`.
-    var triggerDue: AnyClock.Instant?
-    /// When the oldest trigger not yet served arrived: a pass follows no
-    /// later than `coalesceAtMost` after it, however many arrive behind it.
-    var triggerSince: AnyClock.Instant?
+    var owed: OwedPass<Key>?
     var verify: Set<Key> = []
     var verifyDue: AnyClock.Instant?
     var scheduleDue: AnyClock.Instant?
@@ -119,18 +124,12 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
     mutating func take(_ scope: ReconcileScope<Key>, at now: AnyClock.Instant) {
         switch scope {
         case .all:
-            pending = []
-            fullRequested = false
-            triggerDue = nil
-            triggerSince = nil
+            owed = nil
             verify = []
             verifyDue = nil
         case .keys(let covered):
-            pending.subtract(covered)
-            if pending.isEmpty, !fullRequested {
-                triggerDue = nil
-                triggerSince = nil
-            }
+            owed?.keys.subtract(covered)
+            if let owed, owed.keys.isEmpty, !owed.full { self.owed = nil }
             verify.subtract(covered)
             if verify.isEmpty { verifyDue = nil }
         }
@@ -141,22 +140,40 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         }
     }
 
-    /// A trigger at `now`: its pass is due once no trigger has arrived for
-    /// `coalesce`, and never later than `coalesceAtMost` after the oldest one
-    /// not yet served, so triggers that never go quiet are still served.
-    mutating func triggered(at now: AnyClock.Instant, policy: ReconcilePolicy) {
-        let since = triggerSince ?? now
-        triggerSince = since
-        triggerDue = min(now.advanced(by: policy.coalesce), since.advanced(by: policy.coalesceAtMost))
+    /// A trigger at `now`, for `keys` or a full pass: its pass is due once no
+    /// trigger has arrived for `coalesce`, and never later than
+    /// `coalesceAtMost` after the oldest one not yet served, so triggers that
+    /// never go quiet are still served. More keys than `pendingKeys` become a
+    /// full pass; the count is returned to report.
+    mutating func triggered(
+        _ keys: some Sequence<Key>, full: Bool, at now: AnyClock.Instant, policy: ReconcilePolicy
+    ) -> Int? {
+        if owed == nil {
+            let keys = Set(keys)
+            guard full || !keys.isEmpty else { return nil }
+            owed = OwedPass(keys: keys, full: full, since: now, due: now)
+        } else {
+            owed?.keys.formUnion(keys)
+            if full { owed?.full = true }
+        }
+        guard let since = owed?.since else { return nil }
+        owed?.due = min(now.advanced(by: policy.coalesce), since.advanced(by: policy.coalesceAtMost))
+        guard let count = owed?.keys.count, count > policy.pendingKeys else { return nil }
+        owed?.keys = []
+        owed?.full = true
+        return count
     }
 
     /// Work a pass left: a full pass is due `coalesce` from `now`, or sooner
     /// if a trigger already is.
     mutating func owesFullPass(at now: AnyClock.Instant, policy: ReconcilePolicy) {
-        fullRequested = true
-        triggerSince = triggerSince ?? now
         let due = now.advanced(by: policy.coalesce)
-        triggerDue = triggerDue.map { min($0, due) } ?? due
+        guard let owed else {
+            owed = OwedPass(keys: [], full: true, since: now, due: due)
+            return
+        }
+        self.owed?.full = true
+        self.owed?.due = min(owed.due, due)
     }
 
     /// The next pass due at `now`, or how long to sleep; and whether the
@@ -175,10 +192,10 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             return (.pass(NextPass(scope: .all, cause: .scheduled)), overdue)
         }
         if let due = failedDue, due <= now { return (.pass(NextPass(scope: .all, cause: .failedRetry)), overdue) }
-        if fullRequested, let due = triggerDue, due <= now { return (.pass(NextPass(scope: .all, cause: .triggered)), overdue) }
+        if let owed, owed.full, owed.due <= now { return (.pass(NextPass(scope: .all, cause: .triggered)), overdue) }
         if let due = changeAt, due <= now { return (.pass(NextPass(scope: .all, cause: .nextChange)), overdue) }
         var scoped: Set<Key> = []
-        if let due = triggerDue, due <= now { scoped.formUnion(pending) }
+        if let owed, owed.due <= now { scoped.formUnion(owed.keys) }
         if let due = verifyDue, due <= now { scoped.formUnion(verify) }
         for (key, state) in keys where differences.contains(key) {
             if let wait = state.waitUntil, wait <= now { scoped.insert(key) }
@@ -192,7 +209,7 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         }
         consider(scheduleDue)
         consider(failedDue)
-        if fullRequested || !pending.isEmpty { consider(triggerDue) }
+        consider(owed?.due)
         consider(changeAt)
         if !verify.isEmpty { consider(verifyDue) }
         for (key, state) in keys where differences.contains(key) { consider(state.waitUntil) }
