@@ -84,15 +84,40 @@ public final class XPCHost: Sendable {
         let overdueAt: AnyClock.Instant?
     }
 
+    /// Whether the service is working, idle or leaving. The idle timer,
+    /// once armed, stays armed across busy spells: it looks again when it
+    /// wakes.
+    private enum Activity {
+        case busy(timerArmed: Bool)
+        /// Nothing in flight and nothing held, since `since`.
+        case idle(since: AnyClock.Instant, timerArmed: Bool)
+        /// Decided to exit: every request is refused "exiting".
+        case exiting
+
+        var isExiting: Bool {
+            if case .exiting = self { true } else { false }
+        }
+    }
+
     private struct State {
         var handlers: [String: Handler] = [:]
         var runtime: HostRuntime?
         var inFlight: [RequestKey: InFlight] = [:]
         var holds: Set<String> = []
-        var exiting = false
-        var idleSince: AnyClock.Instant?
-        var idleTimerArmed = false
+        var activity = Activity.busy(timerArmed: false)
         var nextSession: UInt64 = 0
+
+        mutating func markBusy() {
+            if case .idle(_, let armed) = activity { activity = .busy(timerArmed: armed) }
+        }
+
+        mutating func disarmIdleTimer() {
+            switch activity {
+            case .busy: activity = .busy(timerArmed: false)
+            case .idle(let since, _): activity = .idle(since: since, timerArmed: false)
+            case .exiting: break
+            }
+        }
     }
 
     private struct RequestKey: Hashable {
@@ -163,7 +188,7 @@ public final class XPCHost: Sendable {
             state.holds.insert(reason)
             // Not idle while it is held: the idle period starts again at the
             // release.
-            state.idleSince = nil
+            state.markBusy()
         }
     }
 
@@ -223,7 +248,7 @@ public final class XPCHost: Sendable {
         }
         switch header.kind {
         case .hello:
-            let exiting = state.withLock { $0.exiting }
+            let exiting = state.withLock { $0.activity.isExiting }
             if let client = header.build, client != build {
                 session.mismatched(client)
                 report("xpc.build_mismatch", .error, label: nil, [
@@ -240,7 +265,7 @@ public final class XPCHost: Sendable {
                 refuse(message, .buildMismatch, method: method, detail: build)
                 return
             }
-            let (exiting, handler) = state.withLock { ($0.exiting, $0.handlers[method]) }
+            let (exiting, handler) = state.withLock { ($0.activity.isExiting, $0.handlers[method]) }
             if exiting {
                 refuse(message, .exiting, method: method, detail: nil)
             } else if let handler {
@@ -286,8 +311,8 @@ public final class XPCHost: Sendable {
         // either refused "exiting" or in flight when the decision is made:
         // never accepted by a process that has already decided to go.
         let admitted = state.withLock { state -> (admitted: Bool, runtime: HostRuntime?) in
-            guard !state.exiting else { return (false, nil) }
-            state.idleSince = nil
+            guard !state.activity.isExiting else { return (false, nil) }
+            state.markBusy()
             // A task of the host's: the handler runs under its caller's budget
             // and in the host's context, and inherits nothing else.
             let task = Task.owned(in: ambient) {
@@ -319,7 +344,7 @@ public final class XPCHost: Sendable {
     /// new starts.
     func processEnded() {
         let tasks = state.withLock { state in
-            state.exiting = true
+            state.activity = .exiting
             return state.inFlight.values.map(\.task)
         }
         for task in tasks { task.cancel() }
@@ -332,7 +357,7 @@ public final class XPCHost: Sendable {
     func checkWatchdog() {
         let now = ambient.livenessClock.now
         let overdue = state.withLock { state -> (method: String, by: Duration)? in
-            guard !state.exiting else { return nil }
+            guard !state.activity.isExiting else { return nil }
             let late = state.inFlight.values.compactMap { request -> (String, Duration)? in
                 guard let overdueAt = request.overdueAt, overdueAt <= now else { return nil }
                 return (request.method, overdueAt.duration(to: now))
@@ -353,11 +378,17 @@ public final class XPCHost: Sendable {
     private func settleIfIdle() {
         guard let idleExit = policy.idleExit else { return }
         let arm = state.withLock { state -> Bool in
-            guard state.runtime != nil, !state.exiting, state.inFlight.isEmpty, state.holds.isEmpty else { return false }
-            if state.idleSince == nil { state.idleSince = ambient.clock.now }
-            guard !state.idleTimerArmed else { return false }
-            state.idleTimerArmed = true
-            return true
+            guard state.runtime != nil, state.inFlight.isEmpty, state.holds.isEmpty else { return false }
+            switch state.activity {
+            case .exiting:
+                return false
+            case .busy(let armed):
+                state.activity = .idle(since: ambient.clock.now, timerArmed: true)
+                return !armed
+            case .idle(let since, let armed):
+                state.activity = .idle(since: since, timerArmed: true)
+                return !armed
+            }
         }
         guard arm else { return }
         Task.owned(in: ambient) { await self.idleTimer(idleExit) }
@@ -368,8 +399,8 @@ public final class XPCHost: Sendable {
     private func idleTimer(_ idleExit: Duration) async {
         while true {
             let wakeAt = state.withLock { state -> AnyClock.Instant? in
-                guard let since = state.idleSince, !state.exiting else {
-                    state.idleTimerArmed = false
+                guard case .idle(let since, _) = state.activity else {
+                    state.disarmIdleTimer()
                     return nil
                 }
                 return since.advanced(by: idleExit)
@@ -378,7 +409,7 @@ public final class XPCHost: Sendable {
             do {
                 try await ambient.clock.sleep(until: wakeAt)
             } catch {
-                state.withLock { $0.idleTimerArmed = false }
+                state.withLock { $0.disarmIdleTimer() }
                 return
             }
             if exit(0, event: "xpc.idle_exit", level: .info, fields: [.init("idle", .duration(idleExit))], ifIdleFor: idleExit) {
@@ -397,16 +428,13 @@ public final class XPCHost: Sendable {
     private func exit(_ code: Int32, event: EventName, level: Event.Level, fields: [Event.Field], ifIdleFor idle: Duration? = nil) -> Bool {
         let now = ambient.clock.now
         let runtime = state.withLock { state -> HostRuntime? in
-            guard !state.exiting else { return nil }
+            guard !state.activity.isExiting else { return nil }
             if let idle {
-                guard state.inFlight.isEmpty, state.holds.isEmpty, let since = state.idleSince, since.advanced(by: idle) <= now else {
-                    // Not idle (long enough): the timer looks again, or
-                    // disarms if the idle period has not started.
-                    if !state.inFlight.isEmpty || !state.holds.isEmpty { state.idleSince = nil }
-                    return nil
-                }
+                // Not idle (long enough): the timer looks again, or disarms
+                // if the idle period has not started.
+                guard case .idle(let since, _) = state.activity, since.advanced(by: idle) <= now else { return nil }
             }
-            state.exiting = true
+            state.activity = .exiting
             return state.runtime
         }
         guard let runtime else { return false }
