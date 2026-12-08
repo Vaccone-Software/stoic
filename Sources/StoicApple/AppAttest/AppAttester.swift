@@ -49,9 +49,10 @@ public actor AppAttester {
 
     private enum Phase {
         case idle(lastFailure: AppAttestError?)
-        case enrolling(EnrolmentFlight)
+        case enrolling(EnrolmentFlight, work: Task<Void, Never>)
         case enrolled(AppAttestKeyID)
-        case heldOff(until: AnyClock.Instant, error: AppAttestError)
+        /// Past `until`, it reads as `idle(lastFailure:)`.
+        case heldOff(until: AnyClock.Instant, error: AppAttestError, lastFailure: AppAttestError?)
         /// `generateKey` or `generateAssertion` said `featureUnsupported`.
         case unsupported
     }
@@ -110,14 +111,16 @@ public actor AppAttester {
         case .idle(let lastFailure): return lastFailure.map(AppAttestState.failed) ?? .notEnrolled
         case .enrolling: return .enrolling
         case .enrolled(let key): return .enrolled(key)
-        case .heldOff(_, let error): return .failed(error)
+        case .heldOff(let until, let error, let lastFailure):
+            if ambient.clock.now < until { return .failed(error) }
+            return lastFailure.map(AppAttestState.failed) ?? .notEnrolled
         case .unsupported: return .unsupported(.device)
         }
     }
 
     /// The callers waiting on the enrolment in flight, for tests.
     var enrolmentWaiters: Int {
-        if case .enrolling(let flight) = phase { flight.waiterCount } else { 0 }
+        if case .enrolling(let flight, _) = phase { flight.waiterCount } else { 0 }
     }
 
     // MARK: The key
@@ -133,11 +136,11 @@ public actor AppAttester {
         try requireSupport()
         switch phase {
         case .enrolled(let key): return key
-        case .heldOff(let until, let error) where ambient.clock.now < until: throw error
+        case .heldOff(let until, let error, _) where ambient.clock.now < until: throw error
         case .idle, .enrolling, .heldOff, .unsupported: break
         }
         if Task.isCancelled { throw Self.leaving() }
-        let flight = if case .enrolling(let flight) = phase { flight } else { beginEnrolment() }
+        let flight = if case .enrolling(let flight, _) = phase { flight } else { beginEnrolment() }
         guard let outcome = await flight.wait() else { throw Self.leaving() }
         return try outcome.get()
     }
@@ -211,7 +214,14 @@ public actor AppAttester {
         if case .enrolled(key) = phase { current = true }
         try await discard(key, because: "revoked")
         guard current else { return }
-        if case .unsupported = phase {} else { phase = .heldOff(until: refusalEnds(), error: .enrolmentRefused(code: "revoked")) }
+        switch phase {
+        case .unsupported:
+            break
+        case .idle(let lastFailure), .heldOff(_, _, let lastFailure):
+            move(to: .heldOff(until: refusalEnds(), error: .enrolmentRefused(code: "revoked"), lastFailure: lastFailure))
+        case .enrolling, .enrolled:
+            move(to: .heldOff(until: refusalEnds(), error: .enrolmentRefused(code: "revoked"), lastFailure: nil))
+        }
         try writeRefusal(code: "revoked")
     }
 
@@ -237,39 +247,55 @@ public actor AppAttester {
 
     private func beginEnrolment() -> EnrolmentFlight {
         let flight = EnrolmentFlight()
-        phase = .enrolling(flight)
-        Task.owned(in: ambient) { [self] in
-            let (outcome, holdOff) = await self.enrol()
+        // The task waits for this actor, so it cannot finish before the phase names it.
+        let work = Task.owned(in: ambient) { [self] in
+            let (outcome, holdOff) = await self.enrol(flight)
             await self.finish(flight, outcome, holdOff: holdOff)
         }
+        phase = .enrolling(flight, work: work)
         return flight
     }
 
-    /// Ends `flight`: its outcome moves the attester on only if the attester
-    /// is still in it. A flight left meanwhile (the device became
-    /// unsupported, its key was revoked) gives its waiters that instead.
     private func finish(_ flight: EnrolmentFlight, _ outcome: EnrolmentFlight.Outcome, holdOff: EnrolmentProgress.HoldOff?) {
-        switch phase {
-        case .enrolling(let current) where current === flight:
-            switch outcome {
-            case .success(let key):
-                phase = .enrolled(key)
-            case .failure(let error):
-                phase = holdOff.map { .heldOff(until: $0.until, error: $0.error) } ?? .idle(lastFailure: error)
-            }
-            flight.finish(outcome)
-        case .heldOff(_, let error):
-            flight.finish(.failure(error))
-        case .unsupported:
-            flight.finish(.failure(.unsupported(.device)))
-        case .idle, .enrolled, .enrolling:
-            flight.finish(outcome)
+        guard left(flight) == nil else { return }
+        switch outcome {
+        case .success(let key):
+            phase = .enrolled(key)
+        case .failure(let error):
+            phase = holdOff.map { .heldOff(until: $0.until, error: $0.error, lastFailure: $0.error) } ?? .idle(lastFailure: error)
         }
+        flight.finish(outcome)
+    }
+
+    /// Moves to `next`. An enrolment in flight is left: its work is
+    /// cancelled, can no longer touch the record, and its waiters get what
+    /// `next` says.
+    private func move(to next: Phase) {
+        let before = phase
+        phase = next
+        guard case .enrolling(let flight, let work) = before, let error = left(flight) else { return }
+        work.cancel()
+        flight.finish(.failure(error))
+    }
+
+    /// What `flight`'s waiters get once the attester has left it, or `nil`
+    /// while it is still the enrolment in flight.
+    private func left(_ flight: EnrolmentFlight) -> AppAttestError? {
+        switch phase {
+        case .enrolling(let current, _) where current === flight: nil
+        case .heldOff(_, let error, _): error
+        case .unsupported: .unsupported(.device)
+        case .idle, .enrolling, .enrolled: .cancelled
+        }
+    }
+
+    private func stillIn(_ flight: EnrolmentFlight) throws(AppAttestError) {
+        if let error = left(flight) { throw error }
     }
 
     /// One enrolment, from the phase on record, within its timeout, and the
     /// hold-off it ended in, if any.
-    private func enrol() async -> (EnrolmentFlight.Outcome, EnrolmentProgress.HoldOff?) {
+    private func enrol(_ flight: EnrolmentFlight) async -> (EnrolmentFlight.Outcome, EnrolmentProgress.HoldOff?) {
         let clock = ambient.clock
         let started = clock.now
         let deadline = started.advanced(by: policy.enrolmentTimeout)
@@ -277,7 +303,7 @@ public actor AppAttester {
         let outcome = await withTimeout(policy.enrolmentTimeout, clock: clock, label: "app-attest enrolment") {
             () async -> Result<EnrolmentProgress.Enrolled, AppAttestError> in
             do throws(AppAttestError) {
-                return .success(try await self.steps(until: deadline, progress: progress))
+                return .success(try await self.steps(of: flight, until: deadline, progress: progress))
             } catch {
                 return .failure(error)
             }
@@ -294,8 +320,11 @@ public actor AppAttester {
         }
     }
 
-    /// The steps of design/29's Enrolment, each written before the next.
-    private func steps(until deadline: AnyClock.Instant, progress: EnrolmentProgress) async throws(AppAttestError) -> EnrolmentProgress.Enrolled {
+    /// The steps of design/29's Enrolment, each written before the next, and
+    /// each written only while `flight` is the enrolment in flight.
+    private func steps(of flight: EnrolmentFlight, until deadline: AnyClock.Instant, progress: EnrolmentProgress)
+        async throws(AppAttestError) -> EnrolmentProgress.Enrolled
+    {
         var stage = try readRecord()
         let startingKey = stage?.key
         var keysTried = switch stage {
@@ -312,19 +341,32 @@ public actor AppAttester {
                 key: AppAttestKeyID(base64: key), keysTried: max(keysTried, 1),
                 replaced: startingKey.map { $0 != key } ?? !deadKeys.isEmpty)
         }
+        func save(_ next: AppAttestRecord.Stage) throws(AppAttestError) {
+            try stillIn(flight)
+            try write(next)
+        }
+        func erase() throws(AppAttestError) {
+            try stillIn(flight)
+            try deleteRecord()
+        }
+        func refuse(_ error: AppAttestError, code: String) throws(AppAttestError) {
+            try stillIn(flight)
+            progress.held(until: refusalEnds(), error: error)
+            try writeRefusal(code: code)
+        }
         while true {
+            try stillIn(flight)
             if Task.isCancelled { throw progress.timedOut }
             guard let current = stage else {
                 guard keysTried < policy.keysPerEnrolment else {
                     AppAttestEvents.keyRefused(account: account)
-                    progress.held(until: refusalEnds(), error: .keyRefused)
-                    try writeRefusal(code: "key_refused")
+                    try refuse(.keyRefused, code: "key_refused")
                     throw .keyRefused
                 }
                 keysTried += 1
                 let key = try await generateKey()
                 stage = .generated(key: key)
-                try write(.generated(key: key))
+                try save(.generated(key: key))
                 continue
             }
             switch current {
@@ -338,12 +380,12 @@ public actor AppAttester {
                     progress.held(until: ambient.clock.now.advanced(by: now.duration(to: until)), error: error)
                     throw error
                 }
-                try deleteRecord()
+                try erase()
                 stage = nil
 
             case .generated(let key):
                 let next = AppAttestRecord.Stage.attesting(key: key, challenge: try await enrolmentChallenge(), at: ambient.wallClock.now)
-                try write(next)
+                try save(next)
                 stage = next
 
             case .attesting(let key, let challenge, let arrived):
@@ -352,7 +394,7 @@ public actor AppAttester {
                 // server refusal of an expired challenge.
                 if arrived.duration(to: ambient.wallClock.now) > challenge.lifetime {
                     let next = AppAttestRecord.Stage.attesting(key: key, challenge: try await enrolmentChallenge(), at: ambient.wallClock.now)
-                    try write(next)
+                    try save(next)
                     stage = next
                     continue
                 }
@@ -367,14 +409,14 @@ public actor AppAttester {
                 case .success(let attestation):
                     progress.reached()
                     let next = AppAttestRecord.Stage.attested(key: key, challenge: challenge, attestation: Array(attestation))
-                    try write(next)
+                    try save(next)
                     stage = next
                 case .failure(let error):
                     switch DeviceCheckFailure(error) {
                     case .invalidKey:
                         // Spent: already attested (a crash after `attestKey`),
                         // or rejected. A new key, within keysPerEnrolment.
-                        try deleteRecord()
+                        try erase()
                         stage = nil
                     case .serverUnavailable:
                         progress.unreachable()
@@ -412,19 +454,18 @@ public actor AppAttester {
                     case .refused(let code) where code == "challenge_expired" || code == "challenge_used":
                         // The attestation names that challenge, and the key
                         // cannot be attested again: a new key.
-                        try deleteRecord()
+                        try erase()
                         stage = nil
                         continue
                     case .refused(let code):
-                        try deleteRecord()
-                        progress.held(until: refusalEnds(), error: .enrolmentRefused(code: code))
-                        try writeRefusal(code: code)
+                        try erase()
+                        try refuse(.enrolmentRefused(code: code), code: code)
                         throw .enrolmentRefused(code: code)
                     case .unreachable(let decision, _):
                         throw .serverUnavailable(decision)
                     }
                 }
-                try write(.enrolled(key: key))
+                try save(.enrolled(key: key))
                 if let first { firstRequestChallenge = (first, ambient.clock.now) }
                 return done(key)
             }
@@ -474,7 +515,7 @@ public actor AppAttester {
     }
 
     private func markUnsupported() {
-        phase = .unsupported
+        move(to: .unsupported)
         if !reportedUnsupported {
             reportedUnsupported = true
             AppAttestEvents.unsupported(.device, account: account)
