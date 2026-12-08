@@ -370,6 +370,7 @@ struct AppAttesterTests {
         let attester = await rig.attester()
         let key = try await rig.outcome(attester).get()
         try await attester.revoked(key)
+        #expect(await attester.state == .failed(.enrolmentRefused(code: "revoked")))
         #expect(await rig.outcome(attester) == .failure(.enrolmentRefused(code: "revoked")))
         #expect(rig.service.calls(.generateKey).count == 1)
         await rig.clock.advance(by: .seconds(3600))
