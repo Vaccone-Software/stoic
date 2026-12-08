@@ -17,15 +17,32 @@ final class RunState: Sendable {
         case buildMismatch(expected: String, found: String)
     }
 
+    /// Why the run is ending, and since when.
+    struct EndNote: Sendable {
+        let reason: String
+        let askedAt: AnyClock.Instant
+        /// The app decided the end: its calls fail `.ended`, which the
+        /// breaker does not count.
+        let byApp: Bool
+        /// Opened with the end's outcome; `nil` until the peer runs the end.
+        fileprivate(set) var outcome: Gate<XPCEndResult>?
+    }
+
     /// A request in flight on this run.
     private struct Pending {
+        enum Reply {
+            case awaited
+            /// Arrived (late, if its caller has left).
+            case answered
+            /// Its caller has left; the entry stays until the reply arrives
+            /// or the run ends, so a stuck request can be told from a late
+            /// one.
+            case abandoned
+        }
+
         /// Settles the request's attempt as lost.
         var fail: @Sendable () -> Void
-        /// Its reply has arrived (late, if its caller has left).
-        var answered = false
-        /// Its caller has left; the entry stays until the reply arrives or
-        /// the run ends, so a stuck request can be told from a late one.
-        var abandoned = false
+        var reply = Reply.awaited
     }
 
     private struct Mutable {
@@ -36,13 +53,7 @@ final class RunState: Sendable {
         var lingering: XPCRun?
         var pending: [UInt64: Pending] = [:]
         var ended = false
-        /// Why the run is ending, and since when; `nil` while it is not.
-        var endReason: String?
-        var endAskedAt: AnyClock.Instant?
-        /// Whether the app decided the end: its calls fail `.ended`, which
-        /// the breaker does not count.
-        var appDecided = false
-        var ending: Gate<XPCEndResult>?
+        var end: EndNote?
     }
 
     let number: Int
@@ -75,17 +86,9 @@ final class RunState: Sendable {
         mutable.withLock { $0.ended }
     }
 
-    var endReason: String? {
-        mutable.withLock { $0.endReason }
-    }
-
-    var endAskedAt: AnyClock.Instant? {
-        mutable.withLock { $0.endAskedAt }
-    }
-
-    /// Whether the app decided the run's end.
-    var endedByApp: Bool {
-        mutable.withLock { $0.appDecided }
+    /// Why the run is ending; `nil` while it is not.
+    var endNote: EndNote? {
+        mutable.withLock { $0.end }
     }
 
     /// Keeps the session. False if the run already ended: the caller cancels it.
@@ -115,15 +118,12 @@ final class RunState: Sendable {
     /// outcome opens, and whether this call is the one that asked.
     func askToEnd(reason: String, byApp: Bool, at instant: AnyClock.Instant) -> (outcome: Gate<XPCEndResult>, first: Bool) {
         mutable.withLock { state in
-            if let ending = state.ending { return (ending, false) }
-            let ending = Gate<XPCEndResult>()
-            state.ending = ending
-            if state.endReason == nil {
-                state.endReason = reason
-                state.endAskedAt = instant
-                state.appDecided = byApp
-            }
-            return (ending, true)
+            if let outcome = state.end?.outcome { return (outcome, false) }
+            let outcome = Gate<XPCEndResult>()
+            var end = state.end ?? EndNote(reason: reason, askedAt: instant, byApp: byApp)
+            end.outcome = outcome
+            state.end = end
+            return (outcome, true)
         }
     }
 
@@ -133,11 +133,7 @@ final class RunState: Sendable {
     /// stays.
     func noteEnd(reason: String, byApp: Bool, at instant: AnyClock.Instant) {
         mutable.withLock { state in
-            if state.endReason == nil {
-                state.endReason = reason
-                state.endAskedAt = instant
-                state.appDecided = byApp
-            }
+            if state.end == nil { state.end = EndNote(reason: reason, askedAt: instant, byApp: byApp) }
         }
     }
 
@@ -149,7 +145,7 @@ final class RunState: Sendable {
         mutable.withLock { state in
             guard !state.ended else { return nil }
             state.ended = true
-            let failures = state.pending.values.filter { !$0.answered && !$0.abandoned }.map(\.fail)
+            let failures = state.pending.values.filter { $0.reply == .awaited }.map(\.fail)
             state.pending = [:]
             defer { state.connection = nil }
             return (failures, state.connection)
@@ -162,7 +158,7 @@ final class RunState: Sendable {
     /// is sent, so nothing can reach a process that is leaving.
     func register(_ id: UInt64, fail: @escaping @Sendable () -> Void) -> Bool {
         mutable.withLock { state in
-            guard !state.ended, state.endReason == nil else { return false }
+            guard !state.ended, state.end == nil else { return false }
             state.pending[id] = Pending(fail: fail)
             return true
         }
@@ -171,12 +167,11 @@ final class RunState: Sendable {
     /// The reply to `id` arrived.
     func answered(_ id: UInt64) {
         mutable.withLock { state in
-            guard var pending = state.pending[id] else { return }
-            if pending.abandoned {
+            guard let pending = state.pending[id] else { return }
+            if pending.reply == .abandoned {
                 state.pending[id] = nil
             } else {
-                pending.answered = true
-                state.pending[id] = pending
+                state.pending[id]?.reply = .answered
             }
         }
     }
@@ -190,13 +185,12 @@ final class RunState: Sendable {
     /// awaited: false if it already arrived.
     func abandon(_ id: UInt64) -> Bool {
         mutable.withLock { state in
-            guard var pending = state.pending[id] else { return false }
-            if pending.answered {
+            guard let pending = state.pending[id] else { return false }
+            if pending.reply == .answered {
                 state.pending[id] = nil
                 return false
             }
-            pending.abandoned = true
-            state.pending[id] = pending
+            state.pending[id]?.reply = .abandoned
             return true
         }
     }
@@ -206,7 +200,7 @@ final class RunState: Sendable {
     func isStillUnanswered(_ id: UInt64) -> Bool {
         mutable.withLock { state in
             guard !state.ended, let pending = state.pending[id] else { return false }
-            return !pending.answered
+            return pending.reply != .answered
         }
     }
 }
