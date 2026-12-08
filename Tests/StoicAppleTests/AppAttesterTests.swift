@@ -376,6 +376,33 @@ struct AppAttesterTests {
         #expect(try await rig.outcome(attester).get().base64 == "key-2")
     }
 
+    @Test(.failureMode("design/29", "the server answers revoked for a key already replaced"))
+    func aRevocationOfAReplacedKeyKeepsItsReplacement() async throws {
+        let rig = AttesterRig()
+        let attester = await rig.attester()
+        let first = try await rig.outcome(attester).get()
+        try await attester.discard(first, because: "unknown_key")
+        let second = try await rig.outcome(attester).get()
+        try await attester.revoked(first)
+        #expect(await attester.state == .enrolled(second))
+        #expect(rig.store.phase(of: "volunteer-7") == "enrolled")
+        #expect(try await rig.outcome(await rig.attester()).get() == second, "the next launch keeps it too")
+
+        // The same while the replacement's enrolment is in flight.
+        rig.service.delay(.attestKey, by: .seconds(1))
+        try await attester.discard(second, because: "unknown_key")
+        let enrolling = Task { await rig.outcome(attester) }
+        await rig.clock.waitForSleepers(count: 2)
+        try await attester.revoked(second)
+        await rig.clock.advance(by: .seconds(1))
+        let third = try await enrolling.value.get()
+        #expect(third.base64 == "key-3")
+        #expect(await attester.state == .enrolled(third))
+        #expect(rig.store.phase(of: "volunteer-7") == "enrolled")
+        #expect(try await rig.outcome(await rig.attester()).get() == third)
+        #expect(rig.service.calls(.generateKey).count == 3)
+    }
+
     @Test func theFirstRequestChallengeIsHandedOverOnce() async throws {
         let rig = AttesterRig()
         let attester = await rig.attester()

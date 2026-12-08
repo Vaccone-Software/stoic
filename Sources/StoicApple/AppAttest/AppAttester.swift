@@ -194,10 +194,13 @@ public actor AppAttester {
 
     /// Forgets `key` because the server revoked it, and enrols nothing for
     /// ``AppAttestPolicy/refusedRetryAfter``: each enrolment costs an
-    /// attestation, and a revoked device is not one to spend it on.
+    /// attestation, and a revoked device is not one to spend it on. Nothing
+    /// is held off if `key` is not the current key: its replacement is kept.
     public func revoked(_ key: AppAttestKeyID) async throws(AppAttestError) {
+        let stored = try storedRecord()
+        let current = enrolled == key || stored?.key == key.base64
         try await discard(key, because: "revoked")
-        try refuse(.enrolmentRefused(code: "revoked"), code: "revoked")
+        if current { try refuse(.enrolmentRefused(code: "revoked"), code: "revoked") }
     }
 
     /// A request challenge for the authenticator: the one the enrolment
