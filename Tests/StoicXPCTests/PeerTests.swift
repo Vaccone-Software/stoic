@@ -312,6 +312,9 @@ struct XPCPeerTests {
             let peer = rig.peer
             let end = Task { await peer.end(reason: "reload") }
             await eventually { rig.events.count("xpc.host_exiting") == 1 }
+            // The host reports its exit before the process times it: the
+            // 30 s lag must count from now, not from after the advance.
+            await eventually { rig.clock.pendingDeadlines.contains { rig.clock.now.duration(to: $0) == .seconds(30) } }
             await rig.advance(by: .seconds(2))
             #expect(await end.value == .wedged)
             #expect(rig.events.events(named: "xpc.run_wedged").first?.level == .error)
@@ -459,6 +462,7 @@ struct XPCPeerTests {
             executor.release()
             #expect(try await rig.value(of: call) == "second")
             #expect(await end.value == .exited)
+            await eventually { rig.events.count("xpc.run_ended") == 1 }
             let ended = try #require(rig.events.events(named: "xpc.run_ended").first)
             #expect(ended.text("reason") == "the service is exiting", "the exit was the service's, not the app's")
             #expect(rig.service.runs == 2)
