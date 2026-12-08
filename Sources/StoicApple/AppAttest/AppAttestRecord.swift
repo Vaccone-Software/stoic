@@ -18,7 +18,6 @@ struct AppAttestRecord: Codable, Equatable, Sendable {
         case generated, attesting, attested, enrolled, refused
     }
 
-    /// A phase with what it holds: the record as the attester reads it.
     enum Stage: Equatable, Sendable {
         case generated(key: String)
         case attesting(key: String, challenge: AppAttestChallenge, at: Moment)
@@ -112,7 +111,6 @@ final class EnrolmentFlight: Sendable {
     private typealias Waiter = CheckedContinuation<Outcome?, Never>
 
     private enum Progress {
-        /// `cancelled`: callers cancelled before they began to wait.
         case flying(waiters: [Int: Waiter], cancelled: Set<Int>)
         case finished(Outcome)
     }
