@@ -10,23 +10,18 @@ final class Doorbell: Sendable {
     private enum Bell {
         case quiet
         case rung
-        case waiting(UInt64, CheckedContinuation<Void, Never>)
+        case waiting(CheckedContinuation<Void, Never>)
     }
 
-    private struct State {
-        var bell = Bell.quiet
-        var waits: UInt64 = 0
-    }
-
-    private let state = Mutex(State())
+    private let state = Mutex(Bell.quiet)
 
     func ring() {
         let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
-            if case .waiting(_, let waiter) = state.bell {
-                state.bell = .quiet
+            if case .waiting(let waiter) = state {
+                state = .quiet
                 return waiter
             }
-            state.bell = .rung
+            state = .rung
             return nil
         }
         waiter?.resume()
@@ -36,21 +31,18 @@ final class Doorbell: Sendable {
     /// `instant` on `clock`, whichever comes first. `nil` waits for the bell
     /// alone.
     func wait(until instant: AnyClock.Instant?, clock: AnyClock) async throws(CancellationError) {
-        let wait = state.withLock { state -> UInt64? in
-            if case .rung = state.bell {
-                state.bell = .quiet
-                return nil
-            }
-            state.waits &+= 1
-            return state.waits
+        let rang = state.withLock { state -> Bool in
+            guard case .rung = state else { return false }
+            state = .quiet
+            return true
         }
-        guard let wait else { return }
+        if rang { return }
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 if let instant {
                     group.addTask { try await clock.sleep(until: instant, tolerance: nil) }
                 }
-                group.addTask { await self.rung(wait) }
+                group.addTask { await self.rung() }
                 _ = try await group.next()
                 group.cancelAll()
             }
@@ -61,19 +53,19 @@ final class Doorbell: Sendable {
     }
 
     /// Suspends until rung; returns at once when cancelled.
-    private func rung(_ wait: UInt64) async {
+    private func rung() async {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 let now = state.withLock { state -> Bool in
-                    switch state.bell {
+                    switch state {
                     case .rung:
-                        state.bell = .quiet
+                        state = .quiet
                         return true
                     case .waiting:
                         preconditionFailure("a Doorbell has one waiter at a time")
                     case .quiet:
                         if Task.isCancelled { return true }
-                        state.bell = .waiting(wait, continuation)
+                        state = .waiting(continuation)
                         return false
                     }
                 }
@@ -81,8 +73,8 @@ final class Doorbell: Sendable {
             }
         } onCancel: {
             let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
-                guard case .waiting(let waiting, let waiter) = state.bell, waiting == wait else { return nil }
-                state.bell = .quiet
+                guard case .waiting(let waiter) = state else { return nil }
+                state = .quiet
                 return waiter
             }
             waiter?.resume()
