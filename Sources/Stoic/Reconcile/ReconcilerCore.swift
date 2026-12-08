@@ -63,7 +63,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
 
     // MARK: What the loop owes
 
-    var running = false
     var pending: Set<Key> = []
     var fullRequested = false
     /// When the triggers (and a full pass request) fall due: `coalesce` after

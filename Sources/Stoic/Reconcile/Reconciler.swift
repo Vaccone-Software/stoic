@@ -153,8 +153,8 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
     /// `coalesceAtMost` after the oldest key not yet served, so a side that
     /// changes all day is still corrected promptly.
     ///
-    /// Only recorded while `run()` is not running: the next `run()` begins
-    /// with a full pass, which covers them.
+    /// While `run()` is not running they are only recorded: the next `run()`
+    /// begins with a full pass, which covers them.
     public func changed(_ keys: some Sequence<Key>) {
         let now = clock.now
         let overflow = core.withLock { core -> Int? in
@@ -284,13 +284,11 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
     private func loop() async throws(CancellationError) {
         // Triggers recorded while nothing ran are covered by the first pass.
         core.withLock { core in
-            core.running = true
             core.pending = []
             core.fullRequested = false
             core.triggerDue = nil
             core.triggerSince = nil
         }
-        defer { core.withLock { $0.running = false } }
         var next = NextPass<Key>(scope: .all, cause: .start)
         while true {
             if Task.isCancelled { throw CancellationError() }

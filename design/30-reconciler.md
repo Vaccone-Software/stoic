@@ -721,7 +721,7 @@ backend's capacity (design/22). `pass()` runs at its caller's
 `Urgency.current`, so a person's "sync now" under `withUrgency(.userInitiated)`
 is that, and a background job's is `.background`.
 
-`changed` and `requestFullPass` only record when `run()` is not running, as on
+When `run()` is not running, `changed` and `requestFullPass` only record, as on
 a device that is suspended in the background. The next `run()` begins with a
 full pass, which covers them. Pending keys live in memory, and a crash loses
 them, which is safe: a full pass at the next launch corrects whatever they
