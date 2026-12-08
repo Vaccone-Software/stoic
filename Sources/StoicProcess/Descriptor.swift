@@ -24,6 +24,7 @@ final class Descriptor: Sendable {
     private let state: Mutex<State>
 
     private struct State {
+        /// `nil` once cancelled.
         var source: (any DispatchSourceProtocol)?
         /// Resumed (watching) rather than suspended or never activated.
         var watching = false
@@ -34,7 +35,6 @@ final class Descriptor: Sendable {
         var nudged = false
         /// `use` calls under way: the close waits for the last.
         var users = 0
-        var cancelled = false
     }
 
     init(_ fd: Int32, _ kind: Kind, queue: DispatchQueue) {
@@ -125,8 +125,7 @@ final class Descriptor: Sendable {
     }
 
     private static func cancelIfDue(_ state: inout State) {
-        guard state.closed, state.users == 0, !state.cancelled, let source = state.source else { return }
-        state.cancelled = true
+        guard state.closed, state.users == 0, let source = state.source else { return }
         state.source = nil
         // A suspended or never-activated source must be resumed before it
         // is cancelled and released: Dispatch traps on releasing one that
