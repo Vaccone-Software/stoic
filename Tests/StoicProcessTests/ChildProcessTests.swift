@@ -180,6 +180,28 @@ struct ChildProcessTests {
         await process.input!.flush()   // returns: nothing will be written
     }
 
+    @Test(.stoic(seed: 22), .failureMode("design/33", "the child is reaped before its last write is counted"))
+    func aWriteCountedAfterTheReapChangesNothing() async throws {
+        let clock = TestClock()
+        let executor = QueueExecutor()
+        FaultPoint.install()
+        defer { FaultPoint.uninstall() }
+        try await withAmbient({ $0.clock = clock.erased; $0.faultPolicy = HoldAfterWriting() }) { () async throws in
+            let process = try ChildProcess.start(
+                Command("/usr/bin/head", ["-c", "5"], environment: environment, input: .pipe, output: .discard))
+            let input = try #require(process.input)
+            try await withTaskExecutorPreference(executor) { () async throws in try input.send("hello") }
+            // The writer has put the bytes in the pipe and waits before
+            // counting them; the child reads them, exits and is reaped.
+            await clock.waitForSleepers(count: 1)
+            #expect(try await process.waitForExit().succeeded)
+            await clock.advance(by: .seconds(1))
+            executor.settle()
+            #expect(input.queued == 0)
+            #expect(throws: ProcessError.inputClosed) { try input.send("late") }
+        }
+    }
+
     // MARK: Stopping
 
     @Test(.stoic(seed: 14), .failureMode("design/33", "the child ignores SIGTERM"))
@@ -273,6 +295,14 @@ struct ChildProcessTests {
         #expect(result.outputText == "out\n")
         #expect(result.errorsText == "err\n")
         #expect(StoicTest.events.events(named: "process.exited").count == 1)
+    }
+}
+
+/// Holds the input's writer for a second of virtual time between writing
+/// its bytes and counting them.
+struct HoldAfterWriting: FaultPolicy {
+    func action(at site: String) -> FaultAction {
+        site == "process.input_written" ? .delay(.seconds(1)) : .proceed
     }
 }
 
