@@ -33,6 +33,7 @@ public enum EventCatalog {
         Entry(name: "attest.key_invalidated", level: .notice, meaning: "The device's App Attest key is gone (a reinstall, a restore, a migration); it was discarded and another is enrolled."),
         Entry(name: "attest.key_refused", level: .error, meaning: "A fresh App Attest key was refused too: no enrolment until the hold-off passes."),
         Entry(name: "attest.ledger_failed", level: .error, meaning: "The App Attest gate's ledger threw: its error's type. The request or enrolment was answered unavailable, never refused."),
+        Entry(name: "attest.refusal_unkept", level: .warning, meaning: "An App Attest refusal (a refused enrolment or fresh key) could not be written to the key's record: it holds in this process, and the next launch does not know it. Reports the refusal's code and the keychain's error."),
         Entry(name: "attest.refused", level: .info, meaning: "The server refused a request the App Attest authenticator signed: the code (or unknown), and whether the request is replayed."),
         Entry(name: "attest.server_enrolled", level: .info, meaning: "The App Attest gate enrolled a key, or answered a repeated enrolment as the same one (repeated)."),
         Entry(name: "attest.service_unavailable", level: .notice, meaning: "Apple's App Attest service could not be reached while attesting; the same key and hash are asked again after retry_in."),

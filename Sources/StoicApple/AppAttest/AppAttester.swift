@@ -367,10 +367,14 @@ public actor AppAttester {
             try stillIn(flight)
             try deleteRecord()
         }
-        func refuse(_ error: AppAttestError, code: String) throws(AppAttestError) {
+        func refuse(_ refusal: AppAttestError, code: String) throws(AppAttestError) {
             try stillIn(flight)
-            progress.held(until: refusalEnds(), error: error)
-            try writeRefusal(code: code)
+            progress.held(until: refusalEnds(), error: refusal)
+            do throws(AppAttestError) {
+                try writeRefusal(code: code)
+            } catch {
+                AppAttestEvents.refusalUnkept(error, refusal: refusal, account: account)
+            }
         }
         while true {
             try stillIn(flight)
@@ -472,7 +476,6 @@ public actor AppAttester {
                         stage = nil
                         continue
                     case .refused(let code):
-                        try erase()
                         try refuse(.enrolmentRefused(code: code), code: code)
                         throw .enrolmentRefused(code: code)
                     case .unreachable(let decision, _):
@@ -744,6 +747,15 @@ enum AppAttestEvents {
     static func keyInvalidated(account: String) {
         Ambient.record(Event("attest.key_invalidated", level: .notice, label: label, fields: [
             .init("account", .string(account), privacy: .private),
+        ]))
+    }
+
+    static func refusalUnkept(_ failure: AppAttestError, refusal: AppAttestError, account: String) {
+        let keychain = if case .keychain(let error) = failure { error.description } else { failure.code }
+        Ambient.record(Event("attest.refusal_unkept", level: .warning, label: label, fields: [
+            .init("account", .string(account), privacy: .private),
+            .init("code", .string(refusal.code), privacy: .public),
+            .init("keychain", .string(keychain), privacy: .public),
         ]))
     }
 

@@ -1108,6 +1108,7 @@ bodies are never recorded. Accounts and key ids appear only as descriptions at
 | `attest.key_refused`         | error   | client | a fresh key was refused too                                                  |
 | `attest.unsupported`         | notice  | client | this device cannot attest: the reason (once per attester)                    |
 | `attest.invalid_input`       | error   | client | DeviceCheck refused Stoic's input: a defect                                  |
+| `attest.refusal_unkept`      | warning | client | a refusal could not be written: it holds in this process only                |
 | `attest.refused`             | info    | client | the server refused a signed request: the code; replayed or not               |
 | `attest.server_enrolled`     | info    | server | a key was enrolled; or a repeated enrolment was answered                     |
 | `attest.attestation_refused` | warning | server | an enrolment was refused: the failing check                                  |

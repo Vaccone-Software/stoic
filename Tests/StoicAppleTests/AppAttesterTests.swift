@@ -243,9 +243,12 @@ struct AppAttesterTests {
         let attester = await rig.attester()
         #expect(await rig.outcome(attester) == .failure(.enrolmentRefused(code: "invalid_attestation")))
         #expect(await attester.state == .failed(.enrolmentRefused(code: "invalid_attestation")))
-        #expect(rig.store.phase(of: "volunteer-7") == nil, "the key is discarded; the refusal could not be kept")
+        #expect(rig.store.phase(of: "volunteer-7") == "attested", "the refusal could not be kept")
         #expect(await rig.outcome(attester) == .failure(.enrolmentRefused(code: "invalid_attestation")))
         #expect(rig.service.calls(.generateKey).count == 1)
+        let unkept = try #require(rig.events.events(named: "attest.refusal_unkept").first)
+        #expect(unkept.level == .warning)
+        #expect(unkept["code"]?.description == "enrolment_refused" && unkept["keychain"]?.description == "unavailable")
     }
 
     @Test(.failureMode("design/29", "the enrolment challenge expired between attestKey and the POST"))
