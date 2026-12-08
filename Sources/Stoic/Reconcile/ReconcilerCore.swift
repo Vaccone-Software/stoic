@@ -3,15 +3,14 @@ struct ReconcileKeyState<Key: Hashable & Sendable>: Sendable {
     /// Passes in a row it did not converge: a failed correction, or one that
     /// did not take.
     var streak = 0
-    var reason: ReconcileStuck<Key>.Reason?
     var kind: CorrectionKind?
     /// It is not corrected again before this.
     var waitUntil: AnyClock.Instant?
     var stepper: Schedule.Stepper?
     /// A correction returned success, and no reading has seen the result yet.
     var awaitingVerification = false
-    /// When it became stuck.
-    var stuckSince: Moment?
+    /// When it became stuck, and why it still is.
+    var stuck: (since: Moment, reason: ReconcileStuck<Key>.Reason)?
 }
 
 /// What a pass may do, decided from its reading before any correction.
@@ -95,15 +94,15 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         if let unreadable { return .unreadable(unreadable.side) }
         let count = differences.count + jobDeferred
         if hold != nil { return .held(differences: count) }
-        if keys.values.contains(where: { $0.stuckSince != nil }) { return .stuck(differences: count) }
+        if keys.values.contains(where: { $0.stuck != nil }) { return .stuck(differences: count) }
         guard hasFullRead else { return .starting }
         return count > 0 ? .converging(differences: count) : .converged
     }
 
     var status: ReconcilerStatus<Key> {
         let stuck = keys.compactMap { key, state -> ReconcileStuck<Key>? in
-            guard let since = state.stuckSince, let reason = state.reason else { return nil }
-            return ReconcileStuck(key: key, kind: state.kind, reason: reason, passes: state.streak, since: since)
+            guard let stuck = state.stuck else { return nil }
+            return ReconcileStuck(key: key, kind: state.kind, reason: stuck.reason, passes: state.streak, since: stuck.since)
         }.sorted { $0.key < $1.key }
         return ReconcilerStatus(
             phase: phase, lastConverged: lastConverged, lastFullPass: lastFullPass, stuck: stuck, hold: hold,
@@ -234,7 +233,7 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
                 keys[key]?.awaitingVerification = false
                 setBack(key, reason: .doesNotTake, kind: kind, defect: false, now: now, moment: moment, policy: policy, name: name, events: &events)
             } else {
-                if state.stuckSince != nil {
+                if state.stuck != nil {
                     events.append(Event("reconciler.unstuck", level: .info, label: name, fields: [
                         .init("key", .string(String(describing: key)), privacy: .private),
                     ]))
@@ -348,7 +347,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
     ) {
         var state = keys[key] ?? ReconcileKeyState()
         state.streak += 1
-        state.reason = reason
         state.kind = kind
         var stepper = state.stepper ?? policy.keyBackoff.makeStepper(
             random: Ambient.current.random.generator(discriminator: Ambient.current.random.nextDraw()))
@@ -356,8 +354,10 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         state.stepper = stepper
         var refused = false
         if case .refused = reason { refused = true }
-        if state.stuckSince == nil, defect || refused || state.streak >= policy.stuckAfter {
-            state.stuckSince = moment
+        if state.stuck != nil {
+            state.stuck?.reason = reason
+        } else if defect || refused || state.streak >= policy.stuckAfter {
+            state.stuck = (moment, reason)
             var fields: [Event.Field] = [.init("key", .string(String(describing: key)), privacy: .private)]
             if let kind { fields.append(.init("kind", .string(kind.rawValue), privacy: .public)) }
             switch reason {
@@ -466,7 +466,7 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         // A key the job refused before and no longer names, in what it looked
         // at, has converged. One it was told to skip is as it was.
         for (key, state) in keys where scope.contains(key) && outcome.refused[key] == nil && !request.waiting.contains(key) {
-            if state.stuckSince != nil {
+            if state.stuck != nil {
                 events.append(Event("reconciler.unstuck", level: .info, label: name, fields: [
                     .init("key", .string(String(describing: key)), privacy: .private),
                 ]))
@@ -477,8 +477,8 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         for (key, reason) in outcome.refused.sorted(by: { $0.key < $1.key }) {
             differences.insert(key)
             // Named while it waits its backoff: it still is, and the backoff stands.
-            if request.waiting.contains(key), keys[key]?.stuckSince != nil {
-                keys[key]?.reason = .refused(reason)
+            if request.waiting.contains(key), keys[key]?.stuck != nil {
+                keys[key]?.stuck?.reason = .refused(reason)
                 continue
             }
             setBack(key, reason: .refused(reason), kind: nil, defect: false, now: now, moment: moment, policy: policy, name: name, events: &events)
