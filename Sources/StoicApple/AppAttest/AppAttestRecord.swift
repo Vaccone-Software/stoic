@@ -109,27 +109,34 @@ extension AppAttestRecord {
 /// first. The enrolment does not wait for them.
 final class EnrolmentFlight: Sendable {
     typealias Outcome = Result<AppAttestKeyID, AppAttestError>
+    private typealias Waiter = CheckedContinuation<Outcome?, Never>
+
+    private enum Progress {
+        /// `cancelled`: callers cancelled before they began to wait.
+        case flying(waiters: [Int: Waiter], cancelled: Set<Int>)
+        case finished(Outcome)
+    }
 
     private struct State {
-        var outcome: Outcome?
-        var waiters: [Int: CheckedContinuation<Outcome?, Never>] = [:]
-        var cancelled: Set<Int> = []
+        var progress = Progress.flying(waiters: [:], cancelled: [])
         var next = 0
     }
 
     private let state = Mutex(State())
 
-    var outcome: Outcome? { state.withLock { $0.outcome } }
-
     /// The callers waiting now: a test's way to know every caller joined.
-    var waiterCount: Int { state.withLock { $0.waiters.count } }
+    var waiterCount: Int {
+        state.withLock { state in
+            if case .flying(let waiters, _) = state.progress { waiters.count } else { 0 }
+        }
+    }
 
     /// Ends the flight: every waiter gets `outcome`.
     func finish(_ outcome: Outcome) {
-        let waiters = state.withLock { state -> [CheckedContinuation<Outcome?, Never>] in
-            state.outcome = outcome
-            defer { state.waiters = [:] }
-            return Array(state.waiters.values)
+        let waiters = state.withLock { state -> [Waiter] in
+            guard case .flying(let waiters, _) = state.progress else { return [] }
+            state.progress = .finished(outcome)
+            return Array(waiters.values)
         }
         for waiter in waiters { waiter.resume(returning: outcome) }
     }
@@ -141,19 +148,26 @@ final class EnrolmentFlight: Sendable {
             return state.next
         }
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Outcome?, Never>) in
+            await withCheckedContinuation { (continuation: Waiter) in
                 let now = state.withLock { state -> Outcome?? in
-                    if let outcome = state.outcome { return .some(outcome) }
-                    if state.cancelled.remove(id) != nil { return .some(nil) }
-                    state.waiters[id] = continuation
-                    return nil
+                    switch state.progress {
+                    case .finished(let outcome):
+                        return .some(outcome)
+                    case .flying(var waiters, var cancelled):
+                        defer { state.progress = .flying(waiters: waiters, cancelled: cancelled) }
+                        if cancelled.remove(id) != nil { return .some(nil) }
+                        waiters[id] = continuation
+                        return nil
+                    }
                 }
                 if let now { continuation.resume(returning: now) }
             }
         } onCancel: {
-            let waiter = state.withLock { state -> CheckedContinuation<Outcome?, Never>? in
-                if let waiter = state.waiters.removeValue(forKey: id) { return waiter }
-                if state.outcome == nil { state.cancelled.insert(id) }
+            let waiter = state.withLock { state -> Waiter? in
+                guard case .flying(var waiters, var cancelled) = state.progress else { return nil }
+                defer { state.progress = .flying(waiters: waiters, cancelled: cancelled) }
+                if let waiter = waiters.removeValue(forKey: id) { return waiter }
+                cancelled.insert(id)
                 return nil
             }
             waiter?.resume(returning: nil)
