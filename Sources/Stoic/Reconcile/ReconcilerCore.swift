@@ -59,7 +59,7 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
     var keys: [Key: ReconcileKeyState<Key>] = [:]
     var hold: RemovalHold<Key>?
     var confirmation: ReconcileConfirmation<Key>?
-    var unreadable: (side: ReconcileSide, failure: ReconcileFailure)?
+    var unreadable: (side: ReconcileSide, failure: ReconcileFailure, retryAt: AnyClock.Instant, stepper: Schedule.Stepper)?
     var hasFullRead = false
     var lastConverged: Moment?
     var lastFullPass: Moment?
@@ -78,8 +78,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
     var owed: OwedPass<Key>?
     var verify: (keys: Set<Key>, due: AnyClock.Instant)?
     var scheduleDue: AnyClock.Instant?
-    var failedDue: AnyClock.Instant?
-    var failedStepper: Schedule.Stepper?
     var scheduleStepper: Schedule.Stepper?
     var dueIgnored = false
 
@@ -189,7 +187,7 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             dueIgnored = false
             return (.pass(NextPass(scope: .all, cause: .scheduled)), overdue)
         }
-        if let due = failedDue, due <= now { return (.pass(NextPass(scope: .all, cause: .failedRetry)), overdue) }
+        if let due = unreadable?.retryAt, due <= now { return (.pass(NextPass(scope: .all, cause: .failedRetry)), overdue) }
         if let owed, owed.full, owed.due <= now { return (.pass(NextPass(scope: .all, cause: .triggered)), overdue) }
         if let due = changeAt, due <= now { return (.pass(NextPass(scope: .all, cause: .nextChange)), overdue) }
         var scoped: Set<Key> = []
@@ -206,7 +204,7 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             earliest = earliest.map { min($0, instant) } ?? instant
         }
         consider(scheduleDue)
-        consider(failedDue)
+        consider(unreadable?.retryAt)
         consider(owed?.due)
         consider(changeAt)
         consider(verify?.due)
@@ -517,17 +515,14 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         var reading: ReconcilePassReport<Key>?
         switch result {
         case .unreadable(let side, let failure):
-            unreadable = (side, failure)
-            var stepper = failedStepper ?? policy.failedPassBackoff.makeStepper(
+            var stepper = unreadable?.stepper ?? policy.failedPassBackoff.makeStepper(
                 random: Ambient.current.random.generator(discriminator: Ambient.current.random.nextDraw()))
             let delay = stepper.next(elapsed: .zero) ?? .zero
-            failedStepper = stepper
-            failedDue = endedAt.advanced(by: nextScheduleDelay(schedule, peek: true).map { min(delay, $0) } ?? delay)
+            let retryAt = endedAt.advanced(by: nextScheduleDelay(schedule, peek: true).map { min(delay, $0) } ?? delay)
+            unreadable = (side, failure, retryAt, stepper)
         case .read(let report):
             reading = report
             unreadable = nil
-            failedStepper = nil
-            failedDue = nil
             // A full pass that read both sides knows the differences, even if
             // it was cancelled before it corrected them all.
             if scope == .all {
