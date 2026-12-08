@@ -69,7 +69,6 @@ public final class Live<Value: Sendable>: Observable {
     /// Callers of ``refreshed()`` waiting for the load in flight. Behind a
     /// lock so a caller's cancellation can leave without the main actor.
     private let waiters = Mutex(LoadWaiters())
-    /// Spaces resubscriptions: kept across them, and across a failure.
     private var subscriptionBegan: AnyClock.Instant?
 
     private let loads: TaskSlot<Result<Value, any Error>, Never>
@@ -144,10 +143,8 @@ public final class Live<Value: Sendable>: Observable {
     private enum Activity {
         /// Nothing has been asked for: the next read starts.
         case notStarted
-        /// A load has ended, and nothing is out.
         case idle
         case loading(invalidated: Bool)
-        /// A subscription is out that has brought nothing yet.
         case subscribing(invalidated: Bool)
         /// A subscription is out that has brought a value; once invalidated,
         /// the next read subscribes again.
@@ -317,10 +314,7 @@ public final class Live<Value: Sendable>: Observable {
         }
     }
 
-    // The work's callbacks run on this actor in the work's own task. A slot
-    // cancels the work it supersedes here, before it starts the next, so a
-    // callback that finds its task cancelled is from superseded work, and
-    // changes nothing.
+    // A slot cancels superseded work here, before it starts the next.
     private func markLoading() {
         guard !loading, !Task.isCancelled else { return }
         change { loading = true }
