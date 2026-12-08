@@ -255,14 +255,13 @@ public enum AbandonedWork {
 final class AbandonmentLedger: Sendable {
     private enum Status {
         case running
-        case abandoned(at: AnyClock.Instant, clock: AnyClock)
+        /// `watch`: the scopes counting it while it runs abandoned.
+        case abandoned(at: AnyClock.Instant, clock: AnyClock, watch: AbandonmentWatch?)
     }
 
     private struct Record {
         let label: String
         var status: Status
-        /// The scopes counting it while it runs abandoned.
-        var watch: AbandonmentWatch?
     }
 
     /// A label's thread budget, and how many calls and operations hold it.
@@ -344,8 +343,7 @@ final class AbandonmentLedger: Sendable {
     func abandon(_ id: UInt64, deadline: AnyClock.Instant, clock: AnyClock, watch: AbandonmentWatch?) -> Bool {
         state.withLock { state in
             guard state.records[id] != nil else { return false }
-            state.records[id]?.status = .abandoned(at: deadline, clock: clock)
-            state.records[id]?.watch = watch
+            state.records[id]?.status = .abandoned(at: deadline, clock: clock, watch: watch)
             // Under the lock, as `finish` resolves it: a scope never sees
             // the end of work before its abandonment.
             watch?.record()
@@ -363,13 +361,9 @@ final class AbandonmentLedger: Sendable {
     func finish(_ id: UInt64) -> Duration? {
         state.withLock { state in
             guard let record = state.records.removeValue(forKey: id) else { return nil }
-            if case .abandoned(let at, let clock) = record.status {
-                record.watch?.resolve()
-                return at.duration(to: clock.now)
-            }
-            // Finished in time: its waiter will forget it too, harmlessly.
-            state.records[id] = nil
-            return nil
+            guard case .abandoned(let at, let clock, let watch) = record.status else { return nil }
+            watch?.resolve()
+            return at.duration(to: clock.now)
         }
     }
 
@@ -387,7 +381,7 @@ final class AbandonmentLedger: Sendable {
     func snapshot() -> [AbandonedWork.Entry] {
         state.withLock { state in
             state.records.values.compactMap { record in
-                guard case .abandoned(let at, _) = record.status else { return nil }
+                guard case .abandoned(let at, _, _) = record.status else { return nil }
                 return AbandonedWork.Entry(label: record.label, abandonedAt: at)
             }
         }
