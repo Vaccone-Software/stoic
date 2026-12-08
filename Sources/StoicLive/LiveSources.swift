@@ -60,6 +60,7 @@ struct SubscribeSource<Value: Sendable>: Sendable {
             if let notBefore, !(await wait(until: notBefore)) { return .success(()) }
             while !Task.isCancelled {
                 let started = clock.now
+                await FaultPoint.hit("live.began")
                 await began(started)
                 let updates: Updates
                 do throws(OperationError<Failure>) {

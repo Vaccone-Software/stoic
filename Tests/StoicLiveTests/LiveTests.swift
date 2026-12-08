@@ -1,3 +1,4 @@
+import Dispatch
 import Stoic
 @testable import StoicLive
 import StoicTesting
@@ -305,11 +306,11 @@ struct LiveTests {
             await until { live.current == .fresh(1) }
             live.invalidate()
             #expect(live.current == .stale(1, refreshing: false))
-            feeds[0].continuation.yield(2)   // from the subscription the invalidation predates
+            feeds[0].continuation.yield(2)
             await until { live.current == .stale(2, refreshing: false) }
-            _ = live.phase   // the next read subscribes again…
+            _ = live.phase
             await until { live.current == .stale(2, refreshing: true) }
-            #expect(established.value == 1, "…no sooner than a second after the last began")
+            #expect(established.value == 1, "no sooner than a second after the last began")
             feeds[1].continuation.yield(3)
             await clock.advance(by: .seconds(1))
             await until { live.current == .fresh(3) }
@@ -317,9 +318,6 @@ struct LiveTests {
         }
     }
 
-    /// Holds a subscription's element on its way to the main actor.
-    /// Once armed, holds the next element past the subscription's own
-    /// cancellation check, and opens `arrived`.
     private final class StallReceive: FaultPolicy {
         let arrived = TestGate()
         private let armed = Mutex(false)
@@ -333,7 +331,7 @@ struct LiveTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)), .failureMode("design/31", "a superseded subscription brings an element late"))
+    @Test(.timeLimit(.minutes(1)), .failureMode("design/31", "a superseded subscription calls back late"))
     func aSupersededSubscriptionsLateElementChangesNothing() async throws {
         try await onLiveTime { clock, events in
             FaultPoint.install()
@@ -348,16 +346,79 @@ struct LiveTests {
                 _ = live.phase
                 feeds[0].continuation.yield(1)
                 await until { live.current == .fresh(1) }
-                await clock.advance(by: .seconds(1))   // past the resubscription spacing
+                await clock.advance(by: .seconds(1))
                 stall.arm()
                 feeds[0].continuation.yield(99)
-                await stall.arrived.wait()   // 99 is on its way…
-                live.refresh()   // …when a new subscription supersedes the old
+                await stall.arrived.wait()
+                live.refresh()
                 await events.wait(for: "slot.superseded_late")
                 #expect(live.current.value == 1, "the old subscription's 99 is dropped")
                 await until { live.current == .stale(1, refreshing: true) }
                 feeds[1].continuation.yield(2)
                 await until { live.current == .fresh(2) }
+            }
+        }
+    }
+
+    /// Blocks its thread, not a sleep: a superseded subscription's delay
+    /// would end at its cancellation, before the new one has begun.
+    private final class HoldBegan: FaultPolicy {
+        let arrived = TestGate()
+        private let armed = Mutex(false)
+        private let release = DispatchSemaphore(value: 0)
+
+        func arm() { armed.withLock { $0 = true } }
+
+        func letGo() { release.signal() }
+
+        func action(at site: String) -> FaultAction {
+            guard site == "live.began", armed.withLock({ armed in defer { armed = false }; return armed }) else { return .proceed }
+            arrived.open()
+            _ = release.wait(timeout: .now() + .seconds(30))
+            return .proceed
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), .failureMode("design/31", "a superseded subscription calls back late"))
+    func aSupersededSubscriptionsLateBeginningDoesNotMoveTheSpacing() async throws {
+        try await onLiveTime { clock, _ in
+            FaultPoint.install()
+            defer { FaultPoint.uninstall() }
+            let hold = HoldBegan()
+            try await withAmbient({ $0.faultPolicy = hold }) { () async throws in
+                let feeds = [Feed(), Feed(), Feed()]
+                let established = SendableCounter()
+                let live = Live(subscribing: API.feed) { _ async throws(Refused) -> AsyncThrowingStream<Int, any Error> in
+                    feeds[min(established.next(), feeds.count - 1)].stream
+                }
+                _ = live.phase
+                feeds[0].continuation.yield(1)
+                await until { live.current == .fresh(1) }
+                feeds[0].continuation.finish(throwing: Lost())
+                await until { live.current == .stale(1, refreshing: true) }
+                hold.arm()
+                await clock.advance(by: .seconds(1))
+                await hold.arrived.wait()
+                await clock.advance(by: .seconds(4))
+                let began = clock.now
+                feeds[1].continuation.yield(2)
+                live.refresh()
+                await until { live.current == .fresh(2) }
+                hold.letGo()
+                feeds[1].continuation.finish()
+                await until { live.current == .stale(2, refreshing: false) }
+                _ = live.phase
+                let spaced = began.advanced(by: .seconds(1))
+                while !Task.isCancelled, !clock.pendingDeadlines.contains(spaced) {
+                    let mark = clock.totalSleeps
+                    if clock.pendingDeadlines.contains(spaced) { break }
+                    await clock.waitForSleepers(newerThan: mark)
+                }
+                #expect(clock.pendingDeadlines.contains(spaced))
+                #expect(established.value == 2, "a second after the current subscription began, not the superseded one")
+                feeds[2].continuation.yield(3)
+                await clock.advance(by: .seconds(1))
+                await until { live.current == .fresh(3) }
             }
         }
     }

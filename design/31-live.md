@@ -444,9 +444,11 @@ a sequence that ends at once cannot make reads spin. `invalidate()` on a live
 subscription does the same: the value is stale, what the subscription brings
 meanwhile stays stale, and the next read subscribes again, superseding it; the
 new subscription's elements are fresh. A superseded subscription changes
-nothing, even with an element already on its way. `refreshed()` on a
+nothing, even with an element, a reconnection or its beginning already on its
+way: neither the phase nor the resubscription spacing. `refreshed()` on a
 subscription returns once the new subscription brings its first value, or
-fails, or ends.
+fails, or ends, so on a source that sends nothing until something changes it
+waits until then, or until its caller's deadline or cancellation.
 
 ### Live: combinations
 
@@ -756,7 +758,7 @@ its event outside every lock.
 | a subscription fails and is re-established                               | `.stale(v, refreshing: true)` meanwhile; `.failed(p, last: v)` when `perform` gives up                   |
 | a subscription ends without failing                                      | `.stale(v, refreshing: false)`; the next read subscribes again, no sooner than 1 s after the last began  |
 | a live subscription is invalidated                                       | `.stale(v, refreshing: false)`, and what it brings stays stale; the next read subscribes again, no sooner than 1 s after the last began, and the new subscription's elements are fresh |
-| a superseded subscription brings an element late                         | it is dropped: only the current subscription changes the phase                                           |
+| a superseded subscription calls back late                                | the call is dropped: only the current subscription changes the phase and the resubscription spacing      |
 | `refreshed()` is awaited on a subscription                               | it returns once the new subscription brings its first value, or fails, or ends                           |
 | one input of a combination is refreshing                                 | the combination keeps its last snapshot as `.stale(_, refreshing: true)` and is not recomputed           |
 | an action refreshes two inputs of a combination                          | the old snapshot stays until both have landed; a new input never appears beside an old one               |
