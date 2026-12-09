@@ -102,24 +102,55 @@ struct InactivityTests {
         for round in 0..<500 {
             let clock = TestClock()
             let inactivity = Inactivity(after: .seconds(10), label: "session", clock: clock.erased)
-            let spells = inactivity.quietSpells()
-            let first = Task { var spell = spells.makeAsyncIterator(); return await spell.next() }
+            let first = SendableBox<Duration?>(nil)
+            let turn = SendableBox(false)
+            let watcher = Task.detached { () -> Duration? in
+                var spells = inactivity.quietSpells().makeAsyncIterator()
+                let spell = await spells.next()
+                first.mutate { $0 = spell }
+                while !turn.value { await Task.yield() }
+                return await spells.next()
+            }
             await clock.waitForSleepers(count: 1)
             await clock.advance(by: .seconds(10))
-            #expect(await first.value == .seconds(10))
+            #expect(await eventually { first.value == .seconds(10) })
             // The watcher turns to the next spell as the work pokes, on two threads.
-            let second = Task.detached { var spell = spells.makeAsyncIterator(); return await spell.next() }
+            turn.mutate { $0 = true }
             await Task.detached { inactivity.poke() }.value
             let heard = await eventually { clock.sleeperCount == 1 }
             #expect(heard, "round \(round): the poke was lost, and the watcher waits for another")
             guard heard else {
-                second.cancel()
-                _ = await second.value
+                watcher.cancel()
+                _ = await watcher.value
                 return
             }
             await clock.advance(by: .seconds(10))
-            #expect(await second.value == .seconds(10))
+            #expect(await watcher.value == .seconds(10))
         }
+    }
+
+    @Test(.stoic(seed: 8), .failureMode("design/34", "two watchers iterate its quiet spells"))
+    func everyWatcherHearsEachSpell() async throws {
+        let clock = TestClock()
+        let inactivity = Inactivity(after: .seconds(10), label: "session", clock: clock.erased)
+        let heard = SendableBox<[[Duration]]>([[], []])
+        let watchers = (0..<2).map { index in
+            Task {
+                for await quiet in inactivity.quietSpells() { heard.mutate { $0[index].append(quiet) } }
+            }
+        }
+        await clock.waitForSleepers(count: 2)
+        await clock.advance(by: .seconds(10))
+        #expect(await eventually { heard.value == [[.seconds(10)], [.seconds(10)]] })
+        let mark = clock.totalSleeps
+        inactivity.poke()
+        await clock.waitForSleepers(newerThan: mark, count: 2)
+        await clock.advance(by: .seconds(10))
+        #expect(await eventually { heard.value.allSatisfy { $0.count == 2 } })
+        for watcher in watchers { watcher.cancel() }
+        for watcher in watchers { await watcher.value }
+        #expect(heard.value == [[.seconds(10), .seconds(10)], [.seconds(10), .seconds(10)]])
+        #expect(StoicTest.events.events(named: "inactivity.quiet").count == 4)
     }
 
     @Test(.stoic(seed: 5), .failureMode("design/34", "the watcher is cancelled"))

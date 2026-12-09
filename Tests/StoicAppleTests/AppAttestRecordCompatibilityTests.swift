@@ -12,14 +12,14 @@ struct AppAttestRecordCompatibilityTests {
     static let directory = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Compatibility/app-attest.record")
 
     /// The records the fixtures hold, by name: every phase.
-    static let named: [String: AppAttestRecord] = {
+    static let named: [String: AppAttestRecord.Stage] = {
         let challenge = AppAttestChallenge(bytes: Array(0..<32), lifetime: .seconds(600))
         let at = Moment(sinceEpoch: .seconds(1_767_225_600))
         return [
-            "generated": .generated("key-id-1"),
-            "attesting": .attesting("key-id-1", challenge, at: at),
-            "attested": .attested("key-id-1", challenge, attestation: Array(repeating: 0xA5, count: 48)),
-            "enrolled": .enrolled("key-id-1"),
+            "generated": .generated(key: "key-id-1"),
+            "attesting": .attesting(key: "key-id-1", challenge: challenge, at: at),
+            "attested": .attested(key: "key-id-1", challenge: challenge, attestation: Array(repeating: 0xA5, count: 48)),
+            "enrolled": .enrolled(key: "key-id-1"),
             "refused": .refused(code: "key_refused", until: at + .seconds(86_400)),
         ]
     }()
@@ -36,9 +36,9 @@ struct AppAttestRecordCompatibilityTests {
                 let name = String(file.dropLast(".json".count))
                 let bytes = try Data(contentsOf: folder.appending(path: file))
                 let record = try JSONDecoder().decode(AppAttestRecord.self, from: bytes)
-                #expect(record == Self.named[name], "\(release)/\(name)")
-                #expect(record.isComplete, "\(release)/\(name)")
-                let again = try JSONSerialization.jsonObject(with: try record.encoded()) as? NSDictionary
+                let stage = try #require(record.stage, "\(release)/\(name)")
+                #expect(stage == Self.named[name], "\(release)/\(name)")
+                let again = try JSONSerialization.jsonObject(with: try AppAttestRecord(stage).encoded()) as? NSDictionary
                 let recorded = try JSONSerialization.jsonObject(with: bytes) as? NSDictionary
                 #expect(again != nil && again == recorded, "\(release)/\(name) is written differently today")
                 read += 1

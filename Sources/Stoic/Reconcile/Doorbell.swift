@@ -4,24 +4,24 @@ internal import Synchronization
 /// next due instant, and a trigger rings it so it looks again.
 ///
 /// A ring with nobody waiting is kept, so the next wait returns at once:
-/// a trigger that arrives while the loop is busy is never lost.
+/// a trigger that arrives while the loop is busy is never lost. It has one
+/// waiter at a time; a second concurrent wait is a precondition failure.
 final class Doorbell: Sendable {
-    private struct State {
-        var rung = false
-        var waiter: CheckedContinuation<Void, Never>?
-        // The waiter was cancelled before it could be stored.
-        var cancelled = false
+    private enum Bell {
+        case quiet
+        case rung
+        case waiting(CheckedContinuation<Void, Never>)
     }
 
-    private let state = Mutex(State())
+    private let state = Mutex(Bell.quiet)
 
     func ring() {
         let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
-            if let waiter = state.waiter {
-                state.waiter = nil
+            if case .waiting(let waiter) = state {
+                state = .quiet
                 return waiter
             }
-            state.rung = true
+            state = .rung
             return nil
         }
         waiter?.resume()
@@ -31,14 +31,12 @@ final class Doorbell: Sendable {
     /// `instant` on `clock`, whichever comes first. `nil` waits for the bell
     /// alone.
     func wait(until instant: AnyClock.Instant?, clock: AnyClock) async throws(CancellationError) {
-        let rung = state.withLock { state -> Bool in
-            // A ring that raced the last wait's timer can leave its
-            // cancellation noted with nobody waiting: it was that wait's.
-            state.cancelled = false
-            defer { state.rung = false }
-            return state.rung
+        let rang = state.withLock { state -> Bool in
+            guard case .rung = state else { return false }
+            state = .quiet
+            return true
         }
-        if rung { return }
+        if rang { return }
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 if let instant {
@@ -59,23 +57,24 @@ final class Doorbell: Sendable {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 let now = state.withLock { state -> Bool in
-                    if state.rung || state.cancelled {
-                        state.rung = false
-                        state.cancelled = false
+                    switch state {
+                    case .rung:
+                        state = .quiet
                         return true
+                    case .waiting:
+                        preconditionFailure("a Doorbell has one waiter at a time")
+                    case .quiet:
+                        if Task.isCancelled { return true }
+                        state = .waiting(continuation)
+                        return false
                     }
-                    state.waiter = continuation
-                    return false
                 }
                 if now { continuation.resume() }
             }
         } onCancel: {
             let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
-                guard let waiter = state.waiter else {
-                    state.cancelled = true
-                    return nil
-                }
-                state.waiter = nil
+                guard case .waiting(let waiter) = state else { return nil }
+                state = .quiet
                 return waiter
             }
             waiter?.resume()

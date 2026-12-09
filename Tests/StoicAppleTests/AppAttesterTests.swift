@@ -236,6 +236,21 @@ struct AppAttesterTests {
         #expect(try await rig.outcome(attester).get().base64 == "key-2")
     }
 
+    @Test func aRefusalThatCannotBeWrittenStillHoldsOff() async throws {
+        let rig = AttesterRig()
+        rig.server.failEnrol(with: .refused(code: "invalid_attestation"))
+        rig.store.failWrite(4)
+        let attester = await rig.attester()
+        #expect(await rig.outcome(attester) == .failure(.enrolmentRefused(code: "invalid_attestation")))
+        #expect(await attester.state == .failed(.enrolmentRefused(code: "invalid_attestation")))
+        #expect(rig.store.phase(of: "volunteer-7") == "attested", "the refusal could not be kept")
+        #expect(await rig.outcome(attester) == .failure(.enrolmentRefused(code: "invalid_attestation")))
+        #expect(rig.service.calls(.generateKey).count == 1)
+        let unkept = try #require(rig.events.events(named: "attest.refusal_unkept").first)
+        #expect(unkept.level == .warning)
+        #expect(unkept["code"]?.description == "enrolment_refused" && unkept["keychain"]?.description == "unavailable")
+    }
+
     @Test(.failureMode("design/29", "the enrolment challenge expired between attestKey and the POST"))
     func aSpentChallengeSpendsTheKeyAndEnrolsAnother() async throws {
         let rig = AttesterRig()
@@ -370,10 +385,115 @@ struct AppAttesterTests {
         let attester = await rig.attester()
         let key = try await rig.outcome(attester).get()
         try await attester.revoked(key)
+        #expect(await attester.state == .failed(.enrolmentRefused(code: "revoked")))
         #expect(await rig.outcome(attester) == .failure(.enrolmentRefused(code: "revoked")))
         #expect(rig.service.calls(.generateKey).count == 1)
         await rig.clock.advance(by: .seconds(3600))
+        #expect(await attester.state == .notEnrolled, "the hold-off has passed, and no enrolment failed")
         #expect(try await rig.outcome(attester).get().base64 == "key-2")
+    }
+
+    @Test func aKeyRevokedDuringItsEnrolmentEndsThatEnrolment() async throws {
+        let rig = AttesterRig()
+        rig.service.delay(.attestKey, by: .seconds(1))
+        let attester = await rig.attester()
+        let ended = SendableBox(false)
+        let waiter = Task {
+            let outcome = await rig.outcome(attester)
+            ended.mutate { $0 = true }
+            return outcome
+        }
+        await rig.clock.waitForSleepers(count: 2)
+        try await attester.revoked(AppAttestKeyID(base64: "key-1"))
+        await eventually { ended.value }
+        await rig.clock.advance(by: .seconds(1))
+        #expect(await waiter.value == .failure(.enrolmentRefused(code: "revoked")))
+        #expect(await attester.state == .failed(.enrolmentRefused(code: "revoked")))
+        await attester.leftEnrolmentEnded()
+        #expect(rig.server.enrolments.isEmpty, "the enrolment left goes no further")
+        #expect(rig.store.phase(of: "volunteer-7") == "refused")
+        #expect(await rig.outcome(await rig.attester()) == .failure(.enrolmentRefused(code: "revoked")))
+        await rig.clock.advance(by: .seconds(3600))
+        #expect(try await rig.outcome(attester).get().base64 == "key-2")
+        #expect(rig.server.enrolments.map(\.key) == ["key-2"])
+    }
+
+    @Test func aKeyDiscardedDuringItsEnrolmentIsReplacedWithinIt() async throws {
+        let rig = AttesterRig()
+        rig.service.delay(.attestKey, by: .seconds(1))
+        let attester = await rig.attester()
+        let waiter = Task { await rig.outcome(attester) }
+        await rig.clock.waitForSleepers(count: 2)
+        try await attester.discard(AppAttestKeyID(base64: "key-1"), because: "unknown_key")
+        await rig.clock.advance(by: .seconds(1))
+        #expect(try await waiter.value.get().base64 == "key-2")
+        #expect(rig.server.enrolments.map(\.key) == ["key-2"], "the discarded key is never enrolled")
+        #expect(rig.store.phase(of: "volunteer-7") == "enrolled")
+        #expect(try await rig.outcome(await rig.attester()).get().base64 == "key-2")
+    }
+
+    @Test func aDeviceFoundUnsupportedDuringAnEnrolmentEndsIt() async throws {
+        let rig = AttesterRig()
+        let attester = await rig.attester()
+        let first = try await rig.outcome(attester).get()
+        rig.service.delay(.generateAssertion, by: .seconds(1))
+        rig.service.fail(.generateAssertion, with: .featureUnsupported)
+        rig.service.delay(.attestKey, by: .seconds(5))
+        let signer = Task {
+            await rig.run { () async -> AppAttestError? in
+                do throws(AppAttestError) {
+                    _ = try await attester.assertion(over: Array(repeating: 7, count: 32), with: first)
+                    return nil
+                } catch {
+                    return error
+                }
+            }
+        }
+        await rig.clock.waitForSleepers(count: 1)
+        try await attester.discard(first, because: "unknown_key")
+        let ended = SendableBox(false)
+        let waiter = Task {
+            let outcome = await rig.outcome(attester)
+            ended.mutate { $0 = true }
+            return outcome
+        }
+        await rig.clock.waitForSleepers(count: 3)
+        await rig.clock.advance(by: .seconds(1))
+        #expect(await signer.value == .unsupported(.device))
+        await eventually { ended.value }
+        await rig.clock.advance(by: .seconds(4))
+        #expect(await waiter.value == .failure(.unsupported(.device)))
+        #expect(await attester.state == .unsupported(.device))
+        await attester.leftEnrolmentEnded()
+        #expect(rig.server.enrolments.count == 1, "the enrolment left goes no further")
+        #expect(rig.store.phase(of: "volunteer-7") == "attesting")
+    }
+
+    @Test(.failureMode("design/29", "the server answers revoked for a key already replaced"))
+    func aRevocationOfAReplacedKeyKeepsItsReplacement() async throws {
+        let rig = AttesterRig()
+        let attester = await rig.attester()
+        let first = try await rig.outcome(attester).get()
+        try await attester.discard(first, because: "unknown_key")
+        let second = try await rig.outcome(attester).get()
+        try await attester.revoked(first)
+        #expect(await attester.state == .enrolled(second))
+        #expect(rig.store.phase(of: "volunteer-7") == "enrolled")
+        #expect(try await rig.outcome(await rig.attester()).get() == second, "the next launch keeps it too")
+
+        // The same while the replacement's enrolment is in flight.
+        rig.service.delay(.attestKey, by: .seconds(1))
+        try await attester.discard(second, because: "unknown_key")
+        let enrolling = Task { await rig.outcome(attester) }
+        await rig.clock.waitForSleepers(count: 2)
+        try await attester.revoked(second)
+        await rig.clock.advance(by: .seconds(1))
+        let third = try await enrolling.value.get()
+        #expect(third.base64 == "key-3")
+        #expect(await attester.state == .enrolled(third))
+        #expect(rig.store.phase(of: "volunteer-7") == "enrolled")
+        #expect(try await rig.outcome(await rig.attester()).get() == third)
+        #expect(rig.service.calls(.generateKey).count == 3)
     }
 
     @Test func theFirstRequestChallengeIsHandedOverOnce() async throws {

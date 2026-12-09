@@ -3,15 +3,14 @@ struct ReconcileKeyState<Key: Hashable & Sendable>: Sendable {
     /// Passes in a row it did not converge: a failed correction, or one that
     /// did not take.
     var streak = 0
-    var reason: ReconcileStuck<Key>.Reason?
     var kind: CorrectionKind?
     /// It is not corrected again before this.
     var waitUntil: AnyClock.Instant?
     var stepper: Schedule.Stepper?
     /// A correction returned success, and no reading has seen the result yet.
     var awaitingVerification = false
-    /// When it became stuck.
-    var stuckSince: Moment?
+    /// When it became stuck, and why it still is.
+    var stuck: (since: Moment, reason: ReconcileStuck<Key>.Reason)?
 }
 
 /// What a pass may do, decided from its reading before any correction.
@@ -25,6 +24,18 @@ struct ReconcileSelection<Key: Hashable & Sendable>: Sendable {
     let overLimit: Int
     /// The reason given to the confirmation this pass used.
     let confirmation: String?
+}
+
+/// Triggered keys, or a full pass, that the loop owes.
+struct OwedPass<Key: Hashable & Sendable>: Sendable {
+    var keys: Set<Key>
+    var full: Bool
+    /// When the oldest trigger not yet served arrived: a pass follows no
+    /// later than `coalesceAtMost` after it, however many arrive behind it.
+    let since: AnyClock.Instant
+    /// `coalesce` after the latest trigger, and no later than
+    /// `coalesceAtMost` after `since`.
+    var due: AnyClock.Instant
 }
 
 /// Where the loop goes next.
@@ -47,7 +58,7 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
     var keys: [Key: ReconcileKeyState<Key>] = [:]
     var hold: RemovalHold<Key>?
     var confirmation: ReconcileConfirmation<Key>?
-    var unreadable: (side: ReconcileSide, failure: ReconcileFailure)?
+    var unreadable: (side: ReconcileSide, failure: ReconcileFailure, retryAt: AnyClock.Instant, stepper: Schedule.Stepper)?
     var hasFullRead = false
     var lastConverged: Moment?
     var lastFullPass: Moment?
@@ -63,20 +74,9 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
 
     // MARK: What the loop owes
 
-    var running = false
-    var pending: Set<Key> = []
-    var fullRequested = false
-    /// When the triggers (and a full pass request) fall due: `coalesce` after
-    /// the latest, and no later than `coalesceAtMost` after `triggerSince`.
-    var triggerDue: AnyClock.Instant?
-    /// When the oldest trigger not yet served arrived: a pass follows no
-    /// later than `coalesceAtMost` after it, however many arrive behind it.
-    var triggerSince: AnyClock.Instant?
-    var verify: Set<Key> = []
-    var verifyDue: AnyClock.Instant?
+    var owed: OwedPass<Key>?
+    var verify: (keys: Set<Key>, due: AnyClock.Instant)?
     var scheduleDue: AnyClock.Instant?
-    var failedDue: AnyClock.Instant?
-    var failedStepper: Schedule.Stepper?
     var scheduleStepper: Schedule.Stepper?
     var dueIgnored = false
 
@@ -94,15 +94,15 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         if let unreadable { return .unreadable(unreadable.side) }
         let count = differences.count + jobDeferred
         if hold != nil { return .held(differences: count) }
-        if keys.values.contains(where: { $0.stuckSince != nil }) { return .stuck(differences: count) }
+        if keys.values.contains(where: { $0.stuck != nil }) { return .stuck(differences: count) }
         guard hasFullRead else { return .starting }
         return count > 0 ? .converging(differences: count) : .converged
     }
 
     var status: ReconcilerStatus<Key> {
         let stuck = keys.compactMap { key, state -> ReconcileStuck<Key>? in
-            guard let since = state.stuckSince, let reason = state.reason else { return nil }
-            return ReconcileStuck(key: key, kind: state.kind, reason: reason, passes: state.streak, since: since)
+            guard let stuck = state.stuck else { return nil }
+            return ReconcileStuck(key: key, kind: state.kind, reason: stuck.reason, passes: state.streak, since: stuck.since)
         }.sorted { $0.key < $1.key }
         return ReconcilerStatus(
             phase: phase, lastConverged: lastConverged, lastFullPass: lastFullPass, stuck: stuck, hold: hold,
@@ -120,20 +120,13 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
     mutating func take(_ scope: ReconcileScope<Key>, at now: AnyClock.Instant) {
         switch scope {
         case .all:
-            pending = []
-            fullRequested = false
-            triggerDue = nil
-            triggerSince = nil
-            verify = []
-            verifyDue = nil
+            owed = nil
+            verify = nil
         case .keys(let covered):
-            pending.subtract(covered)
-            if pending.isEmpty, !fullRequested {
-                triggerDue = nil
-                triggerSince = nil
-            }
-            verify.subtract(covered)
-            if verify.isEmpty { verifyDue = nil }
+            owed?.keys.subtract(covered)
+            if let owed, owed.keys.isEmpty, !owed.full { self.owed = nil }
+            verify?.keys.subtract(covered)
+            if verify?.keys.isEmpty == true { verify = nil }
         }
         // A key whose backoff has ended is read now: whatever this pass makes
         // of it (or fails to), it is not due again on that backoff.
@@ -142,22 +135,40 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         }
     }
 
-    /// A trigger at `now`: its pass is due once no trigger has arrived for
-    /// `coalesce`, and never later than `coalesceAtMost` after the oldest one
-    /// not yet served, so triggers that never go quiet are still served.
-    mutating func triggered(at now: AnyClock.Instant, policy: ReconcilePolicy) {
-        let since = triggerSince ?? now
-        triggerSince = since
-        triggerDue = min(now.advanced(by: policy.coalesce), since.advanced(by: policy.coalesceAtMost))
+    /// A trigger at `now`, for `keys` or a full pass: its pass is due once no
+    /// trigger has arrived for `coalesce`, and never later than
+    /// `coalesceAtMost` after the oldest one not yet served, so triggers that
+    /// never go quiet are still served. More keys than `pendingKeys` become a
+    /// full pass; the count is returned to report.
+    mutating func triggered(
+        _ keys: some Sequence<Key>, full: Bool, at now: AnyClock.Instant, policy: ReconcilePolicy
+    ) -> Int? {
+        if owed == nil {
+            let keys = Set(keys)
+            guard full || !keys.isEmpty else { return nil }
+            owed = OwedPass(keys: keys, full: full, since: now, due: now)
+        } else {
+            owed?.keys.formUnion(keys)
+            if full { owed?.full = true }
+        }
+        guard let since = owed?.since else { return nil }
+        owed?.due = min(now.advanced(by: policy.coalesce), since.advanced(by: policy.coalesceAtMost))
+        guard let count = owed?.keys.count, count > policy.pendingKeys else { return nil }
+        owed?.keys = []
+        owed?.full = true
+        return count
     }
 
     /// Work a pass left: a full pass is due `coalesce` from `now`, or sooner
     /// if a trigger already is.
     mutating func owesFullPass(at now: AnyClock.Instant, policy: ReconcilePolicy) {
-        fullRequested = true
-        triggerSince = triggerSince ?? now
         let due = now.advanced(by: policy.coalesce)
-        triggerDue = triggerDue.map { min($0, due) } ?? due
+        guard let owed else {
+            owed = OwedPass(keys: [], full: true, since: now, due: due)
+            return
+        }
+        self.owed?.full = true
+        self.owed?.due = min(owed.due, due)
     }
 
     /// The next pass due at `now`, or how long to sleep; and whether the
@@ -175,12 +186,12 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             dueIgnored = false
             return (.pass(NextPass(scope: .all, cause: .scheduled)), overdue)
         }
-        if let due = failedDue, due <= now { return (.pass(NextPass(scope: .all, cause: .failedRetry)), overdue) }
-        if fullRequested, let due = triggerDue, due <= now { return (.pass(NextPass(scope: .all, cause: .triggered)), overdue) }
+        if let due = unreadable?.retryAt, due <= now { return (.pass(NextPass(scope: .all, cause: .failedRetry)), overdue) }
+        if let owed, owed.full, owed.due <= now { return (.pass(NextPass(scope: .all, cause: .triggered)), overdue) }
         if let due = changeAt, due <= now { return (.pass(NextPass(scope: .all, cause: .nextChange)), overdue) }
         var scoped: Set<Key> = []
-        if let due = triggerDue, due <= now { scoped.formUnion(pending) }
-        if let due = verifyDue, due <= now { scoped.formUnion(verify) }
+        if let owed, owed.due <= now { scoped.formUnion(owed.keys) }
+        if let verify, verify.due <= now { scoped.formUnion(verify.keys) }
         for (key, state) in keys where differences.contains(key) {
             if let wait = state.waitUntil, wait <= now { scoped.insert(key) }
         }
@@ -192,10 +203,10 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             earliest = earliest.map { min($0, instant) } ?? instant
         }
         consider(scheduleDue)
-        consider(failedDue)
-        if fullRequested || !pending.isEmpty { consider(triggerDue) }
+        consider(unreadable?.retryAt)
+        consider(owed?.due)
         consider(changeAt)
-        if !verify.isEmpty { consider(verifyDue) }
+        consider(verify?.due)
         for (key, state) in keys where differences.contains(key) { consider(state.waitUntil) }
         if !overdueReported { consider(now.advanced(by: max(.zero, moment.duration(to: overdueAt)))) }
         return (.sleep(until: earliest), overdue)
@@ -222,7 +233,7 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
                 keys[key]?.awaitingVerification = false
                 setBack(key, reason: .doesNotTake, kind: kind, defect: false, now: now, moment: moment, policy: policy, name: name, events: &events)
             } else {
-                if state.stuckSince != nil {
+                if state.stuck != nil {
                     events.append(Event("reconciler.unstuck", level: .info, label: name, fields: [
                         .init("key", .string(String(describing: key)), privacy: .private),
                     ]))
@@ -336,7 +347,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
     ) {
         var state = keys[key] ?? ReconcileKeyState()
         state.streak += 1
-        state.reason = reason
         state.kind = kind
         var stepper = state.stepper ?? policy.keyBackoff.makeStepper(
             random: Ambient.current.random.generator(discriminator: Ambient.current.random.nextDraw()))
@@ -344,8 +354,10 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         state.stepper = stepper
         var refused = false
         if case .refused = reason { refused = true }
-        if state.stuckSince == nil, defect || refused || state.streak >= policy.stuckAfter {
-            state.stuckSince = moment
+        if state.stuck != nil {
+            state.stuck?.reason = reason
+        } else if defect || refused || state.streak >= policy.stuckAfter {
+            state.stuck = (moment, reason)
             var fields: [Event.Field] = [.init("key", .string(String(describing: key)), privacy: .private)]
             if let kind { fields.append(.init("kind", .string(kind.rawValue), privacy: .public)) }
             switch reason {
@@ -408,8 +420,13 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             }
         }
         if !corrected.isEmpty {
-            verify.formUnion(corrected)
-            verifyDue = now.advanced(by: policy.verifyAfter)
+            let due = now.advanced(by: policy.verifyAfter)
+            if verify == nil {
+                verify = (corrected, due)
+            } else {
+                verify?.keys.formUnion(corrected)
+                verify?.due = due
+            }
         }
         let deferred = selection.overLimit + cutOff
         if deferred > 0, !cancelled {
@@ -449,7 +466,7 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         // A key the job refused before and no longer names, in what it looked
         // at, has converged. One it was told to skip is as it was.
         for (key, state) in keys where scope.contains(key) && outcome.refused[key] == nil && !request.waiting.contains(key) {
-            if state.stuckSince != nil {
+            if state.stuck != nil {
                 events.append(Event("reconciler.unstuck", level: .info, label: name, fields: [
                     .init("key", .string(String(describing: key)), privacy: .private),
                 ]))
@@ -460,8 +477,8 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         for (key, reason) in outcome.refused.sorted(by: { $0.key < $1.key }) {
             differences.insert(key)
             // Named while it waits its backoff: it still is, and the backoff stands.
-            if request.waiting.contains(key), keys[key]?.stuckSince != nil {
-                keys[key]?.reason = .refused(reason)
+            if request.waiting.contains(key), keys[key]?.stuck != nil {
+                keys[key]?.stuck?.reason = .refused(reason)
                 continue
             }
             setBack(key, reason: .refused(reason), kind: nil, defect: false, now: now, moment: moment, policy: policy, name: name, events: &events)
@@ -498,17 +515,14 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         var reading: ReconcilePassReport<Key>?
         switch result {
         case .unreadable(let side, let failure):
-            unreadable = (side, failure)
-            var stepper = failedStepper ?? policy.failedPassBackoff.makeStepper(
+            var stepper = unreadable?.stepper ?? policy.failedPassBackoff.makeStepper(
                 random: Ambient.current.random.generator(discriminator: Ambient.current.random.nextDraw()))
             let delay = stepper.next(elapsed: .zero) ?? .zero
-            failedStepper = stepper
-            failedDue = endedAt.advanced(by: nextScheduleDelay(schedule, peek: true).map { min(delay, $0) } ?? delay)
+            let retryAt = endedAt.advanced(by: nextScheduleDelay(schedule, peek: true).map { min(delay, $0) } ?? delay)
+            unreadable = (side, failure, retryAt, stepper)
         case .read(let report):
             reading = report
             unreadable = nil
-            failedStepper = nil
-            failedDue = nil
             // A full pass that read both sides knows the differences, even if
             // it was cancelled before it corrected them all.
             if scope == .all {

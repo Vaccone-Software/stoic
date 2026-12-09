@@ -440,7 +440,15 @@ re-established after a failure, the phase is `.stale(v, refreshing: true)`, or
 When `perform` gives up, the phase is `.failed(p, last:)`. A subscription that
 ends without failing leaves `.stale(v, refreshing: false)`. The next read
 subscribes again, no sooner than 1 s after the previous subscription began, so
-a sequence that ends at once cannot make reads spin.
+a sequence that ends at once cannot make reads spin. `invalidate()` on a live
+subscription does the same: the value is stale, what the subscription brings
+meanwhile stays stale, and the next read subscribes again, superseding it; the
+new subscription's elements are fresh. A superseded subscription changes
+nothing, even with an element, a reconnection or its beginning already on its
+way: neither the phase nor the resubscription spacing. `refreshed()` on a
+subscription returns once the new subscription brings its first value, or
+fails, or ends, so on a source that sends nothing until something changes it
+waits until then, or until its caller's deadline or cancellation.
 
 ### Live: combinations
 
@@ -749,6 +757,9 @@ its event outside every lock.
 | a load operation is declared `.keyed` or `.notRepeatable`                | `Live.init` fails a precondition                                                                         |
 | a subscription fails and is re-established                               | `.stale(v, refreshing: true)` meanwhile; `.failed(p, last: v)` when `perform` gives up                   |
 | a subscription ends without failing                                      | `.stale(v, refreshing: false)`; the next read subscribes again, no sooner than 1 s after the last began  |
+| a live subscription is invalidated                                       | `.stale(v, refreshing: false)`, and what it brings stays stale; the next read subscribes again, no sooner than 1 s after the last began, and the new subscription's elements are fresh |
+| a superseded subscription calls back late                                | the call is dropped: only the current subscription changes the phase and the resubscription spacing      |
+| `refreshed()` is awaited on a subscription                               | it returns once the new subscription brings its first value, or fails, or ends                           |
 | one input of a combination is refreshing                                 | the combination keeps its last snapshot as `.stale(_, refreshing: true)` and is not recomputed           |
 | an action refreshes two inputs of a combination                          | the old snapshot stays until both have landed; a new input never appears beside an old one               |
 | one input of a combination fails                                         | `.failed(its presentation, last: the last snapshot)`                                                     |
@@ -922,6 +933,9 @@ Departures from the reviewed draft, and decisions it left open.
 - **An invalidation during a load** makes the value that load brings arrive
   stale, so the next read loads again: it predates the invalidation. This is
   what makes an action's `refreshes` correct when a refresh is already out.
+  It holds for one-shot loads; a live subscription is subscribed again
+  (Subscriptions, above), and a subscription still being established brings
+  its first value stale, then is subscribed again at the next read.
 - **`invalidate()` on a failed value** clears the failure, so the next read
   loads again; a value's own `freshFor`, armed when it loaded, does the same to
   a failure that came after it.

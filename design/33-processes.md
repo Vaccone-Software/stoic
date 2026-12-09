@@ -198,6 +198,7 @@ identity rules above), and deletes the file.
 | many sends are made one after another                           | Written in the order they were made, each whole                                                  |
 | the child stops reading its input                               | `send` never blocks; past `inputCapacity` it throws `inputFull` and queues nothing               |
 | the child has ended when input is sent                          | `inputClosed`; `flush` returns                                                                   |
+| the child is reaped before its last write is counted            | Nothing is counted after the input closes: `queued` stays at zero                                |
 | the child ignores SIGTERM                                       | `SIGKILL` after the grace; `process.stop_escalated`                                              |
 | the child has started programs of its own                       | A stop ends the whole process group                                                              |
 | a descendant leaves the child's process group                   | Found by walking the child's descendants before the stop, and stopped with it                    |

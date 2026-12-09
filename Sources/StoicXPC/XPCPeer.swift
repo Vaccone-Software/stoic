@@ -286,7 +286,7 @@ public final class XPCPeer: Sendable {
             // (A lost connection reaches the attempt as `.lost`, through the
             // run's end.) An end the app decided (`end`, a stuck request, `shutdown`) is
             // not the service failing.
-            throw run.endedByApp ? .ended(afterSending: true) : .lost(afterSending: true)
+            throw run.endNote?.byApp == true ? .ended(afterSending: true) : .lost(afterSending: true)
         case .delivered(.failure(.undecodable(let why))):
             run.finished(id)
             throw .protocolViolation("the reply from \(method.name) did not decode: \(why)")
@@ -506,7 +506,7 @@ public final class XPCPeer: Sendable {
                 guard case .starting(let starting) = state.phase, starting === run else { return false }
                 // An end asked while it started: it is ending from the
                 // first, and no call is sent to it.
-                state.phase = run.endReason == nil ? .running(run) : .ending(run)
+                state.phase = run.endNote == nil ? .running(run) : .ending(run)
                 return true
             }
             guard current else {
@@ -571,19 +571,23 @@ public final class XPCPeer: Sendable {
     }
 
     /// The service said its run is exiting: it is ending, by its own choice.
+    /// As in `end(_:reason:byApp:)`, the ask and the move to ending are one
+    /// step under the peer's lock; only the escalation waits for a task.
     private func exiting(_ run: RunState) {
-        let ending = state.withLock { state -> Bool in
+        let now = ambient.clock.now
+        let outcome = state.withLock { state -> Gate<XPCEndResult>? in
             switch state.phase {
             case .starting(let current), .running(let current):
-                guard current === run else { return false }
+                guard current === run else { return nil }
                 state.phase = .ending(run)
-                return true
+                let (outcome, first) = run.askToEnd(reason: "the service is exiting", byApp: false, at: now)
+                return first ? outcome : nil
             default:
-                return false
+                return nil
             }
         }
-        guard ending else { return }
-        background { [self] in _ = await self.end(run, reason: "the service is exiting", byApp: false) }
+        guard let outcome else { return }
+        background { [self] in outcome.open(await escalate(run)) }
     }
 
     /// The run is gone: the first sign of it wins, and every call still
@@ -602,13 +606,11 @@ public final class XPCPeer: Sendable {
         connection?.cancel()
         guard let info = run.info else { return }
         let lifetime = run.startedAt.duration(to: now)
-        if let reason = run.endReason {
-            var fields: [Event.Field] = [
-                .init("run", .int(info.number)), .init("pid", .int(Int(info.pid))), .init("reason", .string(reason)),
-                .init("lifetime", .duration(lifetime)),
-            ]
-            if let asked = run.endAskedAt { fields.append(.init("exit_took", .duration(asked.duration(to: now)))) }
-            report("xpc.run_ended", .info, fields)
+        if let end = run.endNote {
+            report("xpc.run_ended", .info, [
+                .init("run", .int(info.number)), .init("pid", .int(Int(info.pid))), .init("reason", .string(end.reason)),
+                .init("lifetime", .duration(lifetime)), .init("exit_took", .duration(end.askedAt.duration(to: now))),
+            ])
         } else {
             // Lost with nothing in flight costs nothing (an idle exit looks
             // the same from here): a notice, not a warning.
@@ -749,7 +751,7 @@ public final class XPCPeer: Sendable {
 
     /// Whether an end of the current run has been asked (tests).
     var isEnding: Bool {
-        state.withLock { $0.phase.run?.endReason != nil }
+        state.withLock { $0.phase.run?.endNote != nil }
     }
 
     private var isShutDown: Bool {

@@ -87,6 +87,30 @@ struct RevocableLockTests {
         }
     }
 
+    @Test(.timeLimit(.minutes(1)), .failureMode("design/03", "revoked lease holders never release"))
+    func revokedHoldersThatNeverReleaseAreNotKeptForEver() async throws {
+        let events = RecordingInstrumentation()
+        try await withAmbient({ $0.instrumentation = events }) { () async throws in
+            let lock = RevocableLock(label: "gpu")
+            var stuck: [RevocableLock.Lease] = []
+            for index in 0..<1_000 {
+                let lease = try await lock.acquire(as: "stuck \(index)")
+                #expect(lock.revoke(lease, because: "abandoned"))
+                stuck.append(lease)
+            }
+            #expect(lock.revocationsRemembered == 64)
+
+            lock.release(stuck[0])      // the first of them, finally
+            lock.release(stuck[999])    // and the latest
+            let stale = events.events(named: "lease.stale_release")
+            #expect(stale.count == 2)
+            #expect(stale.allSatisfy { $0.fields.contains { $0.description == "revoked=true" } })
+            #expect(stale.allSatisfy { $0.level == .notice })
+            #expect(lock.revocationsRemembered == 63)
+            #expect(lock.holding == nil)
+        }
+    }
+
     @Test(.timeLimit(.minutes(1)), .failureMode("design/03", "a lease is released twice"))
     func aSecondReleaseDoesNothing() async throws {
         let events = RecordingInstrumentation()

@@ -41,6 +41,7 @@ struct ActionTests {
             await script.wait(.calls, 1)
             #expect(action.trigger("beach-clean") == .joined)
             async let second = action.run("beach-clean")
+            await events.wait(for: "action.joined", count: 2)
             gate.open()
             let phases = await [first, second]
             #expect(script.calls == 1, "one request")

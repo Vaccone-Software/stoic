@@ -312,6 +312,9 @@ struct XPCPeerTests {
             let peer = rig.peer
             let end = Task { await peer.end(reason: "reload") }
             await eventually { rig.events.count("xpc.host_exiting") == 1 }
+            // The host reports its exit before the process times it: the
+            // 30 s lag must count from now, not from after the advance.
+            await eventually { rig.clock.pendingDeadlines.contains { rig.clock.now.duration(to: $0) == .seconds(30) } }
             await rig.advance(by: .seconds(2))
             #expect(await end.value == .wedged)
             #expect(rig.events.events(named: "xpc.run_wedged").first?.level == .error)
@@ -434,6 +437,35 @@ struct XPCPeerTests {
             #expect(rig.service.exits == [-9], "killed, by the pid its exiting handshake gave")
             #expect(rig.events.events(named: "xpc.run_wedged").isEmpty)
             #expect(rig.peer.run?.pid != lingering)
+        }
+    }
+
+    @Test(.failureMode("design/25", "the service answers that it is exiting as the app ends the run"))
+    func aRunThatAnswersExitingIsEndingBeforeThePeerActsOnIt() async throws {
+        let executor = HoldingExecutor()
+        try await withRig(
+            policy: XPCPeerPolicy(endGrace: .seconds(10)), host: XPCHostPolicy(idleExit: .seconds(10)), exitLag: .seconds(3),
+            peerExecutor: executor
+        ) { (rig) async throws in
+            _ = try await rig.peer.call(Probe.echo, "first")
+            await rig.advance(by: .seconds(10))
+            await eventually { rig.events.count("xpc.idle_exit") == 1 }
+            // The peer's own tasks wait: what it decided on the "exiting"
+            // answer, it decided then.
+            executor.hold()
+            let call = rig.start(Probe.echo, "second")
+            await eventually { rig.events.count("retry.attempt_failed") == 1 }
+            #expect(rig.peer.isEnding, "the answer moved the run to ending, its end asked in the same step")
+            let peer = rig.peer
+            let end = Task { await peer.end(reason: "reload") }
+            await eventually { rig.peer.isEnding }
+            executor.release()
+            #expect(try await rig.value(of: call) == "second")
+            #expect(await end.value == .exited)
+            await eventually { rig.events.count("xpc.run_ended") == 1 }
+            let ended = try #require(rig.events.events(named: "xpc.run_ended").first)
+            #expect(ended.text("reason") == "the service is exiting", "the exit was the service's, not the app's")
+            #expect(rig.service.runs == 2)
         }
     }
 

@@ -28,7 +28,6 @@ public final class Inactivity: Sendable, CustomStringConvertible {
     private struct State {
         var lastPoke: AnyClock.Instant
         var pokes: UInt64 = 0
-        var reported: UInt64?
         var waiters: [(id: UInt64, waiter: CheckedContinuation<Void, Never>)] = []
         var nextWaiter: UInt64 = 0
     }
@@ -124,7 +123,8 @@ public final class Inactivity: Sendable, CustomStringConvertible {
     /// Each quiet spell, once: an element when the work has been quiet for
     /// `after`, then none until it has been poked and gone quiet again. The
     /// element is how long it had been quiet when the spell was noticed.
-    /// Ends when the iterating task is cancelled.
+    /// Each iterator hears every spell once, however many watch. Ends when
+    /// the iterating task is cancelled.
     public func quietSpells() -> QuietSpells { QuietSpells(inactivity: self) }
 
     /// The quiet spells of an ``Inactivity``.
@@ -136,34 +136,35 @@ public final class Inactivity: Sendable, CustomStringConvertible {
 
         public struct AsyncIterator: AsyncIteratorProtocol {
             let inactivity: Inactivity
+            private var reported: UInt64?
+
+            init(inactivity: Inactivity) { self.inactivity = inactivity }
 
             public mutating func next() async -> Duration? {
-                await inactivity.nextSpell()
+                await inactivity.nextSpell(reported: &reported)
             }
 
             public mutating func next(isolation actor: isolated (any Actor)?) async -> Duration? {
-                await inactivity.nextSpell()
+                await inactivity.nextSpell(reported: &reported)
             }
         }
 
         public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(inactivity: inactivity) }
     }
 
-    /// The next spell not yet reported, or nil when cancelled.
-    private func nextSpell() async -> Duration? {
+    /// The next spell not yet `reported` (the count of pokes before the
+    /// last spell the iterator reported), or nil when cancelled.
+    private func nextSpell(reported: inout UInt64?) async -> Duration? {
         do {
             while true {
                 // A spell already reported lasts until the next poke.
-                let (reportedThisSpell, pokes) = state.withLock { ($0.reported == $0.pokes, $0.pokes) }
-                if reportedThisSpell { try await poke(after: pokes) }
+                if let reported { try await poke(after: reported) }
                 try await untilQuiet()
-                let (fresh, quiet) = state.withLock { state -> (Bool, Duration) in
-                    let quiet = state.lastPoke.duration(to: clock.now)
-                    guard quiet >= after, state.reported != state.pokes else { return (false, quiet) }
-                    state.reported = state.pokes
-                    return (true, quiet)
+                let (pokes, quiet) = state.withLock { state in
+                    (state.pokes, state.lastPoke.duration(to: clock.now))
                 }
-                if fresh {
+                if quiet >= after, reported != pokes {
+                    reported = pokes
                     Ambient.record(Event("inactivity.quiet", level: .info, label: label,
                                          fields: [.init("quiet", .duration(quiet))]))
                     return quiet

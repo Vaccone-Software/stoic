@@ -24,18 +24,27 @@ public final class ProcessInput: Sendable {
     let recorder: Recorder
     private let state = Mutex(State())
 
+    private enum Phase {
+        case open(writing: Bool)
+        case finishing(writing: Bool)
+        /// Nothing more is queued, written or counted.
+        case closed
+    }
+
     private struct State {
+        var phase = Phase.open(writing: false)
         var queue: [[UInt8]] = []
         var head = 0
         var queued = 0
         /// Bytes sent and bytes written (or given up), since the start.
         var sent = 0
         var settled = 0
-        var writing = false
-        var finishing = false
-        var closed = false
         var flushers: [(id: Int, upTo: Int, waiter: CheckedContinuation<Void, Never>)] = []
         var nextFlusher = 0
+
+        var isClosed: Bool {
+            if case .closed = phase { true } else { false }
+        }
     }
 
     init(_ descriptor: Descriptor, capacity: Int, label: String?, recorder: Recorder) {
@@ -54,16 +63,15 @@ public final class ProcessInput: Sendable {
     public func send(_ bytes: [UInt8]) throws(ProcessError) {
         guard !bytes.isEmpty else { return }
         let startWriter = try state.withLock { state throws(ProcessError) -> Bool in
-            if state.closed || state.finishing { throw .inputClosed }
+            guard case .open(let writing) = state.phase else { throw .inputClosed }
             guard state.queued + bytes.count <= capacity else {
                 throw .inputFull(queued: state.queued, capacity: capacity)
             }
             state.queue.append(bytes)
             state.queued += bytes.count
             state.sent += bytes.count
-            guard !state.writing else { return false }
-            state.writing = true
-            return true
+            state.phase = .open(writing: true)
+            return !writing
         }
         if startWriter { startWriting() }
     }
@@ -87,7 +95,7 @@ public final class ProcessInput: Sendable {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
                 let now = state.withLock { state -> Bool in
-                    if state.settled >= state.sent || state.closed || Task.isCancelled { return true }
+                    if state.settled >= state.sent || state.isClosed || Task.isCancelled { return true }
                     state.flushers.append((id, state.sent, waiter))
                     return false
                 }
@@ -105,8 +113,9 @@ public final class ProcessInput: Sendable {
     /// ``ProcessError/inputClosed``.
     public func finish() {
         let closeNow = state.withLock { state -> Bool in
-            state.finishing = true
-            return !state.writing
+            guard case .open(let writing) = state.phase else { return false }
+            state.phase = .finishing(writing: writing)
+            return !writing
         }
         if closeNow { close() }
     }
@@ -114,7 +123,7 @@ public final class ProcessInput: Sendable {
     /// Closes the input now, dropping whatever is queued.
     func close() {
         let waiting = state.withLock { state -> [CheckedContinuation<Void, Never>] in
-            state.closed = true
+            state.phase = .closed
             state.queue = []
             state.head = 0
             state.queued = 0
@@ -159,17 +168,24 @@ public final class ProcessInput: Sendable {
                     return
                 }
             }
+            await FaultPoint.hit("process.input_written")
             wrote(bytes.count)
         }
     }
 
     private func nextQueued() -> [UInt8]? {
         let (next, closeNow) = state.withLock { state -> ([UInt8]?, Bool) in
-            guard !state.closed, state.head < state.queue.count else {
-                state.writing = false
+            guard !state.isClosed, state.head < state.queue.count else {
                 state.queue = []
                 state.head = 0
-                return (nil, state.finishing && !state.closed)
+                switch state.phase {
+                case .open: state.phase = .open(writing: false)
+                case .finishing:
+                    state.phase = .finishing(writing: false)
+                    return (nil, true)
+                case .closed: break
+                }
+                return (nil, false)
             }
             let next = state.queue[state.head]
             state.head += 1
@@ -186,6 +202,7 @@ public final class ProcessInput: Sendable {
 
     private func wrote(_ count: Int) {
         let ready = state.withLock { state -> [CheckedContinuation<Void, Never>] in
+            guard !state.isClosed else { return [] }
             state.queued -= count
             state.settled += count
             let settled = state.settled

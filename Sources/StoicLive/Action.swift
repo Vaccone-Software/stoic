@@ -85,18 +85,29 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
 
     private let registrar = ObservationRegistrar()
     private let phaseKeyPath: KeyPath<Action, Phase> = \.phase
-    /// The phase, without counting as a read.
-    private(set) var current: Phase = .idle
-    private var running: Input?
-    private var intent: (key: IdempotencyKey, input: Input)?
-    private var lastFailure: (input: Input, outcome: RunFailure.Outcome, reference: SupportReference)?
-    private var blocked = false
-    private var failureSeen = true
+    private var state = State.idle
     private let waiters = Mutex(LoadWaiters())
     private let slot: TaskSlot<Result<Output, RunFailure>, Never>
     /// Where the action was made: its deinit sees no task-local values, and
     /// reports an unseen failure here.
     private let instrumentation: any Instrumentation
+
+    private enum State {
+        case idle
+        case running(Input, key: IdempotencyKey)
+        case succeeded(Output)
+        case failed(Failed)
+    }
+
+    /// A run that failed, with its intent: a trigger with an equal input may
+    /// continue it.
+    private struct Failed {
+        let presented: Presented
+        let input: Input
+        let key: IdempotencyKey
+        let outcome: RunFailure.Outcome
+        var seen: Bool
+    }
 
     private init(
         operation: Backend.Operation, whileRunning: WhileRunning, urgency: Urgency, refreshes: [any Refreshable], label: String?,
@@ -188,8 +199,26 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
     /// counts as the failure having been seen.
     public var phase: Phase {
         registrar.access(self, keyPath: phaseKeyPath)
-        if case .failed = current { failureSeen = true }
+        if case .failed(var failed) = state, !failed.seen {
+            failed.seen = true
+            state = .failed(failed)
+        }
         return current
+    }
+
+    /// The phase, without counting as a read.
+    var current: Phase {
+        switch state {
+        case .idle: .idle
+        case .running: .running
+        case .succeeded(let output): .succeeded(output)
+        case .failed(let failed): .failed(failed.presented)
+        }
+    }
+
+    private var blocked: Bool {
+        guard case .failed(let failed) = state else { return false }
+        return failed.outcome == .unknown && safety == .notRepeatable
     }
 
     // MARK: Triggering
@@ -197,7 +226,7 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
     /// Asks for a run with `input`: started, joined, or refused, as declared.
     @discardableResult
     public func trigger(_ input: Input) -> Trigger {
-        if let running {
+        if case .running(let running, _) = state {
             if whileRunning == .join, same(input, running) {
                 Ambient.record(level: .debug) { Event("action.joined", level: .debug, label: label) }
                 return .joined
@@ -212,23 +241,20 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
         // The intent: continued after a failure whose outcome left the request
         // repeatable under its key, with the same input; otherwise new.
         let key: IdempotencyKey
-        if case .failed = current, let failed = lastFailure, failed.outcome != .executed, same(input, failed.input), let intent {
-            key = intent.key
+        if case .failed(let failed) = state, failed.outcome != .executed, same(input, failed.input) {
+            key = failed.key
         } else {
             key = IdempotencyKey.random()
         }
         reportIfUnseen()
-        intent = (key, input)
-        running = input
-        lastFailure = nil
-        change { current = .running }
+        change { state = .running(input, key: key) }
         let body = body
         let urgency = urgency
         slot.run(for: self) { () async -> Result<Output, RunFailure> in
             await body(input, key, urgency)
         } deliver: { @MainActor action, result in
             switch result {
-            case .success(let outcome): action.finished(input, outcome)
+            case .success(let outcome): action.finished(input, key, outcome)
             }
         }
         return .started
@@ -249,46 +275,40 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
     /// outcome is allowed again. While a run is in progress it changes
     /// nothing: the run's outcome still lands.
     public func reset() {
-        guard running == nil else { return }
+        if case .running = state { return }
         reportIfUnseen()
-        blocked = false
-        intent = nil
-        lastFailure = nil
-        change { current = .idle }
+        change { state = .idle }
     }
 
     // MARK: Internals
 
-    private func finished(_ input: Input, _ outcome: Result<Output, RunFailure>) {
-        running = nil
+    private func finished(_ input: Input, _ key: IdempotencyKey, _ outcome: Result<Output, RunFailure>) {
         switch outcome {
         case .success(let output):
-            change { current = .succeeded(output) }
+            change { state = .succeeded(output) }
             // Together, in this turn: a combination over them keeps its old
             // snapshot until all of them have landed.
             for refreshable in refreshes { refreshable.target?.invalidate() }
         case .failure(let failure):
             // A cancelled run presents nothing and leaves `.idle`.
             guard let presented = failure.error.presented() else {
-                intent = nil
-                change { current = .idle }
+                change { state = .idle }
                 break
             }
             Ambient.record(Event("action.failed", level: .notice, label: label, fields: [
                 .init("reference", .string(presented.reference.description), privacy: .public),
                 .init("outcome", .string(failure.outcome.rawValue), privacy: .public),
             ]))
-            lastFailure = (input, failure.outcome, presented.reference)
-            if failure.outcome == .unknown, safety == .notRepeatable { blocked = true }
-            failureSeen = false
-            change { current = .failed(presented) }
+            change {
+                state = .failed(Failed(presented: presented, input: input, key: key, outcome: failure.outcome, seen: false))
+            }
         }
         for waiter in waiters.withLock({ $0.takeAll() }) { waiter.resume() }
     }
 
     /// Returns when the run in progress ends, or when the caller is cancelled.
     func waitForEnd() async {
-        guard running != nil else { return }
+        guard case .running = state else { return }
         let id = waiters.withLock { $0.next() }
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -307,10 +327,11 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
 
     /// A failure nobody read is about to be replaced or released.
     private func reportIfUnseen(to instrumentation: (any Instrumentation)? = nil) {
-        guard case .failed(let presented) = current, !failureSeen else { return }
-        failureSeen = true
+        guard case .failed(var failed) = state, !failed.seen else { return }
+        failed.seen = true
+        state = .failed(failed)
         let event = Event("action.failure_unseen", level: .warning, label: label, fields: [
-            .init("reference", .string(presented.reference.description), privacy: .public),
+            .init("reference", .string(failed.presented.reference.description), privacy: .public),
         ])
         if let instrumentation {
             if instrumentation.isEnabled(.warning) { instrumentation.record(event) }

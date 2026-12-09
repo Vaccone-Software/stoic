@@ -101,9 +101,24 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
         // queues in the critical section that gives it its id, so it is never
         // on its way.
         var arrivals = Arrivals<Void, Rejection>()
-        // Leases taken back whose holders have not released them yet: so their
-        // release can be told from a second release, and reported as late.
-        var revoked: Set<UInt64> = []
+        // Bounded, as a revoked holder may never release; ids up to
+        // `forgottenRevocation` count as revoked.
+        var revoked: [UInt64] = []
+        var forgottenRevocation: UInt64?
+        static let revocationMemory = 64
+
+        mutating func rememberRevocation(of id: UInt64) {
+            if revoked.count == Self.revocationMemory { forgottenRevocation = revoked.removeFirst() }
+            revoked.append(id)
+        }
+
+        mutating func forgetRevocation(of id: UInt64) -> Bool {
+            if let index = revoked.firstIndex(of: id) {
+                revoked.remove(at: index)
+                return true
+            }
+            return forgottenRevocation.map { id <= $0 } ?? false
+        }
 
         /// Whether waiter `id` may take a free lock: no waiter that arrived
         /// before it is still on its way to the queue.
@@ -158,6 +173,8 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
     public var waiterCount: Int {
         state.withLock { $0.queue.count + $0.arrivals.onTheirWayCount }
     }
+
+    var revocationsRemembered: Int { state.withLock { $0.revoked.count } }
 
     /// Whether `lease` still holds the lock: not released, not revoked. A
     /// holder that may have been revoked asks before it commits what it did.
@@ -355,7 +372,7 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
         let now = livenessClock.now
         let (next, stale) = state.withLock { state -> ((Wake, Lease)?, Bool?) in
             guard state.held?.lease == lease else {
-                return (nil, state.revoked.remove(lease.id) != nil)
+                return (nil, state.forgetRevocation(of: lease.id))
             }
             state.held = nil
             return (state.handOver(lock: number, at: now), nil)
@@ -388,7 +405,7 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
         let now = livenessClock.now
         let outcome = state.withLock { state -> (next: (Wake, Lease)?, heldFor: Duration)? in
             guard let held = state.held, held.lease == lease else { return nil }
-            state.revoked.insert(lease.id)
+            state.rememberRevocation(of: lease.id)
             state.held = nil
             return (state.handOver(lock: number, at: now), held.since.duration(to: now))
         }

@@ -38,15 +38,37 @@ final class PulledTransfer: Sendable {
         case failed(any Error)
     }
 
+    /// Where the transfer is, as the consumer sees it.
+    private enum Phase: Sendable {
+        /// Bytes can still arrive.
+        case live
+        /// The pump has stopped, and the consumer is not yet told why.
+        case ending(End)
+        /// The consumer has been told; reads that follow return the end.
+        case endDelivered
+        /// The consumer gave up. Reads throw `CancellationError`, even after
+        /// the end was delivered.
+        case abandoned
+
+        var isAbandoned: Bool {
+            if case .abandoned = self { true } else { false }
+        }
+    }
+
+    /// The tasks an abandon cancels.
+    private enum Pump: Sendable {
+        /// `open` has not handed them over yet.
+        case opening
+        case running(pump: Task<Void, Never>, data: URLSessionDataTask)
+        case stopped
+    }
+
     private struct State: Sendable {
         var reader: CheckedContinuation<Void, Never>?
-        var pump: CheckedContinuation<Void, Never>?
-        var end: End?
-        var endDelivered = false
-        var abandoned = false
+        var waitingPump: CheckedContinuation<Void, Never>?
+        var phase = Phase.live
+        var pump = Pump.opening
         var reading = false
-        var pumpTask: Task<Void, Never>?
-        var dataTask: URLSessionDataTask?
     }
 
     /// The most bytes one chunk carries.
@@ -70,7 +92,7 @@ final class PulledTransfer: Sendable {
     private let wakeAt = Atomic<Int>(.max)
     /// Whether the pump waits for room in the ring.
     private let pumpWaiting = Atomic<Bool>(false)
-    /// Whether the pump has stopped: `State.end` says why.
+    /// Whether the pump has stopped, without the lock: `State.phase` says why.
     private let ended = Atomic<Bool>(false)
     private let state = Mutex(State())
 
@@ -111,9 +133,10 @@ final class PulledTransfer: Sendable {
         }
         let pump = Task { await self.pump(bytes) }
         let abandoned = state.withLock { state -> Bool in
-            state.pumpTask = pump
-            state.dataTask = task
-            return state.abandoned
+            if state.phase.isAbandoned { return true }
+            // A pump that has already stopped keeps no tasks to cancel.
+            if case .opening = state.pump { state.pump = .running(pump: pump, data: task) }
+            return false
         }
         if abandoned {
             pump.cancel()
@@ -151,9 +174,8 @@ final class PulledTransfer: Sendable {
             end = .failed(error)
         }
         state.withLock { state in
-            if state.end == nil { state.end = end }
-            state.pumpTask = nil
-            state.dataTask = nil
+            if case .live = state.phase { state.phase = .ending(end) }
+            state.pump = .stopped
         }
         ended.store(true, ordering: .sequentiallyConsistent)
         wakeReader()
@@ -164,29 +186,29 @@ final class PulledTransfer: Sendable {
     private func waitForRoom(_ stored: Int) async -> Bool {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let now = state.withLock { state -> Bool in
-                if state.abandoned { return true }
+                if state.phase.isAbandoned { return true }
                 pumpWaiting.store(true, ordering: .sequentiallyConsistent)
                 if stored - read.load(ordering: .sequentiallyConsistent) < capacity {
                     pumpWaiting.store(false, ordering: .sequentiallyConsistent)
                     return true
                 }
-                state.pump = continuation
+                state.waitingPump = continuation
                 statistics.noteBuffered(capacity)
                 statistics.noteSuspension()
                 return false
             }
             if now { continuation.resume() }
         }
-        return !state.withLock { $0.abandoned }
+        return !isAbandoned
     }
 
     private func wakePump() {
         let pump = state.withLock { state -> CheckedContinuation<Void, Never>? in
             defer {
-                state.pump = nil
+                state.waitingPump = nil
                 pumpWaiting.store(false, ordering: .sequentiallyConsistent)
             }
-            return state.pump
+            return state.waitingPump
         }
         if let pump {
             statistics.noteResumption()
@@ -213,7 +235,7 @@ final class PulledTransfer: Sendable {
     private func park(until target: Int) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let now = state.withLock { state -> Bool in
-                if state.abandoned { return true }
+                if state.phase.isAbandoned { return true }
                 wakeAt.store(target, ordering: .sequentiallyConsistent)
                 if written.load(ordering: .sequentiallyConsistent) >= target || ended.load(ordering: .sequentiallyConsistent) {
                     wakeAt.store(.max, ordering: .sequentiallyConsistent)
@@ -226,7 +248,7 @@ final class PulledTransfer: Sendable {
         }
     }
 
-    private var isAbandoned: Bool { state.withLock { $0.abandoned } }
+    private var isAbandoned: Bool { state.withLock { $0.phase.isAbandoned } }
 
     /// The next chunk, or `nil` at the end of the body.
     func next() async throws -> [UInt8]? {
@@ -287,10 +309,17 @@ final class PulledTransfer: Sendable {
     /// failed, then `nil`; `CancellationError` once abandoned.
     private func deliverEnd() throws -> [UInt8]? {
         let end = try state.withLock { state throws(CancellationError) -> End? in
-            if state.abandoned { throw CancellationError() }
-            if state.endDelivered { return nil }
-            state.endDelivered = true
-            return state.end
+            switch state.phase {
+            case .live:
+                preconditionFailure("the end is delivered only once the pump has stopped")
+            case .ending(let end):
+                state.phase = .endDelivered
+                return end
+            case .endDelivered:
+                return nil
+            case .abandoned:
+                throw CancellationError()
+            }
         }
         if case .failed(let failure)? = end { throw failure }
         return nil
@@ -302,21 +331,23 @@ final class PulledTransfer: Sendable {
     /// are cancelled, what was held is dropped, and a reader that is waiting or
     /// comes later gets `CancellationError`. Harmless after the end.
     func abandon() {
-        let (reader, pump, pumpTask, dataTask) = state.withLock { state in
-            guard !state.abandoned else {
-                return (CheckedContinuation<Void, Never>?.none, CheckedContinuation<Void, Never>?.none, Task<Void, Never>?.none, URLSessionDataTask?.none)
+        let (reader, waitingPump, running) = state.withLock { state in
+            guard !state.phase.isAbandoned else {
+                return (CheckedContinuation<Void, Never>?.none, CheckedContinuation<Void, Never>?.none, Pump.stopped)
             }
-            state.abandoned = true
+            state.phase = .abandoned
             defer {
                 state.reader = nil
-                state.pump = nil
+                state.waitingPump = nil
             }
-            return (state.reader, state.pump, state.pumpTask, state.dataTask)
+            return (state.reader, state.waitingPump, state.pump)
         }
         reader?.resume()
-        pump?.resume()
-        pumpTask?.cancel()
-        dataTask?.cancel()
+        waitingPump?.resume()
+        if case .running(let pump, let data) = running {
+            pump.cancel()
+            data.cancel()
+        }
     }
 }
 

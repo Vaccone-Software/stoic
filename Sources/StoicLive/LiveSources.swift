@@ -60,7 +60,9 @@ struct SubscribeSource<Value: Sendable>: Sendable {
             if let notBefore, !(await wait(until: notBefore)) { return .success(()) }
             while !Task.isCancelled {
                 let started = clock.now
+                await FaultPoint.hit("live.began")
                 await began(started)
+                await FaultPoint.hit("live.establish")
                 let updates: Updates
                 do throws(OperationError<Failure>) {
                     updates = try await withUrgency(urgency) { () async throws(OperationError<Failure>) -> Updates in
@@ -72,6 +74,7 @@ struct SubscribeSource<Value: Sendable>: Sendable {
                 do {
                     for try await element in updates {
                         if Task.isCancelled { return .success(()) }
+                        await FaultPoint.hit("live.receive")
                         await receive(element)
                     }
                     // Ended without failing: the next read subscribes again.

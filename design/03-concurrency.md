@@ -184,22 +184,26 @@ a fork) do not, since nothing waits for them as for a child. A hand-written
 `Task {}` copies task-locals, so it counts. `AsyncMutex` is the
 one-permit form: the cure for actor reentrancy's check–await–act race.
 
-**RevocableLock.** `AsyncMutex` holds for exactly the length of a body,
-which is what makes it safe, and what a resource shared with abandonable work
+**RevocableLock.** `AsyncMutex` holds for exactly the length of a body, which
+is what makes it safe, and what a resource shared with abandonable work
 cannot live with: work given up on at its deadline keeps running, and keeps
 the mutex, until it returns, which may be never. Lodestar's GPU met it: two
-users evaluated on it unaware of each other, the editor's generations
-overran and were abandoned still running, and the editor refused every
-question for as long as the app ran, up to 50 minutes. So a holder here is handed
-a `Lease`, a value, and whoever supervises the holder can `revoke` it: the
-next waiter is handed the lock in the same critical section, and the stuck
-holder's own `release`, if it ever comes, does nothing (`lease.stale_release`,
-`revoked: true`). A second release of a lease that was released is the same
-no-op (`revoked: false`, at debug level). Revocation ends mutual exclusion
-with the revoked holder on purpose, since it may still be running: revoke
-only work that has been abandoned, have a holder that might be revoked ask
-`holds(lease)` before it commits, and where overlap is never acceptable use
-`AsyncMutex`, which cannot be revoked and whose `withLock` is unchanged.
+users evaluated on it unaware of each other, the editor's generations overran
+and were abandoned still running, and the editor refused every question for
+as long as the app ran, up to 50 minutes. So a holder here is handed a
+`Lease`, a value, and whoever supervises the holder can `revoke` it: the next
+waiter is handed the lock in the same critical section, and the stuck
+holder's own `release`, if it ever comes, does nothing
+(`lease.stale_release`, `revoked: true`). A second release of a lease that
+was released is the same no-op (`revoked: false`, at debug level). A revoked
+holder may never release, so the lock remembers only its latest 64
+revocations, and takes the stale release of any older lease as a revoked
+holder's: the second release of a lease from before them is the one case
+reported wrongly. Revocation ends mutual exclusion with the revoked holder on
+purpose, since it may still be running: revoke only work that has been
+abandoned, have a holder that might be revoked ask `holds(lease)` before it
+commits, and where overlap is never acceptable use `AsyncMutex`, which cannot
+be revoked and whose `withLock` is unchanged.
 
 Waiting is the semaphore's, one line for async and blocking waiters alike:
 strict FIFO counted from arrival (an async waiter on its way to the queue
@@ -288,6 +292,7 @@ that keeps the promise, and the lint rule against
 | a lease holder is stuck and its supervisor revokes it                  | The next waiter is handed the lock at once; `lease.revoked` (holder, held for, why, who is next); `holds` is false for the old lease                                    |
 | a revoked lease holder releases late                                  | Nothing: the new holder keeps the lock; `lease.stale_release` with `revoked: true`                                                                               |
 | a lease is released twice                                             | The second release does nothing; `lease.stale_release` with `revoked: false`                                                                                     |
+| revoked lease holders never release                                   | The lock remembers only the latest 64 revocations; a late release of an older one is still `revoked: true`                                                       |
 | a lease waiter is cancelled while queued                              | Removed; never holds the lease; `.cancelled`; `lease.rejected`                                                                                                   |
 | a lease waiter's timeout passes while queued                          | Removed; `.deadlineExceeded`; the lock goes to the next waiter, or stays free                                                                                    |
 | a lease frees while a waiter is on its way to the queue               | The waiter keeps its place: the lock is kept for it, and a newcomer queues behind it                                                                             |
