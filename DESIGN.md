@@ -163,6 +163,7 @@ fetches no other package at all.
      StoicSealedKeychain · the Keychain as a sealed keyring's custody (Crypto) ← StoicSealed, StoicApple
    StoicAppKit, StoicUIKit · lifecycle bridges        ← Stoic
    StoicXPC ········· a bundled XPC service, called and hosted (macOS) ← Stoic
+   StoicProcess ····· child processes in groups of their own (macOS) ← Stoic
    StoicAttestedHTTP · App Attest signing StoicHTTP's requests ← StoicApple, StoicHTTP, StoicJSON
  tools ────────────────────────────────────────────────────────────────────────
    StoicMacros (Macros trait) · StoicLint + stoic-lint (Lint trait): swift-syntax
@@ -190,6 +191,7 @@ fetches no other package at all.
 | `StoicSealedKeychain` | A `SecretStore` (the Keychain) as the custody of a sealed keyring: the one place `StoicSealed` and `StoicApple` meet | `StoicSealed`, `StoicApple`; swift-crypto, behind `Crypto` |
 | `StoicAppKit`, `StoicUIKit` | Lifecycle bridges                                                       | `Stoic`, AppKit / UIKit            |
 | `StoicXPC`           | A bundled XPC service: the app's peer (runs, handshake by build, losses, ending) and the service's host (watchdog, idle exit); a simulated service for tests | `Stoic`, XPC; macOS only |
+| `StoicProcess`       | Child processes: each in a process group of its own, output read as asked, ordered bounded input, a shielded stop, a ledger that stops what a crashed run left | `Stoic`; macOS only |
 | `StoicAttestedHTTP`  | App Attest as an HTTP authenticator: `AppAttestAuthenticator` signs `StoicHTTP`'s requests with `StoicApple`'s `AppAttester`; the wire protocol with the app's server. The one place the two meet | `StoicApple`, `StoicHTTP`, `StoicJSON`; DeviceCheck, CryptoKit; Apple platforms |
 | `StoicAttestation`   | The server's App Attest verifier: attestations, assertions, signed requests, challenges, the counter window, a ledger protocol, `AppAttestGate`, and a stand-in device for tests | `Stoic`; swift-crypto, swift-certificates, swift-asn1, behind `Attestation` |
 | `StoicMacros`        | `@Schema`, `@Refined`; `@StateMachine`, `@Services` planned                    | `StoicSchema`; swift-syntax, behind `Macros` |
@@ -399,6 +401,8 @@ incident review is the wrong default.
 | 30  | [Reconcilers](design/30-reconciler.md) | writing to two systems and hoping they agree, a sync job that deletes everything on an empty read, a nightly script nobody watches | Built: `Reconciliation` and `Reconciler` (guarded removals, holds confirmed by a verified principal, status, stuck keys), settling lifecycle stores (kernel, `StoicStore`), `Reconciler.zonedValues` (`StoicTime`), `SimulatedSide` (`StoicTesting`) |
 | 31  | [Live values, actions and presentable errors](design/31-live.md) | `isLoading` booleans, `data ?? []`, a button that fires twice, `error.localizedDescription` shown to a person | Built: `Presentable`, `Presentation`, `SupportReference` (kernel), `String(localized:)` (`StoicFoundation`), `Live` and `Action` (`StoicLive`), `stoic.error-text-shown` |
 | 32  | [Schema compatibility](design/32-schema-compatibility.md) | a comment that old clients still send a field, a settings key tidied away that a released build still writes | Built: `CompatibilityCheck` and `JSONSchemaValidator.violations` (`StoicSchema`), `expectCompatibility` (`StoicSchemaTesting`), `SettingsStore.read`; fixtures of Stoic's own formats from 0.7.0 |
+| 33  | [Child processes](design/33-processes.md) | `Foundation.Process` with a termination handler, pipes and `terminate()`; a shell stopped and the server it started still holding the port; children a crash left running | Built: `ChildProcess`, `Command`, `ProcessLedger` (`StoicProcess`, macOS) |
+| 34  | [Inactivity](design/34-inactivity.md) | a `lastActivity` date compared with `Date()`, all work reported stuck after the Mac slept | Built: `Inactivity` (kernel) |
 | 35  | [Blocking bridges](design/35-blocking.md) | `DispatchSemaphore` plus a task plus a mutex, waiting for ever on a starved pool; `usleep` loops against `Date()` | Built: `runBlocking`, `pollUntil`, `BlockingClock` (kernel), `TestBlockingClock`, `stoic.blocking-in-async`, `blocking.in_task` |
 | 36  | [Fuzzy matching](design/36-fuzzy.md) | a greedy letters-in-order filter in each list, no ranking; a typo with two letters swapped finds nothing; accents and case compared by hand; the bold letters not the ones that matched | Built: `FuzzyIndex` (`StoicFuzzy`) |
 
