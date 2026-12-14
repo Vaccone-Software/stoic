@@ -235,6 +235,10 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
     let listeners = Mutex(Listeners())
     private let announcing = Mutex(())
     private let registrar = ObservationRegistrar()
+    private let valueKeyPath: any KeyPath<SettingsStore, Value> & Sendable = \.value
+    private let issuesKeyPath: any KeyPath<SettingsStore, [Issue]> & Sendable = \.issues
+    private let sourceKeyPath: any KeyPath<SettingsStore, Source> & Sendable = \.source
+    private let fileProblemKeyPath: any KeyPath<SettingsStore, SettingsFileProblem?> & Sendable = \.fileProblem
     let betweenReloadAndPublish = Mutex<(@Sendable () -> Void)?>(nil)
     static var blockingPollInterval: Duration { .milliseconds(25) }
     let blockingWait = Mutex(BlockingClock.real)
@@ -392,7 +396,7 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
 
     /// The settings. Observable.
     public var value: Value {
-        registrar.access(self, keyPath: \.value)
+        registrar.access(self, keyPath: valueKeyPath)
         return current.withLock { $0.value }
     }
 
@@ -402,13 +406,13 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
     /// For a hand-edited file that could not be read, the problem's issues,
     /// each with the line and column of what is wrong (see ``fileProblem``).
     public var issues: [Issue] {
-        registrar.access(self, keyPath: \.issues)
+        registrar.access(self, keyPath: issuesKeyPath)
         return current.withLock { $0.issues }
     }
 
     /// Where the value came from. Observable.
     public var source: Source {
-        registrar.access(self, keyPath: \.source)
+        registrar.access(self, keyPath: sourceKeyPath)
         return current.withLock { $0.source }
     }
 
@@ -418,7 +422,7 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
     /// file itself is as the person left it. It clears when a reload or an
     /// update reads the file and finds it fixed. Observable.
     public var fileProblem: SettingsFileProblem? {
-        registrar.access(self, keyPath: \.fileProblem)
+        registrar.access(self, keyPath: fileProblemKeyPath)
         return current.withLock { $0.problem }
     }
 
@@ -936,10 +940,10 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         if dropped > 0 {
             Ambient.record(Event("settings.change_dropped", level: .warning, label: path, fields: [.init("dropped", .int(dropped))]))
         }
-        if changed.contains(.value) { registrar.withMutation(of: self, keyPath: \.value) {} }
-        if changed.contains(.issues) { registrar.withMutation(of: self, keyPath: \.issues) {} }
-        if changed.contains(.source) { registrar.withMutation(of: self, keyPath: \.source) {} }
-        if changed.contains(.problem) { registrar.withMutation(of: self, keyPath: \.fileProblem) {} }
+        if changed.contains(.value) { registrar.withMutation(of: self, keyPath: valueKeyPath) {} }
+        if changed.contains(.issues) { registrar.withMutation(of: self, keyPath: issuesKeyPath) {} }
+        if changed.contains(.source) { registrar.withMutation(of: self, keyPath: sourceKeyPath) {} }
+        if changed.contains(.problem) { registrar.withMutation(of: self, keyPath: fileProblemKeyPath) {} }
     }
 
     private static func load(
