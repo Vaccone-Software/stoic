@@ -10,8 +10,6 @@ extension CodingUserInfoKey {
     /// output through `Codable`.
     public static let schemaEncodeStyle = userInfoKey("stoic.schema.encodeStyle")
 
-    /// `CodingUserInfoKey` has a failable initialiser only because the raw
-    /// value may not be empty; these are literals that are not.
     private static func userInfoKey(_ name: String) -> CodingUserInfoKey {
         guard let key = CodingUserInfoKey(rawValue: name) else { preconditionFailure("an empty user info key") }
         return key
@@ -147,8 +145,6 @@ public struct SchemaCoded<Value: Schematic>: Codable, Sendable {
     }
 }
 
-/// Equal when the values are: the warnings say how a value was read, not
-/// what it is.
 extension SchemaCoded: Equatable where Value: Equatable {
     public static func == (lhs: SchemaCoded, rhs: SchemaCoded) -> Bool { lhs.value == rhs.value }
 }

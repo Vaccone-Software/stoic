@@ -1,25 +1,14 @@
 internal import StoicJSON
 
-/// A JSON number as sign, whole-number coefficient and power of ten, when it
-/// has at most 38 significant digits: the shape of a Foundation `Decimal`.
-///
-/// Bounds and multiples do not need this: `JSONNumber` orders and divides on
-/// its digits at any precision. It exists for ``Schema/decimal(_:acceptingStrings:)``,
-/// which must refuse a number a `Decimal` cannot hold and must check that the
-/// `Decimal` it built has exactly the digits it was given.
 struct ExactDecimal: Sendable, Hashable {
     var isNegative: Bool
-    /// Digits without trailing zeros; zero is `0` with exponent 0.
     var coefficient: UInt128
-    /// The value is `coefficient × 10^exponent`.
     var exponent: Int
 
-    /// `nil` when the number has more than 38 significant digits or an
-    /// exponent too large to reason about.
     init?(_ number: JSONNumber) {
         var negative = false
         var digits: [UInt8] = []
-        var scale = 0  // digits after the decimal point
+        var scale = 0
         var exponentValue = 0
         var exponentNegative = false
         var exponentDigits = 0

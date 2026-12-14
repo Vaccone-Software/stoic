@@ -5,9 +5,6 @@ import StoicJSON
 import StoicTesting
 import Testing
 
-/// The client follows redirects itself, so which headers go where, what
-/// becomes of the method, and what is refused are its rules on every
-/// platform.
 @Suite("HTTP redirects")
 struct HTTPRedirectTests {
     static let other = URL(string: "https://other.example.com/final")!
@@ -27,9 +24,6 @@ struct HTTPRedirectTests {
         return policy
     }
 
-    // MARK: Origins
-
-    // Row: a redirect leads to another origin.
     @Test(.failureMode("design/19", "a redirect leads to another origin"))
     func aRedirectToAnotherOriginLeavesEveryCredentialBehind() async throws {
         try await withRig(headers: Self.defaults) { (rig) async throws in
@@ -58,7 +52,6 @@ struct HTTPRedirectTests {
             #expect(rig.sentHeaders.map { $0["X-API-Key"] } == ["secret-key", nil], "same host, another port")
         }
 
-        // An upgrade from http to https is followed, but it is another origin too.
         let transport = ScriptedTransport()
         let base = try #require(URL(string: "http://local.example.com"))
         let secure = try #require(URL(string: "https://local.example.com/b"))
@@ -125,9 +118,6 @@ struct HTTPRedirectTests {
         }
     }
 
-    // MARK: Refusals
-
-    // Row: an https request is redirected to http.
     @Test(.failureMode("design/19", "an https request is redirected to http"))
     func aRedirectFromHTTPSToHTTPIsRefusedEvenToTheSameHost() async throws {
         try await withRig(headers: Self.defaults) { (rig) async throws in
@@ -142,7 +132,6 @@ struct HTTPRedirectTests {
         }
     }
 
-    // Row: a redirect chain is longer than the limit.
     @Test(.failureMode("design/19", "a redirect chain is longer than the limit"))
     func aChainPastTheLimitIsRefusedAfterTheLimit() async throws {
         try await withRig(Self.policy(maxRedirects: 3)) { (rig) async throws in
@@ -182,9 +171,6 @@ struct HTTPRedirectTests {
         }
     }
 
-    // MARK: Methods
-
-    // Row: a POST is answered 301, 302 or 303.
     @Test(.failureMode("design/19", "a POST is answered 301, 302 or 303"), arguments: [301, 302, 303])
     func aPostAnswered301302Or303IsFollowedAsAGetWithoutItsBody(status: Int) async throws {
         try await withRig(headers: Self.defaults) { (rig) async throws in
@@ -215,7 +201,6 @@ struct HTTPRedirectTests {
         }
     }
 
-    // Row: a request is redirected with 307 or 308.
     @Test(.failureMode("design/19", "a request is redirected with 307 or 308"), arguments: [307, 308])
     func a307Or308KeepsTheMethodAndTheBodyKeyedOrNot(status: Int) async throws {
         try await withRig { (rig) async throws in
@@ -230,9 +215,6 @@ struct HTTPRedirectTests {
         }
     }
 
-    // MARK: Bounds and policies
-
-    // Row: the caller's deadline passes during a redirect chain.
     @Test(.failureMode("design/19", "the caller's deadline passes during a redirect chain"))
     func theCallersDeadlineSpansEveryHop() async throws {
         try await withRig(Self.policy()) { (rig) async throws in
@@ -240,7 +222,6 @@ struct HTTPRedirectTests {
             rig.transport.on(.get("/b"), respond: [Step.status(200).after(.seconds(2))])
             let api = rig.api
             let task = Task { try await withTimeout(.seconds(3)) { try await api.send(.get("/a")) } }
-            // The caller's deadline and the delay: a 10 s attempt timeout cannot narrow a 3 s deadline, so it sets no timer.
             await rig.clock.waitForSleepers(count: 2)
             await rig.clock.advance(by: .seconds(2))
             await eventually { rig.transport.requestCount == 2 }
@@ -306,8 +287,6 @@ struct HTTPRedirectTests {
             #expect(hook.started == 1)
         }
     }
-
-    // MARK: Events
 
     @Test func theRedirectEventSaysWhereButNeverWithWhat() async throws {
         try await withRig(headers: Self.defaults) { (rig) async throws in

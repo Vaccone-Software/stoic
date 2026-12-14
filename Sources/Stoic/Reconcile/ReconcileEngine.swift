@@ -1,12 +1,9 @@
 internal import Synchronization
 
-/// What a reconciler runs: a keyed reconciliation, whose plan the runner
-/// computes and guards, or a job that does its own pass.
 enum ReconcileEngine<Key: Hashable & Comparable & Sendable>: Sendable {
     case keyed(KeyedEngine<Key>)
     case job(JobEngine<Key>)
 
-    /// When the truth next changes by itself.
     func nextChange() async -> Moment? {
         switch self {
         case .keyed(let keyed): await keyed.nextChange()
@@ -15,38 +12,28 @@ enum ReconcileEngine<Key: Hashable & Comparable & Sendable>: Sendable {
     }
 }
 
-/// A job that converges by itself.
 struct JobEngine<Key: Hashable & Sendable>: Sendable {
     let pass: @Sendable (ReconcileRequest<Key>) async throws -> ReconcileOutcome<Key>
     let nextDue: (@Sendable () async -> Moment?)?
 }
 
-/// How one correction ended.
 enum CorrectionOutcome: Sendable {
     case applied
-    /// It failed: the error, and what is known of the backend's side.
     case failed(any Error, outcome: String)
-    /// It was cancelled before it finished: the pass was, or its deadline passed.
     case cancelled
 }
 
-/// One correction of a plan, with what applies it.
 struct PlannedCorrection<Key: Hashable & Sendable>: Sendable {
     let key: Key
     let kind: CorrectionKind
-    /// Its position in the plan: half of its idempotency key.
     let position: Int
     let apply: @Sendable (IdempotencyKey, Deadline) async -> CorrectionOutcome
 }
 
-/// Two complete readings, as the runner sees them: the plan, type-erased.
 struct KeyedReading<Key: Hashable & Sendable>: Sendable {
     let planned: [PlannedCorrection<Key>]
-    /// Keys the truth's reading held.
     let truthCount: Int
-    /// Keys the derived side's reading held.
     let derivedKeys: Set<Key>
-    /// Keys each scoped read returned outside its scope (ignored).
     let outsideScope: [(side: ReconcileSide, keys: Int)]
 }
 
@@ -56,8 +43,6 @@ enum KeyedReadResult<Key: Hashable & Sendable>: Sendable {
     case cancelled
 }
 
-/// A ``Reconciliation`` behind closures, so the runner is generic over the
-/// key alone.
 struct KeyedEngine<Key: Hashable & Comparable & Sendable>: Sendable {
     let read: @Sendable (ReconcileScope<Key>, Deadline) async -> KeyedReadResult<Key>
     let nextChange: @Sendable () async -> Moment?
@@ -65,7 +50,6 @@ struct KeyedEngine<Key: Hashable & Comparable & Sendable>: Sendable {
     init<R: Reconciliation>(_ reconciliation: R, faults: ReconcilerFaults) where R.Key == Key {
         nextChange = { await reconciliation.nextChange() }
         read = { scope, deadline in
-            // The truth first: if it cannot be read, the derived side is never asked.
             await FaultPoint.hit("reconciler.read")
             var desired: [Key: R.Desired]
             switch await Self.perform(R.readsTruth, within: deadline, { attempt throws(R.Failure) in
@@ -89,9 +73,6 @@ struct KeyedEngine<Key: Hashable & Comparable & Sendable>: Sendable {
                 if Task.isCancelled || error.isCancellation { return .cancelled }
                 return .unreadable(.derived, error)
             }
-            // A key outside a scoped read's scope is ignored: the
-            // reconciliation is wrong, and it is not trusted to say which keys
-            // are removable.
             var outside: [(side: ReconcileSide, keys: Int)] = []
             if case .keys(let keys) = scope {
                 let truthBefore = desired.count
@@ -110,9 +91,6 @@ struct KeyedEngine<Key: Hashable & Comparable & Sendable>: Sendable {
         }
     }
 
-    /// `operation` under the earlier of its default total deadline (at the
-    /// pass's urgency) and what is left of the pass: a pass's deadline must not
-    /// stretch one call, which `perform` would otherwise take as its own.
     private static func perform<Value: Sendable, Failure: Error>(
         _ operation: Backend.Operation, within pass: Deadline, key: IdempotencyKey? = nil,
         _ body: @escaping @Sendable (Attempt) async throws(Failure) -> Value
@@ -130,8 +108,6 @@ struct KeyedEngine<Key: Hashable & Comparable & Sendable>: Sendable {
     private static func correct<R: Reconciliation>(
         _ correction: Correction<R.Key, R.Desired, R.Actual>, with reconciliation: R, key: IdempotencyKey, within pass: Deadline
     ) async -> CorrectionOutcome {
-        // Every correction is given its key explicitly: corrections run in
-        // child tasks, where a derived key is refused (design/22).
         switch await perform(R.corrects, within: pass, key: key, { attempt throws(R.Failure) in
             try await reconciliation.correct(correction, attempt: attempt)
         }) {
@@ -142,10 +118,6 @@ struct KeyedEngine<Key: Hashable & Comparable & Sendable>: Sendable {
         }
     }
 
-    /// Applies `planned`, in plan order, at most `concurrency` at once, under
-    /// the pass's deadline: when it passes, none starts and those in flight
-    /// are cancelled. Returns each started correction's outcome by position;
-    /// one never started has none.
     func correct(
         _ planned: [PlannedCorrection<Key>], passKey: IdempotencyKey, concurrency: Int, deadline: Deadline
     ) async -> [Int: CorrectionOutcome] {
@@ -160,8 +132,6 @@ struct KeyedEngine<Key: Hashable & Comparable & Sendable>: Sendable {
                 }
             }
         } catch {
-            // Cut short or cancelled: what finished is recorded, and the rest
-            // stays a difference for the next pass.
             return outcomes.withLock { $0 }
         }
         return outcomes.withLock { $0 }

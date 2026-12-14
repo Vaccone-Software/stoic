@@ -2,9 +2,6 @@
 import StoicTesting
 import Testing
 
-/// design/04: "Exhaustive outcome matrix (success, throw, cancel) × (0, 1, n
-/// finalizers) × (finalizer ok, throws, hangs) × (0, 1, n children), on the
-/// virtual clock, asserting order, Exit value and outcome."
 @Suite("Scopes: outcome matrix")
 struct ScopeMatrixTests {
     struct Boom: Error, CustomStringConvertible { var description: String { "boom" } }
@@ -13,8 +10,8 @@ struct ScopeMatrixTests {
     enum Body: String, CaseIterable, Sendable { case succeeds, fails, cancelled }
     enum Fin: String, Sendable { case ok, fails, hangs }
     enum Shape: Sendable, CustomStringConvertible {
-        case plain                  // withScope: no forks
-        case tasks(children: Int)   // withTaskScope with this many forks
+        case plain
+        case tasks(children: Int)
 
         var description: String {
             switch self {
@@ -26,7 +23,7 @@ struct ScopeMatrixTests {
 
     struct Cell: Sendable, CustomStringConvertible {
         var body: Body
-        var fins: [Fin]        // in registration order
+        var fins: [Fin]
         var shape: Shape
 
         var description: String {
@@ -55,7 +52,6 @@ struct ScopeMatrixTests {
         }
     }()
 
-    /// Runs one cell to completion on a virtual clock and reports what happened.
     static func run(_ cell: Cell) async -> Observation {
         let clock = TestClock()
         let events = RecordingInstrumentation()
@@ -72,7 +68,7 @@ struct ScopeMatrixTests {
                 case .fails: throw CleanupFailed()
                 case .hangs:
                     hangersEntered.mutate { $0 += 1 }
-                    await hangGate.wait()   // ignores cancellation, like a wedged call
+                    await hangGate.wait()
                 }
             }
         }
@@ -127,18 +123,11 @@ struct ScopeMatrixTests {
             await bodyEntered.wait()
             task.cancel()
         }
-        // Each hung finalizer is abandoned when its allowance runs out: wait
-        // until it is the only thing the clock is timing, then let that
-        // time pass. Finalizers run one at a time, so no ok finalizer's
-        // timer can be pending then.
         let hangers = cell.fins.filter { $0 == .hangs }.count
         for k in stride(from: 1, through: hangers, by: 1) {
             let timing = await eventually { hangersEntered.value == k && clock.pendingDeadlines.count == 1 }
             #expect(timing, "\(cell): hung finalizer \(k) was never timed")
             if !timing {
-                // The failure is recorded; release what is hung so the cell
-                // ends, instead of waiting on a clock nobody will advance until
-                // the time limit, which leaves the whole run hanging.
                 hangGate.open()
                 break
             }
@@ -149,8 +138,6 @@ struct ScopeMatrixTests {
         return Observation(result: result, log: log.values, events: events.names, elapsed: clock.now.offset)
     }
 
-    /// The virtual time the hung finalizers take: each gets
-    /// max(250 ms, min(its timeout, what is left of the 10 s budget)).
     static func expectedElapsed(_ cell: Cell) -> Duration {
         var remaining = Duration.seconds(10)
         var elapsed = Duration.zero
@@ -171,7 +158,6 @@ struct ScopeMatrixTests {
     func everyCellEndsTheSameWayWhateverTheFinalizersDo(cell: Cell) async {
         let observed = await Self.run(cell)
 
-        // The outcome is the body's, untouched by any finalizer.
         let (expectedResult, expectedExit): (String, String) = switch cell.body {
         case .succeeds: ("value 42", "success")
         case .fails: ("boom", "failure(boom)")
@@ -179,12 +165,10 @@ struct ScopeMatrixTests {
         }
         #expect(observed.result == expectedResult, "\(cell)")
 
-        // Every finalizer ran exactly once, newest first, and saw the Exit.
         let finalizerLines = observed.log.filter { $0.hasPrefix("f") }
         let expectedLines = cell.fins.indices.reversed().map { "f\($0) \(expectedExit)" }
         #expect(finalizerLines == expectedLines, "\(cell)")
 
-        // Forks are stopped (once each) before any finalizer runs.
         if case .tasks(let children) = cell.shape {
             let stopped = observed.log.indices.filter { observed.log[$0].hasSuffix("stopped") }
             let firstFinalizer = observed.log.firstIndex { $0.hasPrefix("f") } ?? observed.log.endIndex
@@ -192,11 +176,9 @@ struct ScopeMatrixTests {
             #expect(stopped.allSatisfy { $0 < firstFinalizer }, "a fork was still running when a finalizer started: \(cell)")
         }
 
-        // Reported, never rethrown.
         #expect(observed.events.filter { $0 == "scope.finalizer_failed" }.count == cell.fins.filter { $0 == .fails }.count, "\(cell)")
         #expect(observed.events.filter { $0 == "scope.finalizer_abandoned" }.count == cell.fins.filter { $0 == .hangs }.count, "\(cell)")
 
-        // Bounded: the hung ones took their allowance, the budget and the floor included.
         #expect(observed.elapsed == Self.expectedElapsed(cell), "\(cell): took \(observed.elapsed)")
     }
 }

@@ -2,12 +2,6 @@ import Stoic
 import StoicStore
 import StoicTesting
 
-// The formats Stoic's store compatibility fixtures hold (design/32), as
-// 0.7.0 recorded them in Compatibility/. The definitions and the scenario
-// that wrote them are part of the fixtures: they change only with them,
-// never to make a reading pass.
-
-/// A release on a Mac, as Lodestar keeps one (design/27's second scenario).
 enum CompatRelease: Lifecycle {
     static let name = "lodestar.release"
     enum Principal: Hashable, Sendable, Codable { case updater, successor(pid: Int32), watchdog, person }
@@ -45,15 +39,11 @@ enum CompatRelease: Lifecycle {
     static func isFinal(_ state: State) -> Bool { [.running, .rolledBack, .refused].contains(state) }
 }
 
-/// A message an outbox delivers.
 struct CompatMessage: Codable, Sendable, Equatable {
     var to: String
     var body: String
 }
 
-/// What 0.7.0 did to write `lifecycle.journal` and the records and entries
-/// in it: one release updated and confirmed, one whose download stalled,
-/// its timeout settled. Deterministic: virtual time and fixed keys.
 func recordReleases(at path: String, on disk: SimulatedFileSystem) async throws {
     let clock = TestClock()
     try await withTestAmbient(clock: clock) {

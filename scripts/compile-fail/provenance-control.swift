@@ -1,5 +1,3 @@
-// The provenance control: every public API of design/28 used as intended
-// compiles. If this fails, the provenance-* files fail for the wrong reason.
 import Stoic
 
 struct Session: PrincipalEvidence {
@@ -26,7 +24,7 @@ enum Edit: Permission {
 }
 
 struct Owner: PermissionPolicy {
-    typealias Granting = Edit                   // a policy names the permission it decides
+    typealias Granting = Edit
     let name = "owner"
     func decide(_ principal: Verified<String, Session>, _ subject: Int) async throws -> PermissionDecision {
         principal.value == "volunteer-7" ? .allow : .deny("someone else's")

@@ -1,59 +1,35 @@
-/// What a reconciler knows about one key that has not converged.
 struct ReconcileKeyState<Key: Hashable & Sendable>: Sendable {
-    /// Passes in a row it did not converge: a failed correction, or one that
-    /// did not take.
     var streak = 0
     var kind: CorrectionKind?
-    /// It is not corrected again before this.
     var waitUntil: AnyClock.Instant?
     var stepper: Schedule.Stepper?
-    /// A correction returned success, and no reading has seen the result yet.
     var awaitingVerification = false
-    /// When it became stuck, and why it still is.
     var stuck: (since: Moment, reason: ReconcileStuck<Key>.Reason)?
 }
 
-/// What a pass may do, decided from its reading before any correction.
 struct ReconcileSelection<Key: Hashable & Sendable>: Sendable {
-    /// The corrections to apply, in plan order.
     let run: [PlannedCorrection<Key>]
     let differences: Int
     let waiting: Int
     let held: Int
-    /// Beyond `correctionsPerPass`.
     let overLimit: Int
-    /// The reason given to the confirmation this pass used.
     let confirmation: String?
 }
 
-/// Triggered keys, or a full pass, that the loop owes.
 struct OwedPass<Key: Hashable & Sendable>: Sendable {
     var keys: Set<Key>
     var full: Bool
-    /// When the oldest trigger not yet served arrived: a pass follows no
-    /// later than `coalesceAtMost` after it, however many arrive behind it.
     let since: AnyClock.Instant
-    /// `coalesce` after the latest trigger, and no later than
-    /// `coalesceAtMost` after `since`.
     var due: AnyClock.Instant
 }
 
-/// Where the loop goes next.
 enum LoopDecision<Key: Hashable & Sendable>: Sendable {
     case pass(NextPass<Key>)
     case sleep(until: AnyClock.Instant?)
 }
 
-/// A reconciler's state, behind its `Mutex`: what it knows of the two sides,
-/// and what its loop owes. Every method is synchronous; none is called across
-/// an `await`.
 struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
-    // MARK: Knowledge
-
-    /// Keys whose latest reading differed, and keys corrected and not yet
-    /// read back.
     var differences: Set<Key> = []
-    /// A job's differences that have no key: what it deferred.
     var jobDeferred = 0
     var keys: [Key: ReconcileKeyState<Key>] = [:]
     var hold: RemovalHold<Key>?
@@ -62,17 +38,12 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
     var hasFullRead = false
     var lastConverged: Moment?
     var lastFullPass: Moment?
-    /// The derived keys the last full pass read: the measure a scoped pass's
-    /// removals are judged against.
     var lastFullDerived = 0
-    /// The moment of this pass's reading, until the pass ends.
     var readAt: Moment?
     let started: Moment
     let overdueAfter: Duration
     var overdueReported = false
     var published: ReconcilerStatus<Key>
-
-    // MARK: What the loop owes
 
     var owed: OwedPass<Key>?
     var verify: (keys: Set<Key>, due: AnyClock.Instant)?
@@ -87,8 +58,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             phase: .starting, lastConverged: nil, lastFullPass: nil, stuck: [], hold: nil, unreadable: nil,
             overdueAt: started + overdueAfter)
     }
-
-    // MARK: The status
 
     var phase: ReconcilerStatus<Key>.Phase {
         if let unreadable { return .unreadable(unreadable.side) }
@@ -109,14 +78,10 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             unreadable: unreadable?.failure, overdueAt: (lastFullPass ?? started) + overdueAfter)
     }
 
-    /// Keys holding back on their backoff at `now`.
     func waiting(at now: AnyClock.Instant) -> Set<Key> {
         Set(keys.compactMap { key, state in (state.waitUntil.map { $0 > now } ?? false) ? key : nil })
     }
 
-    // MARK: The loop
-
-    /// What a pass of `scope` covers leaves the queue as it starts.
     mutating func take(_ scope: ReconcileScope<Key>, at now: AnyClock.Instant) {
         switch scope {
         case .all:
@@ -128,18 +93,11 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             verify?.keys.subtract(covered)
             if verify?.keys.isEmpty == true { verify = nil }
         }
-        // A key whose backoff has ended is read now: whatever this pass makes
-        // of it (or fails to), it is not due again on that backoff.
         for (key, state) in keys where scope.contains(key) {
             if let wait = state.waitUntil, wait <= now { keys[key]?.waitUntil = nil }
         }
     }
 
-    /// A trigger at `now`, for `keys` or a full pass: its pass is due once no
-    /// trigger has arrived for `coalesce`, and never later than
-    /// `coalesceAtMost` after the oldest one not yet served, so triggers that
-    /// never go quiet are still served. More keys than `pendingKeys` become a
-    /// full pass; the count is returned to report.
     mutating func triggered(
         _ keys: some Sequence<Key>, full: Bool, at now: AnyClock.Instant, policy: ReconcilePolicy
     ) -> Int? {
@@ -159,8 +117,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         return count
     }
 
-    /// Work a pass left: a full pass is due `coalesce` from `now`, or sooner
-    /// if a trigger already is.
     mutating func owesFullPass(at now: AnyClock.Instant, policy: ReconcilePolicy) {
         let due = now.advanced(by: policy.coalesce)
         guard let owed else {
@@ -171,8 +127,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         self.owed?.due = min(owed.due, due)
     }
 
-    /// The next pass due at `now`, or how long to sleep; and whether the
-    /// reconciler has just become overdue.
     mutating func decide(
         at now: AnyClock.Instant, moment: Moment, changeAt: AnyClock.Instant?, clock: AnyClock
     ) -> (LoopDecision<Key>, overdue: Bool) {
@@ -212,10 +166,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         return (.sleep(until: earliest), overdue)
     }
 
-    // MARK: A keyed pass
-
-    /// The verdicts a reading gives on what earlier passes did, and what this
-    /// pass may do: which removals the guard allows, which wait, which run.
     mutating func judge(
         _ reading: KeyedReading<Key>, scope: ReconcileScope<Key>, now: AnyClock.Instant, moment: Moment,
         policy: ReconcilePolicy, faults: ReconcilerFaults, name: String, events: inout [Event]
@@ -224,9 +174,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         let planned = reading.planned
         let differing = Dictionary(planned.map { ($0.key, $0.kind) }, uniquingKeysWith: { first, _ in first })
 
-        // Verdicts. A key a reading finds matching (or in neither reading) is
-        // done: its count and backoff are forgotten. A key corrected with
-        // success that still differs did not take.
         for (key, state) in keys where scope.contains(key) {
             if let kind = differing[key] {
                 guard state.awaitingVerification else { continue }
@@ -249,9 +196,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             differences = differences.subtracting(covered).union(differing.keys)
         }
 
-        // The guard, over the derived keys read; a scoped pass is measured
-        // against the derived side's size at the last full pass too, so the
-        // keys a full pass allowed are not held when a few of them are read back.
         let isFull = scope == .all
         let derived = isFull ? reading.derivedKeys.count : max(reading.derivedKeys.count, lastFullDerived)
         let emptyTruth = isFull && reading.truthCount == 0 && !reading.derivedKeys.isEmpty
@@ -260,15 +204,12 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         var held: Set<Key> = []
         var used: ReconcileConfirmation<Key>?
         if isFull, let confirmed = confirmation {
-            // Used by the next full pass, whether or not it needs it.
             used = confirmed
             confirmation = nil
             allowed = candidates.intersection(confirmed.keys)
             candidates.subtract(confirmed.keys)
         }
         if !isFull, let hold {
-            // A standing hold is a person's to lift: a scoped pass does not
-            // remove its keys one by one.
             let blocked = candidates.intersection(hold.keys)
             held.formUnion(blocked)
             candidates.subtract(blocked)
@@ -277,7 +218,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             if policy.removals.isUnguarded {
                 allowed.formUnion(candidates)
             } else if emptyTruth, !faults.contains(.treatsEmptyTruthAsTrue) {
-                // An empty full read is the signature of a broken one.
                 held.formUnion(candidates)
             } else if let limit = policy.removals.limit(derived: derived), candidates.count > limit {
                 held.formUnion(candidates)
@@ -299,15 +239,12 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         } else {
             let fresh = held.subtracting(hold?.keys ?? [])
             if !fresh.isEmpty {
-                // Added to the standing hold, which keeps what the full pass
-                // that made it found: the measure, and an empty truth.
                 newHold(
                     held.union(hold?.keys ?? []), derived: max(derived, hold?.derivedCount ?? 0),
                     truthWasEmpty: hold?.truthWasEmpty ?? false, moment: moment, name: name, events: &events)
             }
         }
 
-        // What runs, in plan order.
         var run: [PlannedCorrection<Key>] = []
         var waiting = 0
         var overLimit = 0
@@ -339,8 +276,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         ]))
     }
 
-    /// A key did not converge this pass: it counts, waits its backoff, and is
-    /// stuck after `stuckAfter` in a row (a defect, or a job's refusal, at once).
     mutating func setBack(
         _ key: Key, reason: ReconcileStuck<Key>.Reason, kind: CorrectionKind?, defect: Bool, now: AnyClock.Instant, moment: Moment,
         policy: ReconcilePolicy, name: String, events: inout [Event]
@@ -368,7 +303,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             case .doesNotTake:
                 fields.append(.init("reason", .string("does_not_take"), privacy: .public))
             case .refused:
-                // The job's words may name the record; they stay out of the event.
                 fields.append(.init("reason", .string("refused"), privacy: .public))
             }
             fields.append(.init("passes", .int(state.streak)))
@@ -377,7 +311,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         keys[key] = state
     }
 
-    /// What the corrections did, folded into what is known.
     mutating func record(
         _ outcomes: [Int: CorrectionOutcome], of selection: ReconcileSelection<Key>, reading: KeyedReading<Key>,
         scope: ReconcileScope<Key>, now: AnyClock.Instant, moment: Moment, started: Moment, cancelled: Bool, deadlinePassed: Bool,
@@ -430,8 +363,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         }
         let deferred = selection.overLimit + cutOff
         if deferred > 0, !cancelled {
-            // The rest follows after `coalesce`, as a full pass: the guard
-            // judges removals over the whole derived side.
             owesFullPass(at: now, policy: policy)
             events.append(Event("reconciler.cut_short", level: .notice, label: name, fields: [
                 .init("deferred", .int(deferred)),
@@ -450,12 +381,9 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             failed: failed, deferred: deferred, waiting: selection.waiting, held: selection.held, confirmation: selection.confirmation)
     }
 
-    /// Whether a correction's failure is the pass's deadline cutting it off.
     private static func isDeadline(_ error: any Error) -> Bool {
         containsCancellation(error) || firstError(of: Rejection.self, in: error)?.reason == .deadlineExceeded
     }
-
-    // MARK: A job's pass
 
     mutating func record(
         _ outcome: ReconcileOutcome<Key>, request: ReconcileRequest<Key>, now: AnyClock.Instant, moment: Moment, started: Moment,
@@ -463,8 +391,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
     ) -> ReconcilePassReport<Key> {
         readAt = moment
         let scope = request.scope
-        // A key the job refused before and no longer names, in what it looked
-        // at, has converged. One it was told to skip is as it was.
         for (key, state) in keys where scope.contains(key) && outcome.refused[key] == nil && !request.waiting.contains(key) {
             if state.stuck != nil {
                 events.append(Event("reconciler.unstuck", level: .info, label: name, fields: [
@@ -476,7 +402,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         }
         for (key, reason) in outcome.refused.sorted(by: { $0.key < $1.key }) {
             differences.insert(key)
-            // Named while it waits its backoff: it still is, and the backoff stands.
             if request.waiting.contains(key), keys[key]?.stuck != nil {
                 keys[key]?.stuck?.reason = .refused(reason)
                 continue
@@ -503,10 +428,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             applied: outcome.corrected, failed: 0, deferred: outcome.deferred, waiting: request.waiting.count, held: 0, confirmation: nil)
     }
 
-    // MARK: After every pass
-
-    /// The status after a pass, the loop's next dues, and the events a change
-    /// of phase owes.
     mutating func afterPass(
         scope: ReconcileScope<Key>, cause: PassCause, result: PassResult<Key>, endedAt: AnyClock.Instant, ended: Moment,
         policy: ReconcilePolicy, schedule: Schedule, name: String, events: inout [Event]
@@ -523,8 +444,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         case .read(let report):
             reading = report
             unreadable = nil
-            // A full pass that read both sides knows the differences, even if
-            // it was cancelled before it corrected them all.
             if scope == .all {
                 hasFullRead = true
                 lastFullPass = readAt ?? ended
@@ -546,8 +465,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
             }
         }
         if scope == .all, before == .converged, let reading, reading.differences > 0 {
-            // Something changed a side without a trigger: a missing `changed`
-            // call, or an outside writer.
             events.append(Event("reconciler.drift_found", level: .notice, label: name, fields: [
                 .init("differences", .int(reading.differences)),
             ]))
@@ -556,9 +473,6 @@ struct ReconcilerCore<Key: Hashable & Comparable & Sendable>: Sendable {
         published = status
     }
 
-    /// The schedule's next delay, or `nil` once a bounded schedule has ended;
-    /// `peek` reads it without moving the schedule on (a failed pass's backoff
-    /// is never longer than it).
     private mutating func nextScheduleDelay(_ schedule: Schedule, peek: Bool) -> Duration? {
         var stepper = scheduleStepper ?? schedule.makeStepper(
             random: Ambient.current.random.generator(discriminator: Ambient.current.random.nextDraw()))

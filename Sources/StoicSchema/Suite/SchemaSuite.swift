@@ -109,8 +109,6 @@ public struct SchemaSuite<Value: Sendable>: Sendable {
             do throws(GenerationFailure) {
                 sample = try generator.sample(using: &random)
             } catch {
-                // A refusal of a value built from a transform that declares no
-                // examples is the conversion's, not a defect of the schema.
                 if !generator.transformsWithoutExamples.isEmpty,
                     !error.issues.isEmpty, error.issues.allSatisfy({ $0.severity != .error || $0.code == .invalidValue })
                 {
@@ -135,8 +133,6 @@ public struct SchemaSuite<Value: Sendable>: Sendable {
             checkAccumulation(sample, generator: generator, seed: caseSeed, random: &random, into: &recorder)
         }
 
-        // A suite that skipped every case checked nothing, and must not say
-        // it is clean.
         if cases > 0, recorder.skipped == cases {
             recorder.fail(
                 .generation,
@@ -166,8 +162,6 @@ public struct SchemaSuite<Value: Sendable>: Sendable {
         }
         return recorder.finish()
     }
-
-    // MARK: Round trip
 
     private func roundTripProblem(_ value: Value) -> String? {
         let full = schema.encode(value, style: .full)
@@ -205,8 +199,6 @@ public struct SchemaSuite<Value: Sendable>: Sendable {
         recorder.fail(.roundTrip, problem, seed: seed, document: smallest.document)
     }
 
-    // MARK: Sparse
-
     private func checkSparse(_ sample: Sample<Value>, seed: UInt64, into recorder: inout Recorder) {
         for style in [EncodeStyle.sparse(includeSecrets: true), .sparse] {
             recorder.run(.sparseFixedPoint)
@@ -234,8 +226,6 @@ public struct SchemaSuite<Value: Sendable>: Sendable {
             }
         }
     }
-
-    // MARK: Mutations
 
     private func checkMutations(
         _ sample: Sample<Value>,
@@ -293,11 +283,6 @@ public struct SchemaSuite<Value: Sendable>: Sendable {
         }
     }
 
-    /// Whether the schema's normalization changes `document`, which then is not
-    /// in the format the schema describes (an old spelling it forgives): the
-    /// violation a mutation made may be one the normalization repairs, and the
-    /// exported JSON Schema, which describes the current format only, would
-    /// disagree. Such a mutation proves nothing about the decoder, so it is left out.
     private func isRewrittenByNormalization(_ document: JSONValue) -> Bool {
         hasNormalization && schema.normalized(document) != document
     }
@@ -324,8 +309,6 @@ public struct SchemaSuite<Value: Sendable>: Sendable {
             }
         }
     }
-
-    // MARK: Once per schema
 
     private func checkDocumentation(into recorder: inout Recorder) {
         var seen: Set<String> = []
@@ -361,7 +344,6 @@ public struct SchemaSuite<Value: Sendable>: Sendable {
         if let versioning = node.versioning { empty[versioning.key] = .number(JSONNumber(versioning.current)) }
         let result = schema.decode(.object(empty))
         guard let value = result.value else {
-            // A schema with required fields has no defaults to speak of.
             if node.fields.contains(where: { $0.isRequired }) { return }
             recorder.run(.defaults)
             recorder.fail(
@@ -379,7 +361,6 @@ public struct SchemaSuite<Value: Sendable>: Sendable {
             guard let declared = field.defaultValue else { continue }
             recorder.run(.defaults)
             let actual = written[field.key]
-            // A deprecated field equal to its default is not written.
             if actual != declared && !(actual == nil && field.deprecation != nil) {
                 recorder.fail(
                     .defaults,
@@ -389,21 +370,12 @@ public struct SchemaSuite<Value: Sendable>: Sendable {
         }
     }
 
-    // MARK: What a JSON Schema cannot say
-
-    /// Rules the decoder enforces that no JSON Schema validator can, so that
-    /// the agreement check skips the mutations that break them.
     struct Caveats {
         var nonCharacterLengths = false
 
         func skips(_ kind: Mutation.Kind) -> Bool {
             switch kind {
-            // A Double the decoder refuses for being too exact is still a
-            // number to a validator, and `5.0` is an integer to one (Draft
-            // 2020-12 counts any number with no fractional part).
             case .precisionLoss, .integralFraction: true
-            // A format is an annotation to a JSON Schema validator; only
-            // the conversion knows that 2024-02-30 is no date.
             case .refusedByConversion: true
             case .tooLong, .tooShort: nonCharacterLengths
             default: false
@@ -430,7 +402,6 @@ extension SchemaSuite where Value: Equatable {
     }
 }
 
-/// Collects the suite's findings and counts.
 private struct Recorder {
     var report: SchemaSuiteReport
     let limit: Int

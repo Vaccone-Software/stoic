@@ -6,11 +6,8 @@ import StoicSchema
 import StoicTesting
 import Testing
 
-/// The parser's per-string and per-container limits against the client's
-/// byte cap: a response the client agreed to read is decoded.
 @Suite("HTTP decoding limits")
 struct HTTPDecodingLimitTests {
-    // Row: a response within the cap has one string over 1 MiB or an array over 100,000 elements.
     @Test(.failureMode("design/19", "a response within the cap has one string over 1 MiB or an array over 100,000 elements"))
     func aLongStringAndALongArrayWithinTheCapAreDecoded() async throws {
         let text = String(repeating: "x", count: 3 * 1024 * 1024)
@@ -28,7 +25,6 @@ struct HTTPDecodingLimitTests {
     }
 
     @Test func aStringAsLongAsTheCapAllowsIsDecoded() async throws {
-        // The longest string a 2 MB response can hold: the body minus the JSON around it.
         let overhead = Array(#"{"text": "", "values": []}"#.utf8).count
         let text = String(repeating: "é", count: (2_000_000 - overhead) / 2)
         let body = Array(#"{"text": "\#(text)", "values": []}"#.utf8)

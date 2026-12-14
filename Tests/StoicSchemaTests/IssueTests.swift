@@ -134,15 +134,14 @@ struct SuggestionTests {
         #expect(d("abc", "") == 3)
         #expect(d("", "abc") == 3)
         #expect(d("same", "same") == 0)
-        #expect(d("kitten", "sitting") == 3)  // two substitutions, one insertion
-        #expect(d("teh", "the") == 1)  // a swap is one edit
+        #expect(d("kitten", "sitting") == 3)
+        #expect(d("teh", "the") == 1)
         #expect(d("ab", "ba") == 1)
-        #expect(d("ca", "abc") == 2)  // the unrestricted form; OSA says 3
+        #expect(d("ca", "abc") == 2)
         #expect(d("flaw", "lawn") == 2)
     }
 
     @Test func theBandedDistanceIsTheFullOneWithinItsLimit() {
-        // The full Lowrance–Wagner table, written out, as the reference.
         func reference(_ a: [Unicode.Scalar], _ b: [Unicode.Scalar]) -> Int {
             let (n, m) = (a.count, b.count)
             if n == 0 { return m }
@@ -178,7 +177,6 @@ struct SuggestionTests {
                 #expect(banded == (exact <= limit ? exact : nil), "\(a) \(b) within \(limit)")
             }
             #expect(Suggestions.damerauLevenshtein(a, b) == exact)
-            // The prefilter may only rule out what the distance would.
             #expect(Suggestions.bagDistance(a.sorted(), b.sorted()) <= exact, "\(a) \(b)")
         }
     }
@@ -251,8 +249,6 @@ struct SuggestionTests {
 
 @Suite("Reading order")
 struct ReadingOrderTests {
-    /// Declared in the reverse of the order the file lists them in, which is
-    /// how a type is often declared.
     struct Backwards: Sendable, Equatable {
         var third = 3
         var second = 2
@@ -302,7 +298,6 @@ struct ReadingOrderTests {
 
     @Test func withoutTextTheOrderIsAsFound() {
         let result = Backwards.schema.decode(json(#"{"first": 99, "second": 98, "third": 97}"#))
-        // Declaration order: the schema's, since there is no file to read.
         #expect(result.issues.locations == ["$.third out_of_range", "$.second out_of_range", "$.first out_of_range"])
     }
 }

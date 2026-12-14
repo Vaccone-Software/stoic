@@ -4,8 +4,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// A simulated disk seen through a wrapper that can run code when a file is
-/// removed, and can pretend to have no advisory locks.
 private final class WatchedDisk: FileSystem {
     let base: SimulatedFileSystem
     let locks: Bool
@@ -48,7 +46,6 @@ private final class WatchedDisk: FileSystem {
 struct JournalRemoveTests {
     static let path = "/d/j"
 
-    /// Files that sit beside a journal called `j` and are not its own.
     static let bystanders = [
         "/d/j.bak", "/d/j2", "/d/jb", "/d/xj", "/d/other.snapshot", "/d/j.snapshot.bak", "/d/j.corrupt-x", "/d/j.corrupt-",
         "/d/j.lockfile", "/d/j.snapshot-lost.bak", "/d/j.snapshot.corrupt-", "/d/j.snapshot.tmp.old", "/d/j.tmp",
@@ -70,8 +67,6 @@ struct JournalRemoveTests {
         try disk.syncDirectory("/d")
     }
 
-    /// An ordinary journal that has compacted twice and been closed: the log,
-    /// the snapshot, the lock file.
     static func ordinary(_ disk: SimulatedFileSystem) throws {
         let journal = try Journal.open(at: path, fileSystem: disk, options: .init(crossProcessLock: true))
         try journal.append(batch: [bytes("a"), bytes("b")])
@@ -82,9 +77,6 @@ struct JournalRemoveTests {
         try journal.close()
     }
 
-    /// A journal that has been through damage: a log with a flipped byte in
-    /// the middle that a compaction copied aside (`.corrupt-1`), then a snapshot
-    /// that failed its checksum (quarantined, its loss recorded in a tombstone).
     static func damaged(_ disk: SimulatedFileSystem) throws {
         var journal = try Journal.open(at: path, fileSystem: disk, options: .init(crossProcessLock: true))
         var starts: [Int] = []
@@ -106,15 +98,12 @@ struct JournalRemoveTests {
         disk.files.keys.filter { ($0 == path || $0.hasPrefix(path + ".")) && !bystanders.contains($0) }.sorted()
     }
 
-    // MARK: What goes
-
     @Test(.failureMode("design/15", "a journal is removed"))
     func theWholeFamilyGoesAndNothingElseDoes() throws {
         for (label, build) in [("ordinary", Self.ordinary), ("damaged", Self.damaged)] {
             let disk = try Self.disk()
             try build(disk)
             try Self.plant(Self.bystanders, on: disk)
-            // What a crash can leave beside the files themselves.
             try Self.plant([Self.path + ".snapshot.tmp", Self.path + ".snapshot-lost.tmp", Self.path + ".corrupt-7.tmp"], on: disk)
             let family = Self.familyOnDisk(disk).filter { !Self.bystanders.contains($0) }
             #expect(family.count >= 5, "\(label): \(family)")
@@ -126,7 +115,6 @@ struct JournalRemoveTests {
             #expect(disk.files == others, "\(label): only the journal's own files went; every other byte in the directory is as it was")
             #expect(try Journal.remove(at: Self.path, fileSystem: disk) == 0, "\(label): removing what is not there is not an error")
         }
-        // The damaged family is the interesting one: say what it holds.
         let disk = try Self.disk()
         try Self.damaged(disk)
         let names = Self.familyOnDisk(disk).map { String($0.dropFirst(Self.path.count)) }
@@ -134,8 +122,6 @@ struct JournalRemoveTests {
     }
 
     @Test func everyNameTheJournalEverCreatesIsOneTheRemovalKnows() throws {
-        // The names come from running the journal, not from this test's idea of
-        // them: each file a create ever made on the way, temporaries included.
         for build in [Self.ordinary, Self.damaged] {
             let disk = try Self.disk()
             try build(disk)
@@ -179,8 +165,6 @@ struct JournalRemoveTests {
         #expect(events.events(named: "store.journal_removed").count == 1, "nothing removed, nothing said")
     }
 
-    // MARK: What it refuses
-
     @Test(.failureMode("design/15", "a journal that is open is removed"))
     func aJournalOpenInThisProcessIsBusyUntilItIsClosedOrGone() throws {
         let disk = try Self.disk()
@@ -193,13 +177,11 @@ struct JournalRemoveTests {
         #expect(error?.kind == .busy)
         #expect(error?.detail?.contains("open in this process") == true)
         #expect(disk.files == before, "nothing was removed")
-        // The journal is unharmed.
         try journal.append(bytes("b"))
 
         try journal.close()
         #expect(try Journal.remove(at: Self.path, fileSystem: disk) > 0)
         #expect(Self.familyOnDisk(disk).isEmpty)
-        // Closing twice, and a journal dropped without close, both let go.
         try journal.close()
         do {
             let dropped = try Journal.open(at: Self.path, fileSystem: disk)
@@ -219,7 +201,6 @@ struct JournalRemoveTests {
     }
 
     @Test func anotherFileSystemObjectOrAnotherPathIsAnotherJournal() throws {
-        // Same spelling, different disk: the open journal belongs to the other one.
         let one = try Self.disk()
         let other = try Self.disk()
         let journal = try Journal.open(at: Self.path, fileSystem: one)
@@ -232,8 +213,6 @@ struct JournalRemoveTests {
 
     @Test(.failureMode("design/15", "a journal another process holds is removed"))
     func aJournalHeldWithTheCrossProcessLockThroughAnotherHandleIsBusy() throws {
-        // Two PosixFileSystem objects over one disk stand for two processes:
-        // the registry does not know the writer's, the flock does.
         let dir = try TempDirectory()
         let path = dir.file("j")
         let writer = try Journal.open(at: path, fileSystem: PosixFileSystem(), options: .init(crossProcessLock: true))
@@ -256,7 +235,6 @@ struct JournalRemoveTests {
         try Self.ordinary(base)
         let opens = SendableBox<[String]>([])
         let disk = WatchedDisk(base, onRemove: { path in
-            // A writer that opens while the files go meets the lock, at every removal.
             do throws(StoreError) {
                 let intruder = try Journal.open(at: Self.path, fileSystem: base, options: .init(crossProcessLock: true))
                 try? intruder.close()
@@ -267,7 +245,6 @@ struct JournalRemoveTests {
         })
         #expect(try Journal.remove(at: Self.path, fileSystem: disk) == 3)
         #expect(opens.value == ["busy", "busy", "busy"], "\(opens.value)")
-        // And once it is done, the lock is free: a new journal opens at the same path.
         let fresh = try Journal.open(at: Self.path, fileSystem: base, options: .init(crossProcessLock: true))
         #expect(try fresh.replay().records.isEmpty)
         try fresh.close()
@@ -281,8 +258,6 @@ struct JournalRemoveTests {
         #expect(Self.familyOnDisk(base).isEmpty)
     }
 
-    // MARK: Failure and crash
-
     @Test(.failureMode("design/15", "a journal's removal is interrupted"))
     func aFailureMidwayThrowsFreesTheLockAndARerunFinishes() throws {
         let disk = try Self.disk()
@@ -294,7 +269,6 @@ struct JournalRemoveTests {
         #expect(error?.kind == .ioFailure)
         let left = Self.familyOnDisk(disk)
         #expect(left.count == family.count - 2 && left.first != Self.path, "the log went first, and what is left is the rest: \(left)")
-        // The lock is not kept by the failed call: a rerun takes it and finishes.
         let rest = try Journal.remove(at: Self.path, fileSystem: disk)
         #expect(rest == left.count)
         #expect(Self.familyOnDisk(disk).isEmpty)
@@ -318,11 +292,9 @@ struct JournalRemoveTests {
                     if crash.reached("returned"), !Self.familyOnDisk(disk).isEmpty {
                         return "remove had returned, and \(Self.familyOnDisk(disk)) is still there"
                     }
-                    // Nothing that is not the journal's was touched, at any point.
                     for bystander in ["/d/j.bak", "/d/j2"] where disk.contents(of: bystander) != bytes("keep me: " + bystander) {
                         return "\(bystander) was changed"
                     }
-                    // A rerun finishes, and a journal then opens fresh.
                     _ = try Journal.remove(at: Self.path, fileSystem: disk)
                     guard Self.familyOnDisk(disk).isEmpty else { return "a rerun left \(Self.familyOnDisk(disk))" }
                     let fresh = try Journal.open(at: Self.path, fileSystem: disk)

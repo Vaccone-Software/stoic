@@ -1,13 +1,6 @@
 #if STOIC_LINT
 import SwiftSyntax
 
-/// `claim.unverified()`: a claim's value taken as a fact with no verifier
-/// (design/28). The escape is legitimate when the reason is written (a
-/// display of what a person typed, a value the app decides to take on
-/// trust), and the escape budget then records it.
-///
-/// Test code is exempt: a test reads what it claimed. Syntactic: a method
-/// reference (`let f = claim.unverified`) is not seen.
 final class UnverifiedClaimRule: RuleVisitor {
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         guard !reporter.isTestFile, node.arguments.isEmpty, !node.hasClosure,
@@ -24,17 +17,6 @@ final class UnverifiedClaimRule: RuleVisitor {
     }
 }
 
-/// A `Mint` anyone can make, in a type that declares itself evidence
-/// (design/28). Whoever can construct a kind's `Mint` can mint proofs of it,
-/// so the only initialiser must be `private` or `fileprivate` to the
-/// verifier's file.
-///
-/// Flags, in a type or extension whose inheritance clause names `Evidence`,
-/// `PrincipalEvidence` or `ContentEvidence`: a nested `struct`, `class` or
-/// `actor` `Mint` with no initialiser (its implicit one is internal) or
-/// with one that is not `private` or `fileprivate`; an `enum Mint` with a
-/// case; and `typealias Mint = …`. Syntactic: a conformance added in an
-/// extension elsewhere, or a `Mint` declared outside the type, is not seen.
 final class EvidenceMintAccessRule: RuleVisitor {
     private static let evidenceProtocols: Set<String> = ["Evidence", "PrincipalEvidence", "ContentEvidence"]
 
@@ -105,8 +87,6 @@ final class EvidenceMintAccessRule: RuleVisitor {
             fixIt: "declare `struct Mint { fileprivate init() {} }` in the verifier's file, or justify it with `// stoic:allow(evidence-mint-access): <why>`")
     }
 
-    /// `Evidence`, `PrincipalEvidence`, `ContentEvidence`, or one of them
-    /// qualified (`Stoic.Evidence`).
     private static func namesEvidence(_ type: TypeSyntax) -> Bool {
         if let identifier = type.as(IdentifierTypeSyntax.self) { return evidenceProtocols.contains(identifier.name.text) }
         if let member = type.as(MemberTypeSyntax.self) { return evidenceProtocols.contains(member.name.text) }
@@ -117,15 +97,6 @@ final class EvidenceMintAccessRule: RuleVisitor {
     }
 }
 
-/// `.deriving { _ in … }`: a value with real evidence and invented content
-/// (design/28). Derivation keeps content evidence because the new value is
-/// computed from the verified one; a closure that ignores its input is a
-/// forgery with the verifier's name on it.
-///
-/// Flags a closure passed to `deriving` whose parameters are all `_`, or that
-/// names no parameter and uses no `$0`. Syntactic: a closure that reads its
-/// parameter and returns something else is not seen, nor is a `$0` that
-/// belongs to a closure nested inside.
 final class DerivationIgnoresInputRule: RuleVisitor {
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         guard let call = node.memberCall, call.name == "deriving" else { return .visitChildren }
@@ -146,7 +117,6 @@ final class DerivationIgnoresInputRule: RuleVisitor {
             fixIt: "compute the new value from the verified one (`$0`, or a named parameter); for a value that is new, verify it")
     }
 
-    /// The `_` of a closure whose every parameter is `_`, or nil.
     private static func ignoredParameter(_ closure: ClosureExprSyntax) -> TokenSyntax? {
         guard let clause = closure.signature?.parameterClause else { return nil }
         switch clause {
@@ -162,7 +132,6 @@ final class DerivationIgnoresInputRule: RuleVisitor {
         }
     }
 
-    /// Whether `$0` (or any `$n`) appears in the closure's body.
     private static func usesShorthand(_ closure: ClosureExprSyntax) -> Bool {
         closure.statements.tokens(viewMode: .sourceAccurate).contains {
             if case .dollarIdentifier = $0.tokenKind { return true }

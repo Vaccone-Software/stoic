@@ -145,8 +145,6 @@ public final class ChildProcess: Sendable, CustomStringConvertible {
         input = pipes.input.map {
             ProcessInput(Descriptor($0, .write, queue: queue), capacity: options.inputCapacity, label: label, recorder: recorder)
         }
-        // The kernel knows the child from the moment posix_spawn returns;
-        // it cannot have been reaped yet, since only this process can.
         let identity = ProcessIdentity.of(pid) ?? ProcessIdentity(pid: pid, started: 0)
         core = Core(identity: identity, label: label, lifetime: command.lifetime, options: options,
                     readers: [output?.reader, errors?.reader].compactMap(\.self), input: input, recorder: recorder)
@@ -201,14 +199,9 @@ public final class ChildProcess: Sendable, CustomStringConvertible {
 
     public var description: String { "ChildProcess(\(core.label), pid \(core.identity.pid))" }
 
-    /// One queue for every child's exit source, readiness sources and
-    /// signals: reaping and signalling are serialised, so a signal is never
-    /// sent by pid after the reap that frees it.
     static let queue = DispatchQueue(label: "stoic.process")
 }
 
-/// What a child's handle shares with the tasks that watch it, so that they
-/// do not keep the handle (and the child) alive.
 final class Core: Sendable {
     let identity: ProcessIdentity
     let label: String
@@ -243,21 +236,12 @@ final class Core: Sendable {
 
     var exit: ProcessExit? { state.withLock { $0.exit } }
 
-    // MARK: Exit
-
     func watchExit() {
         let source = DispatchSource.makeProcessSource(identifier: identity.pid, eventMask: .exit, queue: ChildProcess.queue)
         state.withLock { $0.source = source }
         source.setEventHandler { [self] in reap() }
-        // Registering for the exit of a process that has already exited
-        // reports nothing, and activation registers later, on Dispatch's own
-        // time. So the child was started suspended, and is let go only once
-        // the watch is in place: from then on its exit is an event.
         source.setRegistrationHandler { [self] in resume() }
         source.activate()
-        // Every wait has an end: should the watch still not have been
-        // registered, or its event be lost, the child is let go and looked
-        // at again every so often until it has been reaped.
         let recorder = recorder
         Task { [self] in
             while exit == nil {
@@ -270,7 +254,6 @@ final class Core: Sendable {
         }
     }
 
-    /// On the queue: lets a suspended child run (once).
     private func resume() {
         let first = state.withLock { state -> Bool in
             defer { state.resumed = true }
@@ -281,7 +264,6 @@ final class Core: Sendable {
         reap()
     }
 
-    /// On the queue: reaps the child if it has ended.
     private func reap() {
         guard exit == nil else { return }
         var status: Int32 = 0
@@ -309,12 +291,8 @@ final class Core: Sendable {
             .init("exit", .string(ended.description), privacy: .public),
             .init("ran", .duration(started.duration(to: recorder.clock.now))),
         ]))
-        // Nothing can read the input now: closed before anyone hears of the
-        // exit, so a send made after it is refused, never queued for no one.
         input?.close()
         for waiter in waiters { waiter.resume(returning: ended) }
-        // The output is read to its end, or for the grace while something
-        // the child left behind holds it.
         guard !readers.isEmpty else { return }
         let readers = readers
         let grace = options.drainGrace
@@ -330,7 +308,6 @@ final class Core: Sendable {
         return exit
     }
 
-    /// Nil when cancelled.
     private func waitForExit(cancellable: Bool) async -> ProcessExit? {
         let id = state.withLock { state -> Int in
             defer { state.nextWaiter += 1 }
@@ -355,11 +332,6 @@ final class Core: Sendable {
         }
     }
 
-    /// The exit, or nil if `limit` passes first.
-    ///
-    /// Only ever called from a stop's own task, which nothing cancels (that
-    /// is its shield), so both sides of the race may be cancellable: the
-    /// race cancels the loser, and waits for it to go.
     private func exit(within limit: Duration) async -> ProcessExit? {
         if let exit { return exit }
         let clock = recorder.clock
@@ -371,8 +343,6 @@ final class Core: Sendable {
             })
     }
 
-    // MARK: Stop
-
     func beginStop(grace: Duration) {
         _ = stopTask(grace: grace)
     }
@@ -381,19 +351,9 @@ final class Core: Sendable {
         await stopTask(grace: grace).value
     }
 
-    /// One stop at a time: a second call joins the first.
-    ///
-    /// The `SIGTERM` is sent before this returns, whoever calls it: a stop
-    /// begun as the app quits (`applicationWillTerminate`, a `deinit`) must
-    /// not depend on a task the app may never run. Only the wait, and the
-    /// `SIGKILL` after it, are the task's.
     private func stopTask(grace: Duration) -> Task<ProcessExit?, Never> {
         if let stopping = state.withLock({ $0.stopping }) { return stopping }
-        // Not under the state's lock: the queue's reap takes it.
         let strays = ChildProcess.queue.sync { [self] in
-            // Who is ours, found while the child is alive to be asked: once
-            // it ends, its children are adopted by launchd and can no longer
-            // be found from it.
             let strays = exit == nil ? ProcessTable.descendants(of: identity.pid) : []
             signalGroupOnQueue(SIGTERM)
             return strays
@@ -401,19 +361,15 @@ final class Core: Sendable {
         for stray in strays { stray.signal(SIGTERM) }
         return state.withLock { state in
             if let stopping = state.stopping { return stopping }
-            // Unstructured, so that the caller's cancellation does not reach
-            // it: awaiting its value is the shield.
             let stopping = Task { [self] in await escalate(strays, grace: grace) }
             state.stopping = stopping
             return stopping
         }
     }
 
-    /// After the `SIGTERM`: the wait, and the `SIGKILL` to whatever is left.
     private func escalate(_ strays: [ProcessIdentity], grace: Duration) async -> ProcessExit? {
         let start = recorder.clock.now
         var ended = await exit(within: grace)
-        // The group may outlive its leader: the dev server a shell started.
         while ended != nil, !survivors(strays).isEmpty, start.duration(to: recorder.clock.now) < grace {
             await recorder.pause(for: .milliseconds(50))
         }
@@ -437,23 +393,16 @@ final class Core: Sendable {
         return ended
     }
 
-    /// The group's members still running, and the strays found outside it.
     private func survivors(_ strays: [ProcessIdentity]) -> [ProcessIdentity] {
         guard lifetime == .owned else { return strays.filter(\.isAlive) }
         let members = ProcessTable.group(ledBy: identity).filter { $0 != identity }
         return members + strays.filter { $0.isAlive && !members.contains($0) }
     }
 
-    /// For a caller that cannot wait: the work on the queue is a few
-    /// system calls, and the queue never waits on a task.
     func signalGroup(_ signal: Int32) {
         ChildProcess.queue.sync { signalGroupOnQueue(signal) }
     }
 
-    /// On the queue, so never after the reap: while the child is unreaped
-    /// its pid (and so its group's number) is held and cannot be reused;
-    /// after it, only members that started since the child did are
-    /// signalled, each checked.
     private func signalGroupOnQueue(_ signal: Int32) {
         dispatchPrecondition(condition: .onQueue(ChildProcess.queue))
         guard lifetime == .owned else {
@@ -469,8 +418,6 @@ final class Core: Sendable {
         }
     }
 
-    /// Runs `body` on the queue and returns its result, suspending (never
-    /// blocking a thread of the pool) until it has.
     private func onQueue<R: Sendable>(_ body: @escaping @Sendable () -> R) async -> R {
         await withCheckedContinuation { (done: CheckedContinuation<R, Never>) in
             ChildProcess.queue.async { done.resume(returning: body()) }

@@ -4,9 +4,6 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// design/31's failure modes for `Action`: second triggers, intents and their
-/// keys, unknown outcomes, unseen failures, ownership and refreshes. On the
-/// main actor, against scripted operations; without SwiftUI.
 @Suite("Actions")
 @MainActor
 struct ActionTests {
@@ -76,7 +73,7 @@ struct ActionTests {
             #expect(presented.message.key == "stoic.outcome.unconfirmed")
             #expect(presented.recovery == .tryAgain)
             #expect(events.events(named: "action.failed").first?["outcome"]?.description == "unknown")
-            _ = await action.run("beach-clean")   // "Try again" after a lost connection
+            _ = await action.run("beach-clean")
             #expect(script.keys.count == 3)
             #expect(Set(script.keys).count == 1, "every attempt of every run within the intent")
         }
@@ -141,7 +138,7 @@ struct ActionTests {
             #expect(delete.trigger("event-4") == .refused(.outcomeUnknown))
             #expect(events.events(named: "action.refused").last?["why"]?.description == "outcome_unknown")
             #expect(script.calls == 1)
-            delete.reset()   // the person looked
+            delete.reset()
             guard case .idle = delete.phase else { Issue.record("\(delete.phase)"); return }
             _ = await delete.run("event-3")
             #expect(script.calls == 2)
@@ -155,13 +152,12 @@ struct ActionTests {
             var action: Action<String, Int>? = Self.signUp(script)
             action?.trigger("a")
             await action?.waitForEnd()
-            action?.trigger("b")   // replaced, never read: Kindora's empty catch
+            action?.trigger("b")
             await events.wait(for: "action.failure_unseen", count: 1)
             await action?.waitForEnd()
             #expect(events.events(named: "action.failure_unseen").first?.level == .warning)
-            action = nil   // released, never read
+            action = nil
             await events.wait(for: "action.failure_unseen", count: 2)
-            // A failure that was read is not reported.
             let read = Self.signUp(Script<Int>(.failure(Refused()), .value(1)))
             read.trigger("a")
             await read.waitForEnd()
@@ -180,7 +176,7 @@ struct ActionTests {
             let action = Self.signUp(script)
             let view = Task { @MainActor in await action.run("beach-clean") }
             await script.wait(.calls, 1)
-            view.cancel()   // the view went away
+            view.cancel()
             let seen = await view.value
             #expect(seen.isRunning, "the caller got the phase as it was")
             gate.open()
@@ -192,14 +188,12 @@ struct ActionTests {
     @Test(.failureMode("design/31", "an Action is released while running"))
     func aReleasedActionCancelsItsRunAndAShieldedAttemptReportsItsOutcome() async throws {
         try await onLiveTime { _, events in
-            // An idempotent run is cancelled at once.
             let hanging = Script<Int>(.hang)
             var rename: Action<String, Int>? = Action(API.rename) { _, attempt in try await hanging.call(attempt) }
             rename?.trigger("New name")
             await hanging.wait(.calls, 1)
             rename = nil
             await hanging.wait(.cancelled, 1)
-            // A brief keyed attempt finishes, shielded, and its outcome is reported.
             let gate = TestGate()
             let paying = Script<Int>(.gated(gate, 7))
             var signUp: Action<String, Int>? = Self.signUp(paying)
@@ -230,7 +224,6 @@ struct ActionTests {
             }
             #expect(attendees.current == .fresh(["ana"]))
             _ = await signUp.run("beach-clean")
-            // In the turn the run ended in: both, together.
             #expect(attendees.current == .stale(["ana"], refreshing: false))
             #expect(minors.current == .stale([], refreshing: false))
         }

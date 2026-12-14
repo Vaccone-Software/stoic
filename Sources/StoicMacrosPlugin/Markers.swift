@@ -2,12 +2,6 @@
 import SwiftDiagnostics
 import SwiftSyntax
 
-/// The attributes `@Schema` reads from the declarations inside a type.
-///
-/// They are real macros (they have to be, or the compiler would not accept
-/// the attribute), but they expand to nothing: `@Schema` reads them from the
-/// syntax of the members it is given. What each one means is decided here,
-/// in one place, and so are its mistakes.
 enum MarkerKind: String, CaseIterable {
     case key = "Key"
     case secret = "Secret"
@@ -31,10 +25,8 @@ enum MarkerKind: String, CaseIterable {
     case pattern = "Pattern"
     case count = "Count"
     case unique = "Unique"
-    /// Only ever written as `.finite` in a `@Refined`; there is no attribute.
     case finite = "Finite"
 
-    /// The constraint kinds, which become `Constraint` values.
     var isConstraint: Bool {
         switch self {
         case .range, .greaterThan, .lessThan, .multipleOf, .length, .pattern, .count, .unique, .finite: true
@@ -42,7 +34,6 @@ enum MarkerKind: String, CaseIterable {
         }
     }
 
-    /// How a Foundation leaf is spelt on the wire.
     var isFormat: Bool {
         switch self {
         case .dateFormat, .urlFormat, .dataFormat: true
@@ -50,7 +41,6 @@ enum MarkerKind: String, CaseIterable {
         }
     }
 
-    /// The type a format is about, as a word in a message.
     var formatSubject: String {
         switch self {
         case .dateFormat: "Date"
@@ -59,7 +49,6 @@ enum MarkerKind: String, CaseIterable {
         }
     }
 
-    /// A constraint about a number.
     var constrainsNumbers: Bool {
         switch self {
         case .range, .greaterThan, .lessThan, .multipleOf, .finite: true
@@ -67,12 +56,10 @@ enum MarkerKind: String, CaseIterable {
         }
     }
 
-    /// A constraint about a string.
     var constrainsStrings: Bool {
         self == .length || self == .pattern
     }
 
-    /// A constraint about a collection as a whole.
     var constrainsCollections: Bool {
         self == .count || self == .unique
     }
@@ -80,24 +67,16 @@ enum MarkerKind: String, CaseIterable {
     var spelling: String { "@" + rawValue }
 }
 
-/// One constraint or marker, as written: an attribute on a declaration
-/// (`@Range(1...5)`) or, for `@Refined`, a call (`.range(1...5)`). Both say
-/// the same thing, so the same checks read both.
 struct Marker {
     var kind: MarkerKind
     var node: Syntax
     var arguments: [LabeledExprSyntax]
-    /// How it is spelt in a message: `@Range` or `.range`.
     var name: String
 
-    /// The fix that takes the attribute away. (A constraint passed to
-    /// `@Refined` sits among other arguments, and removing it would leave a
-    /// stray comma, so it gets no fix.)
     var removalFixIts: [FixIt] {
         node.is(AttributeSyntax.self) ? [.removing(node, "remove \(name)")] : []
     }
 
-    /// The constraint this attribute stands for, as the code that builds it.
     var constraintCode: String {
         precondition(kind.isConstraint)
         let method = kind.rawValue.lowercasingFirst
@@ -109,9 +88,6 @@ struct Marker {
     }
 }
 
-/// The markers among `attributes`, in source order. An attribute of the same
-/// name that is not ours (`@StoicMacros.Key`) is found too; one that is not
-/// a marker is ignored.
 func markers(in attributes: AttributeListSyntax) -> [Marker] {
     attributes.compactMap { element in
         guard case .attribute(let attribute) = element else { return nil }
@@ -130,13 +106,10 @@ func markers(in attributes: AttributeListSyntax) -> [Marker] {
     }
 }
 
-/// The value of a plain string literal, and the literal as it was written.
-/// `nil` for anything else: an interpolation, a variable, a call.
 func plainStringLiteral(_ expression: ExprSyntax) -> (value: String, source: String)? {
     guard let literal = expression.as(StringLiteralExprSyntax.self),
         literal.segments.allSatisfy({ $0.is(StringSegmentSyntax.self) })
     else { return nil }
-    // The value, with the escapes the macro cares about read back.
     let raw = literal.segments.compactMap { $0.as(StringSegmentSyntax.self)?.content.text }.joined()
     return (unescape(raw), expression.trimmedDescription)
 }

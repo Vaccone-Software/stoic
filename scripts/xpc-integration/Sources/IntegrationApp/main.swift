@@ -5,10 +5,6 @@ import Stoic
 import StoicXPC
 import Synchronization
 
-// The app's side of the real-process check: each scenario against the real
-// service, with the events the peer reports. Prints one line per check and
-// exits 1 if any failed.
-
 final class Recorder: Instrumentation {
     private let events = Mutex<[Event]>([])
 
@@ -34,7 +30,6 @@ func check(_ condition: Bool, _ what: String) {
     if !condition { failures.add(1, ordering: .relaxed) }
 }
 
-/// Waits up to `limit` for `condition`.
 func waitFor(_ limit: Duration, _ condition: () -> Bool) async -> Bool {
     let end = clock.now.advanced(by: limit)
     while !condition() {
@@ -49,7 +44,6 @@ func waitFor(_ limit: Duration, _ condition: () -> Bool) async -> Bool {
 }
 
 func pid(_ peer: XPCPeer) async throws -> Int32 {
-    // Long enough for launchd's restart delay after a short run.
     try await withTimeout(.seconds(30)) { try await peer.call(IntegrationAPI.pid, XPCEmpty()) }
 }
 

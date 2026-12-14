@@ -1,5 +1,3 @@
-// Deliberately no `import Testing`: this file is what an XCTest suite looks
-// like, and it must compile by importing StoicTesting alone (design/12).
 import Stoic
 import StoicTesting
 import Synchronization

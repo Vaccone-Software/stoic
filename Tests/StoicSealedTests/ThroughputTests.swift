@@ -3,14 +3,10 @@ import Foundation
 @testable import StoicSealed
 import Testing
 
-/// How fast values seal and open, printed for a person to read. Nothing here
-/// gates on time (a shared machine drifts): the only assertions are that every
-/// value that was sealed opened to what it was.
 @Suite("Sealing throughput")
 struct ThroughputTests {
     static let context = SealContext("bench.value", "id")
 
-    /// Seconds for `body`, run `repetitions` times.
     static func seconds(_ repetitions: Int, _ body: () throws -> Void) rethrows -> Double {
         let clock = ContinuousClock()
         let elapsed = try clock.measure { for _ in 0..<repetitions { try body() } }

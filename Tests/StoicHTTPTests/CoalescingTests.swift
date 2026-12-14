@@ -7,14 +7,13 @@ import Testing
 
 @Suite("HTTP coalescing")
 struct HTTPCoalescingTests {
-    // Row: ten identical GETs at once.
     @Test(.failureMode("design/19", "ten identical GETs at once")) func tenIdenticalGetsMakeOneRequestAndGetTenResults() async throws {
         try await withRig { (rig) async throws in
             rig.transport.on(.get("/avatar/7"), respond: [Step.bytes([1, 2, 3]).after(.seconds(1))])
             let request = HTTPRequest.get("/avatar/7")
             let tasks = (0..<10).map { _ in rig.start(request) }
             await eventually("every caller joins the flight") { rig.api.coalescedWaiters(for: request) == 10 }
-            await rig.clock.waitForSleepers(count: 2)   // the attempt's timer and the scripted delay
+            await rig.clock.waitForSleepers(count: 2)
             await rig.clock.advance(by: .seconds(1))
             for task in tasks {
                 #expect(try await task.value.body == [1, 2, 3])
@@ -187,11 +186,9 @@ struct HTTPCoalescingTests {
             await eventually { rig.api.coalescedWaiters(for: request) == 1 }
             let patient = Task { try await withTimeout(.seconds(30)) { try await api.send(request) } }
             await eventually { rig.api.coalescedWaiters(for: request) == 2 }
-            // The attempt's 60 s timeout narrows neither caller's deadline, so it starts no timer.
             await eventually { rig.clock.sleeperCount >= 6 }
             await rig.clock.advance(by: .seconds(2))
             #expect(await rig.failure(of: hurried) is HTTPError)
-            // The patient caller starts a flight of its own, which the second step answers at once.
             await eventually { rig.transport.requestCount == 2 }
             #expect(try await patient.value.status == 200)
         }

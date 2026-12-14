@@ -8,8 +8,6 @@ import Testing
 
 @Suite("App Attest: the gate")
 struct AppAttestGateTests {
-    // MARK: Enrolment
-
     @Test func aKeyEnrolsAndItsRecordIsKept() async throws {
         let rig = try AttestationRig()
         let (keyID, challenge) = try await rig.enrolledKey()
@@ -71,7 +69,6 @@ struct AppAttestGateTests {
         let refused = await rig.enrol(enrolment)
         #expect(refused.refusal == "invalid_attestation")
         #expect(rig.events.events(named: "attest.attestation_refused").last?["check"]?.description == "app_id")
-        // Per request: an assertion carrying another app id's hash.
         let (keyID, challenge) = try await rig.enrolledKey()
         var signing = Signing()
         signing.app = attesting.app
@@ -134,8 +131,6 @@ struct AppAttestGateTests {
         #expect(try await failure({ _ in }, keyID: { _ in "not base64" }) == .malformed("the key id is not 32 bytes of canonical base64"))
     }
 
-    // MARK: Challenges at the gate
-
     @Test(.failureMode("design/29", "a request challenge expires"))
     func anExpiredRequestChallengeIsStaleWithAFreshOne() async throws {
         let rig = try AttestationRig()
@@ -164,7 +159,6 @@ struct AppAttestGateTests {
         for nonce in [altered, foreign.bytes, enrolmentChallenge.bytes] {
             #expect(await rig.verify(try Signing().signed(by: keyID, on: rig.device, nonce: nonce)).refusal == "stale_challenge")
         }
-        // The reverse: a request challenge offered for enrolment.
         let key = rig.device.generateKey()
         let wrong = AppAttestEnrolment(key: key, attestation: try rig.device.attest(key, clientDataHash: sha256(challenge.bytes)), challenge: challenge.bytes)
         #expect(await rig.enrol(wrong).refusal == "challenge_invalid")
@@ -179,13 +173,11 @@ struct AppAttestGateTests {
         _ = try await rig.verify(try signing.signed(by: keyID, on: rig.device, nonce: challenge.bytes)).get()
     }
 
-    // MARK: Requests
-
     @Test(.failureMode("design/29", "a genuine app signs a check-in with a faked location"))
     func aSignedRequestVerifiesAndProvesOriginNotTruth() async throws {
         let rig = try AttestationRig()
         let (keyID, challenge) = try await rig.enrolledKey()
-        let signing = Signing()  // latitude 51.5, longitude -0.12: wherever the phone said
+        let signing = Signing()
         guard case .attested(let attested, let fresh) = try await rig.verify(try signing.signed(by: keyID, on: rig.device, nonce: challenge.bytes)).get() else {
             Issue.record("not attested")
             return
@@ -224,7 +216,6 @@ struct AppAttestGateTests {
         let replay = await rig.verify(request)
         #expect(replay.refusal == "replayed")
         #expect(await rig.ledger.records.first == record, "the record is unchanged")
-        // Once its challenge expires, the captured request is stale as well.
         await rig.clock.advance(by: .seconds(301))
         #expect(await rig.verify(request).refusal == "stale_challenge")
     }
@@ -342,7 +333,6 @@ struct AppAttestGateTests {
     func theConfiguredAuthorityIsSignedNotTheHostReceived() async throws {
         let rig = try AttestationRig()
         let (keyID, challenge) = try await rig.enrolledKey()
-        // Support's requests arrive with `Host: internal-lb.local`.
         _ = try await rig.verify(try Signing().signed(by: keyID, on: rig.device, nonce: challenge.bytes)).get()
         var other = Signing()
         other.authority = "internal-lb.local"
@@ -441,15 +431,12 @@ extension AppAttestEnrolment {
     }
 }
 
-/// The headers of a request, as given to `SignedRequest`.
 func headers(of request: SignedRequest) -> [(name: String, value: String)] {
     ["content-digest", "host", "idempotency-key", "signature-input", "signature", "app-attest"].flatMap { name in
         request.values(name).map { (name: name, value: $0) }
     }
 }
 
-/// A ledger whose commits wait until the test lets them through: two
-/// servers verifying the same request at once.
 final class PausingLedger: AppAttestLedger {
     private let inner: InMemoryAppAttestLedger
     private let state = Mutex<(holding: Int, held: [CheckedContinuation<Void, Never>])>((0, []))

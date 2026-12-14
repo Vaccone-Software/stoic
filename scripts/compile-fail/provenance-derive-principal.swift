@@ -1,7 +1,4 @@
 // expect-error: requires that 'Session' conform to 'ContentEvidence'
-//
-// Relabelling a volunteer as staff is not authentication: `deriving` does
-// not exist for principal evidence (design/28).
 import Stoic
 
 struct Session: PrincipalEvidence {

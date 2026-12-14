@@ -3,38 +3,15 @@ import Foundation
 import Stoic
 import Synchronization
 
-// Micro-benchmarks of Stoic's hot paths, and the allocation gate.
-//
-//   swift run -c release                              report time and allocations
-//   swift run -c release StoicBenchmarks --check allocations.json
-//   swift run -c release StoicBenchmarks --record allocations.json
-//
-// Time is reported, never gated: CI machines are shared and their timings
-// drift by more than any regression worth catching. Allocations are the gate
-// (DESIGN.md's quality bar), and the gate is the MEDIAN allocations of one
-// call, not the mean. A path that starts child tasks allocates a few extra
-// task-allocator slabs on the calls where the scheduler lands a cancel
-// mid-setup, so its mean moves with machine load; its median moves less, and
-// a structural regression (one more box on every call) moves the median by
-// exactly one. `--check` fails when a median exceeds the record (plus the
-// path's allowance, if it has one: see `schedulerAllowance`), and says when it
-// is below, so the record can be ratcheted down. A loaded machine can show
-// the task-starting paths below their record; record on an idle one.
-
-/// Every allocation in the process, counted by the malloc logging hook.
-/// The hook runs inside malloc, so it does nothing but an atomic add.
 let allocationCount = Atomic<Int>(0)
 
 typealias MallocLogger = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
 
-/// Installs the hook through `malloc_logger`, the variable libmalloc calls
-/// on every allocation when it is set (what malloc stack logging uses).
 func installAllocationCounter() {
     let hook: MallocLogger = { type, _, _, _, _, _ in
-        // MALLOC_LOG_TYPE_ALLOCATE
         if type & 2 != 0 { allocationCount.add(1, ordering: .relaxed) }
     }
-    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "malloc_logger") else {  // RTLD_DEFAULT
+    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "malloc_logger") else {
         fatalError("malloc_logger is not available; allocations cannot be counted")
     }
     symbol.assumingMemoryBound(to: MallocLogger?.self).pointee = hook
@@ -43,26 +20,14 @@ func installAllocationCounter() {
 struct Measurement {
     let name: String
     let nanoseconds: Double
-    /// The median allocations of one call, in the round where it was least.
     let median: Int
-    /// The mean, for information: scheduler bursts move it, the median not.
     let mean: Double
 }
 
-/// Calls allocating this many times or more share the last bucket.
 let histogramBuckets = 256
 
 let collected = Mutex<[Measurement]>([])
 
-/// Runs `body` `iterations` times, three rounds. Records the best
-/// nanoseconds per iteration (the least disturbed round), and the allocations
-/// of every single call: the counter is read before and after each call (an
-/// atomic load, no allocation) and the difference lands in a histogram
-/// allocated before anything is measured, so counting perturbs nothing it
-/// counts. A round's median is its middle call; the gate is the least median
-/// of the rounds, as the best time is the least time: other threads and the
-/// scheduler allocate too, and the least disturbed round is the honest one.
-/// The mean (fewest over rounds) is reported beside it.
 func measure(_ name: String, iterations: Int = 200_000, _ body: () async throws -> Void) async rethrows {
     let clock = ContinuousClock()
     let histogram = UnsafeMutablePointer<Int>.allocate(capacity: histogramBuckets)
@@ -84,8 +49,6 @@ func measure(_ name: String, iterations: Int = 200_000, _ body: () async throws 
         }
         best = min(best, start.duration(to: clock.now))
         fewest = min(fewest, Double(total) / Double(iterations))
-        // The least count that at least half of the calls did not exceed
-        // (the lower median when the calls are even).
         var cumulative = 0
         var median = histogramBuckets - 1
         for count in 0..<histogramBuckets {
@@ -120,8 +83,6 @@ try await withAmbient({ $0.instrumentation = NoInstrumentation() }) {
         try await breaker.execute { () throws(Failure) in }
     }
 
-    // A count window, filled first so every call evicts: recording must not
-    // cost in proportion to the window.
     let counting = CircuitBreaker(label: "bench", .init(window: .calls(10_000), minimumCalls: 10_000))
     for _ in 0..<10_000 { try await counting.execute { () throws(Failure) in } }
     try await measure("CircuitBreaker.execute (closed, .calls(10_000) window)") {
@@ -137,8 +98,6 @@ try await withAmbient({ $0.instrumentation = NoInstrumentation() }) {
         _ = try await retry(.fixed(.seconds(1)).attempts(3), budget: .unlimited) { _ throws(Failure) in 1 }
     }
 
-    // The first-attempt-success path of a declared operation, on a remote
-    // backend (breaker, bulkhead, budget) and a local one (writer lane).
     let remoteRead = Backend.remote("bench.remote").readOnly("read")
     try await measure("perform, first attempt succeeds (remote)", iterations: 100_000) {
         _ = try await remoteRead.perform { _ throws(Failure) in 1 }
@@ -155,7 +114,6 @@ try await withAmbient({ $0.instrumentation = NoInstrumentation() }) {
     let machine = StateMachine<Int, Int>(initial: 0, label: "bench", historyLimit: 1) { state, _ in .to(state &+ 1) }
     await measure("StateMachine.send", iterations: 200_000) { machine.send(1) }
 
-    // The default history, full: a record replaces the oldest in place.
     let recording = StateMachine<Int, Int>(initial: 0, label: "bench") { state, _ in .to(state &+ 1) }
     await measure("StateMachine.send (history of 64)", iterations: 200_000) { recording.send(1) }
 
@@ -163,8 +121,6 @@ try await withAmbient({ $0.instrumentation = NoInstrumentation() }) {
         try await withTimeout(.seconds(10)) { () throws(Failure) in }
     }
 }
-
-// MARK: Report and gate
 
 let results = collected.withLock { $0 }
 
@@ -182,23 +138,7 @@ for result in results {
 }
 
 let arguments = CommandLine.arguments.dropFirst()
-// There is no tolerance on a deterministic path: medians are whole numbers,
-// and the median ignores the odd extra allocation another thread or the
-// scheduler makes, so a path whose median exceeds the record has regressed by
-// at least one allocation on every call.
 
-/// The paths whose median depends on the scheduler regime, and how far above
-/// its record each may read before it counts as a regression. Every one of
-/// them starts child tasks (`withTimeout`'s timer, `perform`'s attempt and
-/// timer), and the task allocator mallocates 1016-byte slabs in bursts that
-/// depend on when the cancel lands while the timer's sleep is being set up, so
-/// the call count moves with the scheduler and the number of cores, not with
-/// the code. Measured medians of `withTimeout, completes at once`: 19 to 20
-/// on an idle Apple silicon Mac, 18 to 19 loaded, 21 on GitHub's 3-core macOS
-/// runner (recorded 20). The limit of an allowance: on these paths a
-/// regression smaller than it is not caught; a structural +1 on every other
-/// path still is, since they have none. Raise an allowance only with a
-/// measurement of the regime that needs it.
 let schedulerAllowance: [String: Int] = [
     "withTimeout, completes at once": 2,
     "perform, first attempt succeeds (remote)": 2,

@@ -107,7 +107,6 @@ public struct AppAttestKeyRecord: Sendable, Hashable, Codable {
             status: .revoked(reason: reason, at: moment), revision: revision + 1)
     }
 
-    /// The record with `counter` accepted, one revision on.
     func advanced(to counter: AssertionCounter) -> AppAttestKeyRecord {
         AppAttestKeyRecord(
             key: key, account: account, enrolledAt: enrolledAt, attestationDigest: attestationDigest, counter: counter,

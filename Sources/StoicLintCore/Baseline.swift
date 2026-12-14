@@ -135,8 +135,6 @@ public struct Baseline: Codable, Sendable, Equatable {
         return String(repeating: "0", count: 16 - digits.count) + digits
     }
 
-    // MARK: JSON
-
     /// Stable output (sorted keys, sorted entries) so a baseline diffs
     /// cleanly in review.
     public func jsonData() throws -> Data {

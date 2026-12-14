@@ -3,7 +3,6 @@ import Testing
 
 @testable import StoicSchema
 
-/// Checks one constraint against JSON text and returns the codes it raised.
 private func codes(_ constraint: Constraint, _ text: String) -> [IssueCode] {
     constraint.check(json(text)).map(\.code)
 }
@@ -54,7 +53,6 @@ struct RangeConstraintTests {
     }
 
     @Test func boundsThatAdmitNothingTrapWhereTheyAreWritten() async {
-        // They used to become no bound, admitting everything.
         await #expect(processExitsWith: .failure) { _ = Constraint.greaterThan(Double.infinity) }
         await #expect(processExitsWith: .failure) { _ = Constraint.lessThan(-Double.infinity) }
         await #expect(processExitsWith: .failure) { _ = Constraint.greaterThan(Double.nan) }
@@ -64,7 +62,6 @@ struct RangeConstraintTests {
     }
 
     @Test func decimalBoundsAreExact() {
-        // 0.1 in a file satisfies 0.1...10: the bound is the lexeme "0.1".
         let c = Constraint.range(0.1...10)
         #expect(codes(c, "0.1").isEmpty)
         #expect(codes(c, "0.10").isEmpty)
@@ -75,7 +72,6 @@ struct RangeConstraintTests {
     }
 
     @Test func integersAboveTwoToTheFiftyThreeAreNotConfusedWithEachOther() {
-        // As doubles these are the same number.
         let c = Constraint.range(...9_007_199_254_740_992)
         #expect(codes(c, "9007199254740992").isEmpty)
         #expect(codes(c, "9007199254740993") == [.outOfRange])
@@ -85,9 +81,6 @@ struct RangeConstraintTests {
     }
 
     @Test func aSenderCannotSlipPastABoundWithMoreDigits() {
-        // Past 38 digits a Double, or a 128-bit coefficient, calls these 10;
-        // a value passed through untouched would then forward a number above
-        // its bound.
         let above = "10.0000000000000000000000000000000000000001"
         #expect(Schema.json(.range(0...10)).decode(json(above)).value == nil)
         #expect(codes(.range(0...10), above) == [.outOfRange])
@@ -147,7 +140,6 @@ struct MultipleOfTests {
     }
 
     @Test func decimalStepsAreExactWhereDoublesAreNot() {
-        // 0.3 / 0.1 is 2.9999999999999996 in floating point.
         #expect(codes(.multipleOf(0.1), "0.3").isEmpty)
         #expect(codes(.multipleOf(0.01), "19.99").isEmpty)
         #expect(codes(.multipleOf(0.01), "19.995") == [.notMultiple])
@@ -176,8 +168,6 @@ struct MultipleOfTests {
 @Suite("finite")
 struct FiniteConstraintTests {
     @Test func everyJSONNumberIsFinite() {
-        // A number outside a Double cannot exist (StoicJSON refuses it), so
-        // the constraint speaks only to Swift values, through `Refined`.
         #expect(JSONNumber(lexeme: "1e999") == nil)
         #expect(codes(.finite, "1e308").isEmpty)
         #expect(codes(.finite, "0").isEmpty)
@@ -191,9 +181,7 @@ struct LengthConstraintTests {
         #expect(codes(c, "\"abc\"").isEmpty)
         #expect(codes(c, "\"abcd\"") == [.tooLong])
         #expect(codes(c, "\"\"") == [.tooShort])
-        // e + combining acute: one grapheme, two scalars, three bytes.
         #expect(codes(.length(1...1), "\"e\\u0301\"") == [.tooLong])
-        // Skin-toned thumbs up: one grapheme, two scalars, eight bytes.
         #expect(codes(.length(2...2), "\"\\ud83d\\udc4d\\ud83c\\udffd\"").isEmpty)
     }
 
@@ -207,7 +195,7 @@ struct LengthConstraintTests {
     @Test func bytesCountWhatTheDatabaseStores() {
         let c = Constraint.length(...4, unit: .utf8Bytes)
         #expect(codes(c, "\"abcd\"").isEmpty)
-        #expect(codes(c, "\"\\u00e9\\u00e9\\u00e9\"") == [.tooLong])  // three 2-byte scalars
+        #expect(codes(c, "\"\\u00e9\\u00e9\\u00e9\"") == [.tooLong])
         #expect(codes(c, "\"\\u00e9\\u00e9\"").isEmpty)
     }
 
@@ -262,7 +250,7 @@ struct CountConstraintTests {
 
     @Test func uniqueUsesJSONEquality() {
         #expect(codes(.unique, "[1, 1.0]") == [.notUnique])
-        #expect(codes(.unique, #"["é", "é"]"#).isEmpty)  // different scalars
+        #expect(codes(.unique, #"["é", "é"]"#).isEmpty)
         #expect(codes(.unique, #"[{"a":1,"b":2}, {"b":2,"a":1}]"#) == [.notUnique])
         #expect(codes(.unique, "[[1],[2],[1]]") == [.notUnique])
         #expect(codes(.unique, "[null, 0, false, \"\"]").isEmpty)
@@ -284,13 +272,11 @@ struct PatternConstraintTests {
     }
 
     @Test func dollarDoesNotMatchBeforeATrailingNewline() {
-        // A validator that lets "abc\n" through `^[a-z]+$` lets a newline into
-        // a header or a file name. Pin the behaviour of the engine.
         #expect(codes(.pattern("^[a-z]+$"), "\"abc\\n\"") == [.patternMismatch])
     }
 
     @Test func dotIsOneScalar() {
-        #expect(codes(.pattern("^.$"), "\"e\\u0301\"") == [.patternMismatch])  // two scalars
+        #expect(codes(.pattern("^.$"), "\"e\\u0301\"") == [.patternMismatch])
         #expect(codes(.pattern("^..$"), "\"e\\u0301\"").isEmpty)
         #expect(codes(.pattern("^.$"), "\"\\ud83d\\udc4d\"").isEmpty)
     }
@@ -314,7 +300,6 @@ struct PatternConstraintTests {
     }
 
     @Test func patternIsSkippedWhenLengthAlreadyFailed() {
-        // The pattern would also fail; only the cheap check reports.
         let issues = [Constraint.length(...3), .pattern("^[0-9]+$")].check(json("\"abcdef\""))
         #expect(issues.map(\.code) == [.tooLong])
         let both = [Constraint.length(...10), .pattern("^[0-9]+$")].check(json("\"abcdef\""))
@@ -421,9 +406,6 @@ struct ExactDecimalTests {
         #expect(ExactDecimal(number("12345678901234567890123456789012345678")) != nil)
     }
 
-    /// The sign, coefficient and exponent of a lexeme, worked out by hand from
-    /// the definition (value = coefficient × 10^exponent, trailing zeros moved
-    /// into the exponent), or `nil` for one that is declined.
     private struct Case {
         var lexeme: String
         var parts: (negative: Bool, coefficient: UInt128, exponent: Int)?
@@ -439,24 +421,20 @@ struct ExactDecimalTests {
     }
 
     private static let cases: [Case] = [
-        // Zero is one value, however it is spelled, and never negative.
         Case("0", 0, exponent: 0),
         Case("-0", 0, exponent: 0),
         Case("0.0", 0, exponent: 0),
         Case("-0.000e5", 0, exponent: 0),
         Case("0e999999", 0, exponent: 0),
-        // Whole numbers, and the trailing zeros that go into the exponent.
         Case("1", 1, exponent: 0),
         Case("-1", negative: true, 1, exponent: 0),
         Case("10", 1, exponent: 1),
         Case("100e-2", 1, exponent: 0),
         Case("9007199254740993", 9_007_199_254_740_993, exponent: 0),
-        // A fraction, and the zeros before its first digit.
         Case("1.5", 15, exponent: -1),
         Case("0.001", 1, exponent: -3),
         Case("0.5e-2", 5, exponent: -3),
         Case("-1.50e+0", negative: true, 15, exponent: -1),
-        // Exponents, with and without a sign, in either case.
         Case("1e5", 1, exponent: 5),
         Case("1E5", 1, exponent: 5),
         Case("1E+5", 1, exponent: 5),
@@ -465,7 +443,6 @@ struct ExactDecimalTests {
         Case("1e-0", 1, exponent: 0),
         Case("123.456e2", 123456, exponent: -1),
         Case("-0.0125E-3", negative: true, 125, exponent: -7),
-        // Six exponent digits are read, leading zeros included; a seventh declines the number, zero or not.
         Case("1e000005", 1, exponent: 5),
         Case("1e-000005", 1, exponent: -5),
         Case("0e000000", 0, exponent: 0),
@@ -474,7 +451,6 @@ struct ExactDecimalTests {
         Case(declined: "0e1000000"),
         Case(declined: "0.1e0000000"),
         Case(declined: "0e99999999999999999999"),
-        // At most thirty-eight significant digits, however the number is laid out.
         Case("12345678901234567890123456789012345678", 12_345_678_901_234_567_890_123_456_789_012_345_678, exponent: 0),
         Case("99999999999999999999999999999999999999", 99_999_999_999_999_999_999_999_999_999_999_999_999, exponent: 0),
         Case(declined: "123456789012345678901234567890123456789"),

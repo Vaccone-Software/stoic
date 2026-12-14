@@ -2,8 +2,6 @@
 import StoicTesting
 import Testing
 
-/// The windows inside `withTaskScope` that a whole-scope test cannot hit on
-/// purpose, driven through the scope's state directly.
 @Suite("TaskScope: state edges")
 struct TaskScopeStateTests {
     struct Boom: Error {}
@@ -19,8 +17,6 @@ struct TaskScopeStateTests {
         }
         state.fork(label: "broken") { throw Boom() }
         await eventually { state.failures.count == 1 }
-        // The body task is only now created and handed over: the failure
-        // happened first, so nothing had a body to cancel.
         let bodyStopped = TestGate()
         let body = Task<Void, Never> {
             do { try await Task.sleep(for: .seconds(60)) } catch { bodyStopped.open() }
@@ -55,7 +51,6 @@ struct TaskScopeStateTests {
             do { try await Task.sleep(for: .seconds(60)) } catch {}
         }
         state.setBody(body)
-        // A fork that finishes cleanly is not a failure: nothing cancels the body.
         state.fork(label: "fine") {}
         #expect(await eventually { state.trackedForkCount == 0 })
         #expect(!body.isCancelled)
@@ -96,8 +91,6 @@ struct TaskScopeStateTests {
     }
 }
 
-/// A long-lived scope that forks per event: what it holds must not grow
-/// with the number of forks that have come and gone.
 @Suite("TaskScope: finished forks")
 struct TaskScopeFinishedForkTests {
     struct Boom: Error {}

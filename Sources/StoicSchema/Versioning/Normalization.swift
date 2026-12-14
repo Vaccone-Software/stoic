@@ -186,7 +186,6 @@ public struct Normalization: Sendable, Hashable {
 }
 
 extension Normalization {
-    /// ``applying(to:)``, or `nil` if an operation fails.
     func normalizedOrNil(_ document: JSONValue) -> JSONValue? {
         var result = document
         do throws(MigrationFailure) {
@@ -198,21 +197,15 @@ extension Normalization {
     }
 }
 
-/// A value the normalization moved: the keys it was at, and the keys it is at.
-/// What lets an issue about the moved value point at the text where it was.
 struct Relocation: Sendable, Hashable {
     var from: [String]
     var to: [String]
 }
 
 extension Normalization {
-    /// Applies the operations and removes the retired paths, returning where
-    /// declarative operations moved values.
     func apply(to document: inout JSONValue) throws(MigrationFailure) -> [Relocation] {
         guard case .object(var root) = document else { return [] }
         var moved: [Relocation] = []
-        // A custom operation sees, and may replace, the whole document: hand it
-        // over, and take back what it leaves.
         for operation in operations {
             if case .custom(let custom) = operation.kind {
                 var whole = JSONValue.object(root)
@@ -232,7 +225,6 @@ extension Normalization {
 }
 
 extension Normalization.Operation {
-    /// Applies a declarative operation; returns the move it made, if any.
     fileprivate func apply(to root: inout JSONObject) throws(MigrationFailure) -> Relocation? {
         switch kind {
         case .rename(let path, let name):
@@ -268,9 +260,6 @@ extension Normalization.Operation {
 }
 
 extension PathEdit {
-    /// Renames a key without moving it, unless `name` is taken: then the key
-    /// that is there stays and the old one is dropped. Returns whether the
-    /// value took the new name.
     static func renameKeepingExisting(
         _ path: String, to name: String, in object: inout JSONObject
     ) throws(MigrationFailure) -> Bool {
@@ -306,11 +295,6 @@ extension PathEdit {
 }
 
 extension SchemaNode {
-    /// `value` as the schema reads it: every object's normalization applied,
-    /// in the objects the schema describes (fields of objects, however
-    /// nested, through optionals, arrays, dictionaries and transparent
-    /// wrappers; not a union's payloads). An object whose normalization fails
-    /// is left as it was: reading it reports why.
     func normalizing(_ value: JSONValue) -> JSONValue {
         switch self {
         case .object(let object):

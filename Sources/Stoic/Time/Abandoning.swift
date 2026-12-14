@@ -63,7 +63,6 @@ public nonisolated(nonsending) func abandoningAfter<R: Sendable, Failure: Error>
             ExternalWork.end(tag: tag)
             finish(result)
         }
-        // A blocked thread cannot be told to stop.
         return { _ in }
     }
 }
@@ -129,9 +128,6 @@ public nonisolated(nonsending) func abandoningAsyncAfter<R: Sendable, Failure: E
     }
 }
 
-/// What both forms of abandoning share: admission, the ledger, the wait, and
-/// the abandonment. `launch` starts the work, calls `finish` with its result
-/// whenever that comes, and returns how to cancel it.
 private nonisolated(nonsending) func abandonable<R: Sendable, Failure: Error>(
     _ duration: Duration,
     label: String,
@@ -161,8 +157,6 @@ private nonisolated(nonsending) func abandonable<R: Sendable, Failure: Error>(
         ], fileID: fileID, line: line))
         throw .rejected(Rejection(.abandonmentLimit, label: label))
     }
-    // The slot is held until the operation returns, not until this call
-    // does: abandoned work still occupies its thread.
     if let refusal = await Deadline.$stored.withValue(deadline, operation: { await slots.acquirePermit() }) {
         throw .rejected(Rejection(refusal.reason, label: label))
     }
@@ -176,8 +170,6 @@ private nonisolated(nonsending) func abandonable<R: Sendable, Failure: Error>(
     let instrumentation = ambient.instrumentation
     let started = ambient.clock.now
     let ambientClock = ambient.clock
-    // The operation keeps the label's slots for as long as it runs, however
-    // long after this call returns that is.
     ledger.addLease(label: label)
     let cancelWork = launch(ambient) { result in
         if let lateness = ledger.finish(id) {
@@ -212,8 +204,6 @@ private nonisolated(nonsending) func abandonable<R: Sendable, Failure: Error>(
         }
     }
 
-    // The deadline or the caller won. Abandon the work — unless it finished
-    // in the meantime, in which case its result simply goes unused.
     let reason: Rejection.Reason = Task.isCancelled ? cancellationReason() : .deadlineExceeded
     if ledger.abandon(id, deadline: deadline.instant, clock: deadline.clock, watch: AbandonmentWatch.current) {
         instrumentation.record(Event("abandoned.started", level: .warning, label: label, fields: [
@@ -225,8 +215,6 @@ private nonisolated(nonsending) func abandonable<R: Sendable, Failure: Error>(
     throw .rejected(Rejection(reason, label: label))
 }
 
-/// Why a cancelled caller was cancelled, in a rejection's words: an
-/// enclosing deadline is a deadline, anything else is cancellation.
 func cancellationReason() -> Rejection.Reason {
     CancellationCause.current == .deadline ? .deadlineExceeded : .cancelled
 }
@@ -251,11 +239,9 @@ public enum AbandonedWork {
     static let ledger = AbandonmentLedger()
 }
 
-/// The process-wide account of abandonable work.
 final class AbandonmentLedger: Sendable {
     private enum Status {
         case running
-        /// `watch`: the scopes counting it while it runs abandoned.
         case abandoned(at: AnyClock.Instant, clock: AnyClock, watch: AbandonmentWatch?)
     }
 
@@ -264,30 +250,19 @@ final class AbandonmentLedger: Sendable {
         var status: Status
     }
 
-    /// A label's thread budget, and how many calls and operations hold it.
     private struct Slots {
         let semaphore: AsyncSemaphore
-        /// Calls in progress plus operations still running on a thread
-        /// (abandoned ones included). Only at zero is the entry idle.
         var leases: Int
     }
 
     private struct State {
         var nextID: UInt64 = 0
         var records: [UInt64: Record] = [:]
-        // One per label with a call or an operation in flight, and gone when
-        // the last of them ends: a label built at runtime (a device name, a
-        // path) must not leave an entry behind for every value it takes.
         var slots: [String: Slots] = [:]
     }
 
     private let state = Mutex(State())
 
-    /// The semaphore bounding `label`'s threads, with a lease on it: pair
-    /// every call with ``returnLease(label:)``. The limit is fixed by the
-    /// first call while the label is live — that is, while any call or
-    /// operation under it is in flight; a concurrent call with another limit
-    /// is a programming error.
     func lease(label: String, limit: Int) -> AsyncSemaphore {
         let slots = state.withLock { state in
             var entry = state.slots[label] ?? Slots(semaphore: AsyncSemaphore(permits: limit, label: label), leases: 0)
@@ -299,13 +274,10 @@ final class AbandonmentLedger: Sendable {
         return slots
     }
 
-    /// Another lease on a label already leased: held by the operation that
-    /// outlives its call.
     func addLease(label: String) {
         state.withLock { $0.slots[label]?.leases += 1 }
     }
 
-    /// Ends a lease; the last one retires the label's semaphore.
     func returnLease(label: String) {
         state.withLock { state in
             guard var entry = state.slots[label] else { return }
@@ -314,12 +286,10 @@ final class AbandonmentLedger: Sendable {
         }
     }
 
-    /// Whether `label` holds a thread budget now.
     func holdsSlots(label: String) -> Bool {
         state.withLock { $0.slots[label] != nil }
     }
 
-    /// Registers a new running operation.
     func admit(label: String) -> UInt64 {
         state.withLock { state in
             defer { state.nextID += 1 }
@@ -337,27 +307,19 @@ final class AbandonmentLedger: Sendable {
         }
     }
 
-    /// Marks the operation abandoned, and counts it in `watch` (the scopes
-    /// it was started in) until it finishes. Returns `false` if it had
-    /// already finished.
     func abandon(_ id: UInt64, deadline: AnyClock.Instant, clock: AnyClock, watch: AbandonmentWatch?) -> Bool {
         state.withLock { state in
             guard state.records[id] != nil else { return false }
             state.records[id]?.status = .abandoned(at: deadline, clock: clock, watch: watch)
-            // Under the lock, as `finish` resolves it: a scope never sees
-            // the end of work before its abandonment.
             watch?.record()
             return true
         }
     }
 
-    /// Whether the operation is still running, abandoned or not.
     func isRunning(_ id: UInt64) -> Bool {
         state.withLock { $0.records[id] != nil }
     }
 
-    /// Records that the operation finished. Returns how late it was, if it
-    /// had been abandoned.
     func finish(_ id: UInt64) -> Duration? {
         state.withLock { state in
             guard let record = state.records.removeValue(forKey: id) else { return nil }
@@ -367,7 +329,6 @@ final class AbandonmentLedger: Sendable {
         }
     }
 
-    /// Removes an operation whose waiter received its result.
     func forget(_ id: UInt64) {
         state.withLock { _ = $0.records.removeValue(forKey: id) }
     }

@@ -73,15 +73,10 @@ public struct Mutation: Sendable {
     /// which has no such tolerance, rejects the document.
     public var isTolerated = false
 
-    /// Makes the change to another document that has the same shape.
     let edit: @Sendable (JSONValue) -> JSONValue?
 }
 
-// MARK: - Editing JSON by path
-
 extension JSONValue {
-    /// A copy with the value at `path` changed by `body`, or `nil` if the
-    /// path is not in the document.
     func editing(_ path: JSONPath, _ body: (inout JSONValue) -> Void) -> JSONValue? {
         var copy = self
         guard copy.edit(path.components[...], body) else { return nil }
@@ -112,7 +107,6 @@ extension JSONValue {
         editing(path) { $0 = value }
     }
 
-    /// A copy with `key` added to, or changed in, the object at `path`.
     func setting(_ key: String, to value: JSONValue, inObjectAt path: JSONPath) -> JSONValue? {
         editing(path) { target in
             guard case .object(var object) = target else { return }
@@ -129,8 +123,6 @@ extension JSONValue {
         }
     }
 
-    /// A copy with the member `old` of the object at `path` spelt `new`,
-    /// keeping its place.
     func renaming(_ old: String, to new: String, inObjectAt path: JSONPath) -> JSONValue? {
         editing(path) { target in
             guard case .object(let object) = target else { return }
@@ -144,7 +136,6 @@ extension JSONValue {
 }
 
 extension JSONPath {
-    /// Whether this path is `other` or lies below it, or the reverse.
     func overlaps(_ other: JSONPath) -> Bool {
         let count = Swift.min(components.count, other.components.count)
         return components.prefix(count).elementsEqual(other.components.prefix(count))

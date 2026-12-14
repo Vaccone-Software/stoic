@@ -135,10 +135,6 @@ public struct KeychainSecretStore: SecretStore {
         return try Self.interpret(copyStatus: status, result: result)
     }
 
-    /// What the answer to a lookup means. Only `errSecItemNotFound` is
-    /// "there is nothing under that key"; a locked keychain, a refused or
-    /// cancelled prompt, a missing keychain and every status Stoic does not
-    /// know throw, so none of them can be mistaken for an absent secret.
     static func interpret(copyStatus status: OSStatus, result: CFTypeRef?) throws(SecretStoreError) -> Data? {
         switch status {
         case errSecSuccess:
@@ -156,9 +152,6 @@ public struct KeychainSecretStore: SecretStore {
         guard !value.isEmpty else { throw .invalidValue }
         let identity = identity(of: key)
         let attributes = writtenAttributes(of: value)
-        // Update first: an existing item keeps its identity. If it vanishes
-        // between the update and the add (another process deleted it), the
-        // add is the right call, and one more pass settles any race on it.
         for _ in 0..<2 {
             var status = SecItemUpdate(identity as CFDictionary, attributes as CFDictionary)
             if status == errSecItemNotFound {
@@ -179,7 +172,6 @@ public struct KeychainSecretStore: SecretStore {
         guard status == errSecSuccess || status == errSecItemNotFound else { throw SecretStoreError(status: status) }
     }
 
-    /// The attributes that name one item.
     func identity(of key: String) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -192,17 +184,12 @@ public struct KeychainSecretStore: SecretStore {
             if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
         #if os(macOS)
         case .login:
-            // No `kSecUseDataProtectionKeychain`: the default (login) keychain.
-            // No access group either: the file-based keychain has none.
             break
         #endif
         }
         return query
     }
 
-    /// What `set` stores: the value, and when it can be read, which only the
-    /// data-protection keychain has (the login keychain's items are readable
-    /// whenever it is unlocked).
     func writtenAttributes(of value: Data) -> [String: Any] {
         var attributes: [String: Any] = [kSecValueData as String: value]
         if keychain == .dataProtection { attributes[kSecAttrAccessible as String] = accessibility.attribute }
@@ -211,15 +198,11 @@ public struct KeychainSecretStore: SecretStore {
 }
 
 extension SecretStoreError {
-    /// Maps a Keychain `OSStatus`. Only the status number is kept: the
-    /// system's message text can quote the service or account.
     init(status: OSStatus) {
         switch status {
         case errSecInteractionNotAllowed: self = .locked
         case errSecAuthFailed, errSecUserCanceled: self = .authenticationFailed
         case errSecMissingEntitlement: self = .missingEntitlement
-        // No default keychain, or one that cannot be opened: the login
-        // keychain's way of saying it cannot be asked, not that it is empty.
         case errSecNotAvailable, errSecIO, errSecServiceNotAvailable, errSecNoSuchKeychain, errSecInvalidKeychain:
             self = .unavailable
         default: self = .other(status: status)

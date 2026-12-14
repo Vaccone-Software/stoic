@@ -3,23 +3,15 @@ import Foundation
 import StoicStore
 import Synchronization
 
-/// A file system that fails one thing at one path, on top of a simulated one:
-/// a rename onto `renameTarget`, or the directory syncs that follow it. What a
-/// test needs when "the third rename" is not a thing it can count on (how many
-/// renames a download makes depends on its chunks and checkpoints), but "the
-/// rename that places the file" is.
 final class FaultingFileSystem: FileSystem {
     private struct State {
         var renamedTarget = false
     }
 
     let base: any FileSystem
-    /// A rename onto this path fails with `renameError`.
     let renameTarget: String?
     let renameError: Int32
-    /// Once a rename onto this path has happened, every directory sync fails with `EIO`.
     let syncFailsAfterRenameTo: String?
-    /// Once two paths have been exchanged, every directory sync fails with `EIO`: the swap of a bundle.
     let syncFailsAfterExchange: Bool
     private let state = Mutex(State())
 
@@ -45,7 +37,6 @@ final class FaultingFileSystem: FileSystem {
         try base.syncDirectory(directory)
     }
 
-    // Everything else is the simulated file system's.
     func open(_ path: String, mode: OpenMode) throws(StoreError) -> OpenFile { try base.open(path, mode: mode) }
     func read(_ file: OpenFile, at offset: Int, count: Int) throws(StoreError) -> [UInt8] { try base.read(file, at: offset, count: count) }
     func write(_ file: OpenFile, _ bytes: [UInt8], at offset: Int) throws(StoreError) { try base.write(file, bytes, at: offset) }

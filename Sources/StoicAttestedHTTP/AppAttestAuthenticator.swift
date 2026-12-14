@@ -31,14 +31,10 @@ public final class AppAttestAuthenticator: HTTPAuthenticator {
     private let fallback: AppAttestFallback
     private let clock: AnyClock
     private let state = Mutex(State())
-    /// One request-challenge fetch at a time, however many requests find
-    /// none: a hundred requests after an enrolment ask the server once.
     private let fetches = SingleFlight<Int, AppAttestChallenge, AppAttestError>(label: "app-attest challenge")
 
     private struct State {
-        /// The request challenge received most recently, and when (monotonic).
         var challenge: (value: AppAttestChallenge, arrived: AnyClock.Instant)?
-        /// Requests the server said must be signed (`missing`), whatever `signing` says.
         var forced: Set<Fingerprint> = []
     }
 
@@ -59,12 +55,9 @@ public final class AppAttestAuthenticator: HTTPAuthenticator {
         HTTPAuthenticationError(scheme: scheme, code: code, retryDecision: decision)
     }
 
-    /// The attester's error, as the client reports it.
     static func error(for error: AppAttestError) -> HTTPAuthenticationError {
         Self.error(error.code, error.retryDecision)
     }
-
-    // MARK: HTTPAuthenticator
 
     public func prepare(_ request: HTTPRequest) async throws(HTTPAuthenticationError) {
         guard wantsSignature(request) else { return }
@@ -98,8 +91,6 @@ public final class AppAttestAuthenticator: HTTPAuthenticator {
         guard let nonce = heldChallenge()?.bytes ?? state.withLock({ $0.challenge?.value.bytes }) else {
             throw Self.error("no_challenge", .retry)
         }
-        // A key the device lost is replaced, and the statement (which names
-        // the key) rebuilt and signed once more; a second loss is final.
         var replaced = false
         while true {
             let base = statement.base(keyID: key.base64, nonce: nonce)
@@ -148,8 +139,6 @@ public final class AppAttestAuthenticator: HTTPAuthenticator {
         case "invalid", "unsupported_refused", "account_mismatch":
             verdict = .refuse(Self.error(code, .stop))
         default:
-            // A code this version does not know is not trusted to mean
-            // anything milder than its own refusal.
             verdict = .refuse(Self.error("invalid", .stop))
         }
         Ambient.record(Event("attest.refused", level: .info, label: "app-attest", fields: [
@@ -158,8 +147,6 @@ public final class AppAttestAuthenticator: HTTPAuthenticator {
         ]))
         return verdict
     }
-
-    // MARK: What to sign
 
     private func wantsSignature(_ request: HTTPRequest) -> Bool {
         if state.withLock({ $0.forced.contains(Fingerprint(request)) }) { return true }
@@ -177,8 +164,6 @@ public final class AppAttestAuthenticator: HTTPAuthenticator {
         }
     }
 
-    /// The challenge held, if its lifetime has not passed by the monotonic
-    /// clock since it arrived.
     private func heldChallenge() -> AppAttestChallenge? {
         state.withLock { state in
             guard let held = state.challenge, clock.now < held.arrived.advanced(by: held.value.lifetime) else { return nil }
@@ -191,8 +176,6 @@ public final class AppAttestAuthenticator: HTTPAuthenticator {
         state.withLock { $0.challenge = (challenge, now) }
     }
 
-    /// Fetches a request challenge, sharing the fetch in flight; the one that
-    /// arrives is kept for every request.
     private func fetchChallenge() async throws(AppAttestError) {
         let attester = attester
         do throws(PolicyError<AppAttestError>) {
@@ -208,8 +191,6 @@ public final class AppAttestAuthenticator: HTTPAuthenticator {
         }
     }
 
-    /// Forgets the key that signed `request`: `nil` when that went well, or
-    /// the refusal when the attester could not.
     private func forget(_ request: HTTPRequest, revoked: Bool) async -> HTTPAuthenticatorVerdict? {
         guard let keyID = AppAttestHeaders.keyID(inSignatureInput: request.headers["Signature-Input"]) else { return nil }
         let key = AppAttestKeyID(base64: keyID)
@@ -243,8 +224,6 @@ public enum AppAttestFallback: Sendable, Hashable {
     case fail
 }
 
-/// What identifies a request, so the server's `missing` can make that one
-/// request signed on its replay.
 struct Fingerprint: Hashable, Sendable {
     let method: String
     let url: String
@@ -257,7 +236,6 @@ struct Fingerprint: Hashable, Sendable {
     }
 }
 
-/// The parts of a request the statement covers.
 struct Statement {
     let method: String
     let authority: String
@@ -290,17 +268,12 @@ struct Statement {
     }
 }
 
-/// The few header values the client reads, parsed strictly: anything off
-/// the shape is ignored, never guessed at.
 enum AppAttestHeaders {
-    /// The codes design/29's table defines for requests and enrolments.
     static let knownCodes: Set<String> = [
         "challenge_expired", "challenge_used", "challenge_invalid", "key_enrolled", "invalid_attestation", "environment",
         "missing", "stale_challenge", "unknown_key", "revoked", "replayed", "invalid", "unsupported_refused", "account_mismatch",
     ]
 
-    /// `App-Attest-Challenge: :<base64>:;lifetime=<seconds>` (an RFC 8941
-    /// byte sequence with one integer parameter).
     static func challenge(_ value: String) -> AppAttestChallenge? {
         let text = value.trimmingCharacters(in: .whitespaces)
         guard text.hasPrefix(":") else { return nil }
@@ -316,8 +289,6 @@ enum AppAttestHeaders {
         return AppAttestChallenge(bytes: Array(bytes), lifetime: .seconds(seconds))
     }
 
-    /// The code of an `AppAttest error="<code>"` challenge among
-    /// `WWW-Authenticate` values, if there is exactly one such code.
     static func errorCode(_ values: [String]) -> String? {
         var found: [String] = []
         for value in values {
@@ -334,7 +305,6 @@ enum AppAttestHeaders {
         return found.count == 1 ? found[0] : nil
     }
 
-    /// The `keyid` parameter of an `attest=` signature input.
     static func keyID(inSignatureInput value: String?) -> String? {
         guard let value, let start = value.range(of: ";keyid=\"") else { return nil }
         let rest = value[start.upperBound...]

@@ -2,25 +2,8 @@
 import StoicTesting
 import Testing
 
-/// The shared operation runs at the highest priority of the callers waiting
-/// for it, not at the priority of whoever happened to arrive first.
-///
-/// The first caller starts at `.medium`, not `.background`: it has to run
-/// before anything can escalate it, and macOS throttles background threads
-/// and gives them no time while work of a higher class keeps every core busy.
-/// Measured: with 60 busy loops at the default class beside it, a
-/// `.background` first caller did not start within the time limit (both tests
-/// failed at 60 s); with the same loops in the background class, both passed
-/// in 2.4 s. `.medium` shares the cores fairly with default-class work, and
-/// `.medium` to `.high` is an escalation as real as `.background` to `.high`.
 @Suite("SingleFlight: priority")
 struct SingleFlightPriorityTests {
-    /// The priority the running task has once an escalation to `target` has
-    /// reached it. The flight's task is registered after it starts, and an
-    /// escalation that arrives in between is applied when the launch
-    /// registers it: a moment later, but not before a starved thread has
-    /// run, so the task reads its priority until it is raised. A bound turns
-    /// an escalation that never comes into a failure.
     static func priority(awaiting target: TaskPriority) async -> TaskPriority {
         var spins = 0
         while Task.currentPriority < target, spins < 2_000_000 {
@@ -30,12 +13,6 @@ struct SingleFlightPriorityTests {
         return Task.currentPriority
     }
 
-    /// The result of `work`, or `CancellationError` as soon as the waiting
-    /// task is cancelled, as Swift Testing cancels a test at its time limit.
-    /// `AsyncGate.wait()` and `Task.value` do not wake for cancellation, so a
-    /// test waiting on a task that is never scheduled would run past its limit
-    /// instead of failing at it (it did: 108 s and 128 s against 60 s).
-    /// `onCancel` cancels what the wait was for.
     static func cancellable<T: Sendable>(
         _ work: @escaping @Sendable () async throws -> T,
         onCancel: @escaping @Sendable () -> Void = {}
@@ -69,9 +46,6 @@ struct SingleFlightPriorityTests {
         }
     }
 
-    /// A medium-priority caller starts the flight; a high-priority caller
-    /// joins it. The joiner waits on a continuation, which escalates nothing
-    /// by itself: the flight must be escalated for it.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/03", "a higher-priority caller joins a single flight"))
     func aHigherPriorityJoinerEscalatesTheFlight() async throws {
         let flight = SingleFlight<String, TaskPriority, Never>(label: "priority")
@@ -98,8 +72,6 @@ struct SingleFlightPriorityTests {
         #expect(seen >= .high, "the operation ran at \(seen.rawValue), not escalated to the joiner's priority")
     }
 
-    /// A caller already waiting whose own task is escalated (something more
-    /// urgent now awaits it) passes the escalation on to the flight.
     @Test(.timeLimit(.minutes(1))) func escalatingAWaitingCallerEscalatesTheFlight() async throws {
         let flight = SingleFlight<String, TaskPriority, Never>(label: "priority")
         let started = AsyncGate()
@@ -114,7 +86,6 @@ struct SingleFlightPriorityTests {
         try await Self.cancellable { await started.wait() }
         #expect(await eventually { flight.waiterCount(for: "k") == 1 })
         low.escalatePriority(to: .high)
-        // The escalation handler runs synchronously in `escalatePriority`.
         gate.open()
         let seen = try await Self.cancellable({ try await low.value }, onCancel: { low.cancel() })
         #expect(seen >= .high, "the operation ran at \(seen.rawValue)")

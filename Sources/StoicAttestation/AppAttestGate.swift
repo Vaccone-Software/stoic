@@ -23,16 +23,6 @@ public struct AppAttestGate: Sendable {
     public let reorderWindow: Int
     public let ifUnsupported: UnsupportedClients
 
-    /// Commits tried against concurrent writers before the gate gives up.
-    ///
-    /// The writers that contend for one key's record are that one device's
-    /// requests in flight, which a client bounds per host (8 by StoicHTTP's
-    /// default). After a conflict only the counter is applied again, so the
-    /// window between reading and committing is the ledger's round trip; the
-    /// bound is twice the client's. More conflicts than this is contention
-    /// worth a 503 and a report. (The draft said 3, and re-verified the
-    /// signature each time, which refused a client its own parallelism:
-    /// found end to end.)
     static let commitAttempts = 16
 
     /// - Parameters:
@@ -64,8 +54,6 @@ public struct AppAttestGate: Sendable {
     public func challenge(_ purpose: AppAttestChallengePurpose) -> AppAttestChallenge {
         challenges.issue(purpose, at: .now)
     }
-
-    // MARK: Enrolment
 
     /// Enrols a key: checks the challenge (fresh, an enrolment one, unspent)
     /// and the attestation, and keeps the key for `account`. Returns the
@@ -100,7 +88,6 @@ public struct AppAttestGate: Sendable {
             throw refuseAttestation(code, error)
         }
         guard try await ledgerCall({ try await ledger.spend(challenge: checked.id, until: checked.expires) }) else {
-            // Spent by this same enrolment, sent twice at once, is the same enrolment.
             if let existing = try await stored(id), existing.attestationDigest == digest, existing.account == account { return repeated() }
             throw refuseAttestation("challenge_used", nil, challenge: .spent)
         }
@@ -123,8 +110,6 @@ public struct AppAttestGate: Sendable {
         AppAttestGateEvents.attestationRefused(code: code, cause: cause)
         return AppAttestRefusal(code: code, cause: cause, challenge: nil)
     }
-
-    // MARK: Requests
 
     /// Verifies a signed request: its challenge, its key's record, the
     /// account, the signature and the counter; commits the counter.
@@ -169,9 +154,6 @@ public struct AppAttestGate: Sendable {
                 let fresh = now >= checked.issued + challenges.requestLifetime / 2 ? challenge(.requests) : nil
                 return .attested(accepted.verified, freshChallenge: fresh)
             }
-            // Another request of the key committed first. The signature
-            // stands (the key never changes); the counter is applied again
-            // to the record as it is now, where its bit may well be set.
             AppAttestGateEvents.commitConflict(attempt: attempt, of: Self.commitAttempts)
             guard let reloaded = try await stored(signature.keyID) else { throw refuseRequest("unknown_key", cause: "unknown_key") }
             current = reloaded
@@ -184,11 +166,8 @@ public struct AppAttestGate: Sendable {
         throw AppAttestRefusal(code: "unavailable", cause: "commit_conflict", challenge: nil)
     }
 
-    /// Whether `record` may sign for `account` at all: active, and the
-    /// account's own (or enrolled anonymously).
     private func admit(_ record: AppAttestKeyRecord, account: String?) throws(AppAttestRefusal) {
         if case .revoked = record.status { throw refuseRequest("revoked", cause: "revoked") }
-        // A key lifted from one account's enrolment is not another's (the review's amendment 3).
         if let owner = record.account, let account, owner != account { throw refuseRequest("account_mismatch", cause: "account") }
     }
 
@@ -197,8 +176,6 @@ public struct AppAttestGate: Sendable {
         case .replayed:
             return refuseRequest("replayed", cause: failure.check, fresh: true)
         case .counterRegressed(let counter, let highest):
-            // Refused, never revoked: a regression is most often a replay of
-            // a captured assertion, and revoking would let that lock out the owner.
             AppAttestGateEvents.counterRegression(distance: Int(highest - counter))
             return refuseRequest("replayed", cause: failure.check, fresh: true)
         case .counterExhausted:
@@ -218,8 +195,6 @@ public struct AppAttestGate: Sendable {
         return AppAttestRefusal(code: code, cause: cause, challenge: fresh ? challenge(.requests) : nil)
     }
 
-    // MARK: Responses
-
     /// The headers that go with `refusal`: `WWW-Authenticate: AppAttest
     /// error="<code>"`, and `App-Attest-Challenge` when it carries one.
     public func headers(for refusal: AppAttestRefusal) -> [(name: String, value: String)] {
@@ -234,13 +209,10 @@ public struct AppAttestGate: Sendable {
         ("App-Attest-Challenge", ":\(Base64.encode(challenge.bytes)):;lifetime=\(challenge.lifetime.components.seconds)")
     }
 
-    // MARK: The ledger
-
     private func stored(_ id: [UInt8]) async throws(AppAttestRefusal) -> AppAttestKeyRecord? {
         try await ledgerCall { try await ledger.key(id) }
     }
 
-    /// A ledger call; its failure is the gate's `unavailable`, cancellation included.
     private func ledgerCall<T: Sendable>(_ call: () async throws -> T) async throws(AppAttestRefusal) -> T {
         do {
             return try await call()
@@ -325,8 +297,6 @@ public struct AppAttestRefusal: Error, Sendable, Hashable, Retryable, CustomStri
     public var description: String { "App Attest refused: \(code) (\(cause))" }
 }
 
-/// The gate's events (design/29, Events): codes and counts publicly, never a
-/// key id, challenge, attestation, assertion or body.
 enum AppAttestGateEvents {
     static let label = "app-attest"
 

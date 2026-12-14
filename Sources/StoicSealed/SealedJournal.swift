@@ -170,8 +170,6 @@ public final class SealedJournal: Sendable {
     public let keyring: Keyring
 
     private let journal: Journal
-    /// Serialises compactions: a rotation and what follows it must not be
-    /// interleaved with another's.
     private let maintenance = Mutex<Void>(())
 
     private init(path: String, context: SealContext, keyring: Keyring, journal: Journal) {
@@ -180,8 +178,6 @@ public final class SealedJournal: Sendable {
         self.keyring = keyring
         self.journal = journal
     }
-
-    // MARK: Opening
 
     /// Opens the journal at `path`, repairing a torn tail as `Journal` does,
     /// for the one process that writes it.
@@ -219,8 +215,6 @@ public final class SealedJournal: Sendable {
 
     /// The size of the log file in bytes; a signal for when to compact.
     public var byteCount: Int { journal.byteCount }
-
-    // MARK: Appending
 
     /// Seals `plaintext` and appends it; returns its sequence number once the
     /// record is on stable storage.
@@ -271,8 +265,6 @@ public final class SealedJournal: Sendable {
         return sequences
     }
 
-    // MARK: Reading
-
     /// The snapshot and every record after it, opened.
     ///
     /// A value that fails to open is in ``Replay/failures`` and the rest are
@@ -322,7 +314,6 @@ public final class SealedJournal: Sendable {
         context.deriving(.journalSnapshot, number: through)
     }
 
-    /// Opens what the journal returned. Pure: no event, no I/O.
     private static func opened(_ raw: Journal.Replay, report: Journal.OpenReport, context: SealContext, keyring: Keyring) -> Replay {
         var failures: [Replay.Failure] = []
         var snapshot: Replay.Snapshot?
@@ -367,8 +358,6 @@ public final class SealedJournal: Sendable {
             .init("notSealed", .int(notSealed)), .init("other", .int(other)), .init("snapshot", .bool(snapshotLost)),
         ]))
     }
-
-    // MARK: Compacting
 
     /// Replaces the log with a snapshot sealed under the current key, folding
     /// the state with `fold`, which is given the opened replay.
@@ -433,8 +422,6 @@ public final class SealedJournal: Sendable {
                         outcome = .declined
                         return nil
                     }
-                    // There is a snapshot to seal: only now is a new key worth
-                    // making. It is stored before it is used.
                     before = keyring.keyIDs
                     if rotatingKey {
                         do throws(KeyringError) {
@@ -471,8 +458,6 @@ public final class SealedJournal: Sendable {
             case .folded(let records, let discarded): folded = (records, discarded)
             }
 
-            // The snapshot is durable under the current key and the log is
-            // empty. Only now can the old keys go.
             var retired = 0
             if rotatingKey {
                 do throws(KeyringError) {
@@ -502,8 +487,6 @@ public final class SealedJournal: Sendable {
     public func compact(snapshot: [UInt8], rotatingKey: Bool = false, unreadable: Unreadable = .refuse) throws(SealedStoreError) {
         _ = try compact(rotatingKey: rotatingKey, unreadable: unreadable) { _ in snapshot }
     }
-
-    // MARK: Removing
 
     /// Removes the sealed journal at `path` with everything kept beside it: the
     /// log, `.snapshot`, `.snapshot-lost`, `.lock`, every `.corrupt-N` and the

@@ -219,8 +219,6 @@ extension FileSystem {
             do throws(StoreError) {
                 try close(file)
             } catch {
-                // The read's error is the one worth reporting; a close that
-                // also fails adds nothing the caller can act on.
             }
             throw error
         }
@@ -229,16 +227,13 @@ extension FileSystem {
     }
 }
 
-/// Path arithmetic on `/`-separated strings, without Foundation.
 enum StorePath {
-    /// The directory part: everything before the last `/` (`"."` if none).
     static func directory(of path: String) -> String {
         guard let slash = path.lastIndex(of: "/") else { return "." }
         if slash == path.startIndex { return "/" }
         return String(path[..<slash])
     }
 
-    /// The last component.
     static func name(of path: String) -> String {
         guard let slash = path.lastIndex(of: "/") else { return path }
         return String(path[path.index(after: slash)...])

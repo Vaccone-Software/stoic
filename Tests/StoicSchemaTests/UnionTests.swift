@@ -29,7 +29,7 @@ struct UnionDecodingTests {
         #expect(result.issues.locations == ["$.type missing_key"])
         #expect(result.issues[0].expected == #"one of "circle", "rect", "label", "point""#)
         #expect(result.issues[0].message == "missing required key `type`")
-        #expect(result.issues[0].source?.start.column == 1)  // the object that lacks it
+        #expect(result.issues[0].source?.start.column == 1)
     }
 
     @Test func aDiscriminatorThatIsNotAStringIsATypeMismatch() {
@@ -78,7 +78,6 @@ struct UnionDecodingTests {
         let result = decode(Shape.schema, #"{"type": "circle", "radius": -1, "filled": "yes", "radus": 2}"#)
         #expect(result.value == nil)
         #expect(result.issues.locations == ["$.radius out_of_range", "$.filled type_mismatch", "$.radus unknown_key"])
-        // The discriminator is not an unknown key of a payload that rejects unknown keys.
         #expect(decode(Shape.schema, #"{"type": "circle", "radius": 1}"#).issues.isEmpty)
     }
 
@@ -264,8 +263,6 @@ struct UnionEncodingTests {
         #expect(!validator.accepts(json(#"{"op": "sum", "value": []}"#)))
     }
 
-    /// `documented()` (and a second transparent wrapper around it) must not
-    /// move an object case under `value`. A documented string stays keyed.
     @Test func aDocumentedObjectPayloadStaysFlat() {
         enum Item: Sendable, Equatable {
             case circle(Circle)

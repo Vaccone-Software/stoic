@@ -11,8 +11,6 @@ import Testing
 struct AppAttesterTests {
     typealias Outcome = Result<AppAttestKeyID, AppAttestError>
 
-    // MARK: Unsupported
-
     @Test(.failureMode("design/29", "the device cannot attest (a Mac, the simulator, an extension, older hardware)"))
     func availabilityIsDecidedOnceFromThePlatformAndTheService() async {
         func decide(_ supported: Bool, simulator: Bool = false, mac: Bool = false, appex: Bool = false, watch: Bool = false) -> AppAttestAvailability {
@@ -56,8 +54,6 @@ struct AppAttesterTests {
         #expect(rig.events.events(named: "attest.unsupported").count == 1)
     }
 
-    // MARK: Enrolment
-
     @Test(.failureMode("design/29", "the key's record is absent (a new install, a restore to another device)"))
     func anEnrolmentWritesEachPhaseAndEndsEnrolled() async throws {
         let rig = AttesterRig()
@@ -75,7 +71,6 @@ struct AppAttesterTests {
         let event = try #require(rig.events.events(named: "attest.enrolled").first)
         #expect(event["keys"]?.description == "1" && event["replaced"]?.description == "false")
         #expect(!event.description.contains("key-1"), "a key id is never recorded")
-        // Once enrolled, nothing more is asked of anyone, in this process or the next.
         #expect(try await rig.outcome(attester).get() == key)
         let next = await rig.attester()
         #expect(try await rig.outcome(next).get() == key)
@@ -158,7 +153,6 @@ struct AppAttesterTests {
         #expect(rig.events.events(named: "attest.service_unavailable").map { $0["retry_in"]?.description } == ["2.0 seconds", "4.0 seconds", "8.0 seconds", "16.0 seconds"])
         #expect(AppAttestError.serviceUnavailable.retryDecision == .retry)
         #expect(rig.store.phase(of: "volunteer-7") == "attesting")
-        // Apple is back: the next call resumes with the same key.
         rig.service.reset(.attestKey)
         #expect(try await rig.outcome(attester).get().base64 == "key-1")
         #expect(rig.service.calls(.generateKey).count == 1)
@@ -227,7 +221,6 @@ struct AppAttesterTests {
         #expect(await attester.state == .failed(.enrolmentRefused(code: "invalid_attestation")))
         #expect(rig.store.phase(of: "volunteer-7") == "refused", "the key is discarded; the refusal is kept")
         #expect(await rig.outcome(attester) == .failure(.enrolmentRefused(code: "invalid_attestation")))
-        // The next launch remembers the refusal too.
         #expect(await rig.outcome(await rig.attester()) == .failure(.enrolmentRefused(code: "invalid_attestation")))
         #expect(rig.service.calls(.generateKey).count == 1, "no key is spent during the hold-off")
         let failed = try #require(rig.events.events(named: "attest.enrolment_failed").first)
@@ -297,7 +290,6 @@ struct AppAttesterTests {
         #expect(AppAttestError.systemFailure.retryDecision == .retry)
         rig.service.fail(.generateKey, with: .unknownSystemFailure, times: 2)
         #expect(try await rig.outcome(attester).get().base64 == "key-1", "two failures, then a key")
-        // Another domain: Foundation's table decides.
         rig.service.fail(.generateAssertion, withError: URLError(.timedOut), times: 1)
         let key = try await rig.outcome(attester).get()
         let signed = await rig.run { () async -> Result<[UInt8], AppAttestError> in
@@ -315,8 +307,6 @@ struct AppAttesterTests {
         #expect(AppAttestError.keychain(.locked).retryDecision == .retry)
         #expect(rig.service.calls.isEmpty, "no key is generated")
     }
-
-    // MARK: Assertions and dead keys
 
     @Test(.failureMode("design/29", "the device's key is invalidated (reinstall, restore, migration)"))
     func aDeadKeyIsDiscardedAndAnotherEnrolled() async throws {
@@ -481,7 +471,6 @@ struct AppAttesterTests {
         #expect(rig.store.phase(of: "volunteer-7") == "enrolled")
         #expect(try await rig.outcome(await rig.attester()).get() == second, "the next launch keeps it too")
 
-        // The same while the replacement's enrolment is in flight.
         rig.service.delay(.attestKey, by: .seconds(1))
         try await attester.discard(second, because: "unknown_key")
         let enrolling = Task { await rig.outcome(attester) }

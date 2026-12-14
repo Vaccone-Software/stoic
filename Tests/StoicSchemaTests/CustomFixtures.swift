@@ -1,10 +1,6 @@
 import StoicJSON
 import StoicSchema
 
-/// A Foundation-free instant, spelled on the wire as an RFC 3339 UTC string.
-/// The base schema carries the shape (so the export and the generators can
-/// see it); the conversion carries the rest, which is whether the date
-/// exists.
 struct Timestamp: Sendable, Equatable, Hashable {
     var secondsSinceEpoch: Int64
 
@@ -22,8 +18,6 @@ struct Timestamp: Sendable, Equatable, Hashable {
         self.secondsSinceEpoch = secondsSinceEpoch
     }
 
-    /// Reads `YYYY-MM-DDTHH:MM:SSZ`, whose shape the schema's base has
-    /// already checked, and refuses dates that do not exist.
     init(parsing text: String) throws(TransformFailure) {
         let digits = text.utf8.map { Int64($0) - 48 }
         func number(_ range: Range<Int>) -> Int64 { range.reduce(0) { $0 * 10 + digits[$1] } }
@@ -64,7 +58,6 @@ struct Timestamp: Sendable, Equatable, Hashable {
         }
     }
 
-    /// Howard Hinnant's days-from-civil algorithm.
     static func daysFromCivil(year: Int64, month: Int64, day: Int64) -> Int64 {
         let y = month <= 2 ? year - 1 : year
         let era = (y >= 0 ? y : y - 399) / 400
@@ -88,8 +81,6 @@ struct Timestamp: Sendable, Equatable, Hashable {
     }
 }
 
-/// A web address, as far as a configuration file needs one: a scheme and a
-/// host, kept apart. A string on the wire.
 struct Endpoint: Sendable, Equatable {
     var secure: Bool
     var host: String
@@ -109,15 +100,12 @@ struct Endpoint: Sendable, Equatable {
         examples: [Endpoint(secure: true, host: "example.com"), Endpoint(secure: false, host: "localhost:8080")])
 }
 
-/// An integer-valued enumeration, as wire protocols have them.
 enum Priority: Int, CaseIterable, Sendable {
     case low = 1
     case normal = 5
     case urgent = 10
 }
 
-/// A number of hertz, written either as a number or as text such as
-/// `"50Hz"`: a shape only code can describe.
 struct Frequency: Sendable, Equatable {
     var hertz: Double
 

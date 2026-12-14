@@ -118,7 +118,6 @@ public func runBlocking<R: Sendable, Failure: Error>(
     let ambientClock = ambient.clock
     let watch = AbandonmentWatch.current
     let task = Task(executorPreference: ambient.taskExecutor, priority: priority) {
-        // Never started late: a caller that has left was told it did not run.
         guard turn.begin() else {
             _ = ledger.finish(id)
             return
@@ -134,8 +133,6 @@ public func runBlocking<R: Sendable, Failure: Error>(
                 }
             }
         }
-        // Handed over before the ledger hears of it: a waiter that finds the
-        // work finished in the ledger finds its answer here.
         answer.put(result)
         if let lateness = ledger.finish(id) {
             instrumentation.record(Event("abandoned.completed", level: .notice, label: label, fields: [
@@ -151,8 +148,6 @@ public func runBlocking<R: Sendable, Failure: Error>(
         return try unwrap(result)
     }
     if turn.leave() {
-        // Nothing to abandon: the work never runs. Its task is still queued,
-        // and keeps its place under the label until the pool reaches it.
         _ = ledger.abandon(id, deadline: deadline.instant, clock: deadline.clock, watch: nil)
         task.cancel()
         instrumentation.record(Event("blocking.starved", level: .error, label: label, fields: [
@@ -163,7 +158,6 @@ public func runBlocking<R: Sendable, Failure: Error>(
         throw .rejected(Rejection(.deadlineExceeded, label: label))
     }
     guard ledger.abandon(id, deadline: deadline.instant, clock: deadline.clock, watch: watch) else {
-        // It finished as the wait ran out; its answer is in.
         if let result = answer.current { return try unwrap(result) }
         preconditionFailure("runBlocking \(label): work the ledger saw finish handed over no answer")
     }
@@ -183,15 +177,11 @@ private func unwrap<R, Failure: Error>(_ result: Result<R, Failure>) throws(Poli
     }
 }
 
-/// Who came first: the pool, to begin the work, or the caller, to leave.
-/// Exactly one of ``begin()`` and ``leave()`` answers `true`, once.
 private final class Turn: Sendable {
     private let taken = Atomic(false)
 
-    /// Takes the work's turn to run; `false` if the caller has left.
     func begin() -> Bool { take() }
 
-    /// Leaves before the work began; `false` if it has.
     func leave() -> Bool { take() }
 
     private func take() -> Bool {

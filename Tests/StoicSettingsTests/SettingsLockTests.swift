@@ -63,7 +63,7 @@ struct SettingsLockTests {
             }
         }
         await clock.waitForSleepers(count: 1)
-        first = nil   // the other "process" lets go
+        first = nil
         await clock.advance(by: .milliseconds(25))
         let second = try await task.value
         #expect(second.value.speed == 800)

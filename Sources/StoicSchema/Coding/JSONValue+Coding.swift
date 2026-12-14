@@ -1,6 +1,5 @@
 public import StoicJSON
 
-/// The keys of a container whose names are not known until it is read.
 struct DynamicKey: CodingKey {
     var stringValue: String
     var intValue: Int?
@@ -16,7 +15,6 @@ struct DynamicKey: CodingKey {
     }
 }
 
-/// An `Encodable` carrier for a JSON tree, so that containers can hold one.
 private struct JSONNode: Encodable {
     var value: JSONValue
 
@@ -77,8 +75,6 @@ extension JSONValue {
                     value = try Self.scalar(in: opening, limits)
                 }
             }
-            // A value just finished belongs to the frame below it; then that
-            // frame either opens its next child or is finished itself.
             guard let frame = frames.last else {
                 self = value ?? .null
                 return
@@ -96,7 +92,6 @@ extension JSONValue {
         }
     }
 
-    /// One scalar, tried as null, a boolean, a string and then a number.
     private static func scalar(in decoder: any Decoder, _ limits: JSONParseOptions) throws -> JSONValue {
         let single = try decoder.singleValueContainer()
         if single.decodeNil() {
@@ -141,14 +136,10 @@ extension JSONValue {
     }
 }
 
-/// An open container of ``JSONValue/init(reading:limits:)``'s walk: where it
-/// is, and what it has read so far. A class, so the walk extends the members
-/// in place instead of copying them each time a child finishes.
 private final class ReadingFrame {
     private let keyed: KeyedDecodingContainer<DynamicKey>?
     private var unkeyed: (any UnkeyedDecodingContainer)?
     private let keys: [DynamicKey]
-    /// The key of the child being read, for an object.
     private var position = 0
     private var object = JSONObject()
     private var items: [JSONValue] = []
@@ -175,7 +166,6 @@ private final class ReadingFrame {
         }
     }
 
-    /// A decoder for the next child, or `nil` when every child was read.
     func nextChild(_ limits: JSONParseOptions) throws -> (any Decoder)? {
         if let keyed {
             guard position < keys.count else { return nil }
@@ -183,7 +173,6 @@ private final class ReadingFrame {
             return try keyed.superDecoder(forKey: keys[position - 1])
         }
         guard var container = unkeyed, !container.isAtEnd else { return nil }
-        // A container that did not say its count is counted as it is read.
         if items.count >= limits.maxContainerCount {
             throw JSONValue.beyond(
                 container.codingPath, "a container has more than \(limits.maxContainerCount) elements, the limit")

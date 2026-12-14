@@ -4,12 +4,6 @@ import SwiftSyntax
 import SwiftSyntaxBuilder
 import SwiftSyntaxMacros
 
-/// `@Schema`: writes a type's schema from its declaration.
-///
-/// The expansion is a `static let schema` made only of calls to the public
-/// StoicSchema API, and the conformance to `Schematic` that lets other
-/// schemas refer to it. Nothing in it is private to the macro: the same
-/// declaration written by hand behaves the same.
 struct SchemaMacro: MemberMacro, ExtensionMacro {
     static func expansion(
         of node: AttributeSyntax,
@@ -30,14 +24,8 @@ struct SchemaMacro: MemberMacro, ExtensionMacro {
         conformingTo protocols: [TypeSyntax],
         in context: some MacroExpansionContext
     ) throws -> [ExtensionDeclSyntax] {
-        // A declaration the member expansion refused gets no conformance
-        // either: its errors are the useful ones, and a missing `schema` is
-        // not another. (The member pass has reported; this one is silent.)
         guard schemaDeclaration(of: declaration, attribute: node, reporter: Reporter(context, silent: true)) != nil
         else { return [] }
-        // `Schematic` for every kind; `CaseIterable` too for an enumeration of
-        // raw values, whose `allCases` the library reads. (A union is not
-        // `CaseIterable`: its cases carry values.)
         let rawEnumeration = declaration.as(EnumDeclSyntax.self).map { !$0.isUnion && $0.hasRawType } ?? false
         let wanted = protocols.compactMap { protocolType -> String? in
             let name = protocolType.trimmedDescription
@@ -50,8 +38,6 @@ struct SchemaMacro: MemberMacro, ExtensionMacro {
     }
 }
 
-/// The text of `static let schema` for `declaration`, or `nil` with the
-/// reasons reported.
 func schemaDeclaration(
     of declaration: some DeclGroupSyntax, attribute: AttributeSyntax, reporter: Reporter
 ) -> String? {
@@ -83,8 +69,6 @@ func schemaDeclaration(
     return text
 }
 
-/// `public ` or `package ` if the type is, since the generated `schema` must
-/// be as visible as the type to satisfy `Schematic`.
 func accessPrefix(_ declaration: some DeclGroupSyntax) -> String {
     for modifier in declaration.modifiers {
         switch modifier.name.text {

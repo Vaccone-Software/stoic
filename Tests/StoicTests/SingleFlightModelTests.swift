@@ -3,8 +3,6 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// A gate whose wait ends when the gate opens or the waiting task is
-/// cancelled: an operation that a flight can cancel.
 final class CancellableGate: Sendable {
     private struct State {
         var open = false
@@ -55,13 +53,10 @@ final class CancellableGate: Sendable {
     }
 }
 
-/// design/03: "SingleFlight reference-counting model test." A model of the
-/// flights (which callers wait on which key's operation) is compared with
-/// the real group after every random operation.
 @Suite("SingleFlight: reference model")
 struct SingleFlightModelTests {
     enum Outcome: Equatable, Sendable {
-        case value(Int)                       // the serial of the run that produced it
+        case value(Int)
         case rejected(Rejection.Reason)
     }
 
@@ -73,10 +68,9 @@ struct SingleFlightModelTests {
     struct Model {
         var flights: [String: Flight] = [:]
         var runs = 0
-        var cancelled: Set<Int> = []         // serials of flights cancelled because every caller left
+        var cancelled: Set<Int> = []
         var landed: Set<Int> = []
 
-        /// Returns whether this caller started the operation.
         mutating func join(_ id: Int, key: String) {
             if flights[key] != nil {
                 flights[key]!.callers.append(id)
@@ -111,8 +105,6 @@ struct SingleFlightModelTests {
             self.id = id; self.key = key; self.deadline = deadline
         }
 
-        /// What the caller got. A caller the model says is finished but the
-        /// group never answered fails the test instead of hanging it.
         var outcome: Outcome {
             get async {
                 if await !eventually(within: .seconds(5), { done.value }) {
@@ -124,7 +116,6 @@ struct SingleFlightModelTests {
         }
     }
 
-    /// The operations the flights run, observable.
     final class World: Sendable {
         let gates = SendableBox<[Int: CancellableGate]>([:])
         let started = SendableBox<[Int]>([])
@@ -182,12 +173,12 @@ struct SingleFlightModelTests {
             var diverged = false
             for step in 0..<(60 * testScale) {
                 switch Int.random(in: 0..<12, using: &generator) {
-                case 0..<5:   // a caller joins (or starts) a flight
+                case 0..<5:
                     let id = callers.count
                     let key = keys.randomElement(using: &generator)!
                     let patience: Duration? = Int.random(in: 0..<4, using: &generator) == 0
                         ? .seconds(Int.random(in: 1...10, using: &generator)) : nil
-                    let deadline = patience.map { now + $0 }   // absolute, on the test clock
+                    let deadline = patience.map { now + $0 }
                     let caller = Caller(id: id, key: key, deadline: deadline)
                     callers[id] = caller
                     model.join(id, key: key)
@@ -215,14 +206,14 @@ struct SingleFlightModelTests {
                             }
                         }
                     }
-                case 5..<7:   // a caller gives up
+                case 5..<7:
                     let waiting = model.flights.flatMap { key, flight in flight.callers.map { (key, $0) } }
                     guard let (key, id) = waiting.randomElement(using: &generator) else { continue }
                     trace.append("cancel \(id)")
                     callers[id]!.task.value!.cancel()
                     #expect(await callers[id]!.outcome == .rejected(.cancelled))
                     model.leave(id, key: key)
-                case 7..<9:   // an operation finishes
+                case 7..<9:
                     guard let key = model.flights.keys.sorted().randomElement(using: &generator) else { continue }
                     trace.append("land \(key)")
                     let landed = model.land(key: key)
@@ -230,12 +221,11 @@ struct SingleFlightModelTests {
                     for id in landed.callers {
                         #expect(await callers[id]!.outcome == .value(landed.serial), "caller \(id) must get the flight's own value")
                     }
-                default:      // time passes
+                default:
                     let by = Duration.seconds(Int.random(in: 1...6, using: &generator))
                     now += by
                     trace.append("advance to \(now)")
                     await clock.advance(by: by)
-                    // Callers whose own deadline has passed leave; the flight goes on for the rest.
                     let due = model.flights.flatMap { key, flight in
                         flight.callers.filter { (callers[$0]!.deadline ?? .seconds(100_000)) <= now }.map { (key, $0) }
                     }
@@ -248,7 +238,6 @@ struct SingleFlightModelTests {
             }
             if diverged { abandon() }
 
-            // Quiescence: land what is left; nothing may remain in flight.
             for key in model.flights.keys.sorted() where !diverged {
                 let landed = model.land(key: key)
                 world.gate(landed.serial).open()
@@ -258,8 +247,6 @@ struct SingleFlightModelTests {
             if !diverged { _ = await settle("quiescence") }
             #expect(flight.flightCount == 0)
             #expect(keys.allSatisfy { flight.waiterCount(for: $0) == 0 })
-            // An operation is cancelled exactly when its last caller left: no
-            // landed flight was cancelled, no abandoned one kept running.
             #expect(world.cancelled.value.isDisjoint(with: model.landed))
             #expect(await stoicTasksStillRunning().isEmpty)
         }

@@ -34,12 +34,8 @@ public final class ScriptedTransport: HTTPTransport {
     public struct Step: Sendable {
         enum Kind: Sendable {
             case response(status: Int, headers: HTTPHeaders, body: [UInt8])
-            // A body of `totalBytes` that is never materialised: reading it
-            // past the limit aborts, as a real transfer would.
             case streamed(status: Int, headers: HTTPHeaders, totalBytes: Int)
-            // A body with a shape: chunks, delays, a fault.
             case shaped(status: Int, headers: HTTPHeaders, bytes: [UInt8], pacing: Pacing)
-            // A file a server holds, answered as the request asks.
             case served(Resource, pacing: Pacing)
             case failure(URLError.Code)
             case hang
@@ -249,8 +245,6 @@ public final class ScriptedTransport: HTTPTransport {
     public func send(_ request: HTTPRequest, maxResponseBytes: Int) async throws -> HTTPResponse {
         switch try await begin(request, maxResponseBytes: maxResponseBytes) {
         case .shaped(let plan, let body):
-            // The whole body, read as a streaming client would, so that a cut,
-            // a fault or a stall is what the caller of `send` sees too.
             var bytes: [UInt8] = []
             while let chunk = try await body.next() { bytes.append(contentsOf: chunk) }
             return HTTPResponse(status: plan.status, headers: plan.headers, body: bytes)
@@ -270,17 +264,11 @@ public final class ScriptedTransport: HTTPTransport {
         }
     }
 
-    /// What `begin` hands back: a body still to be read, or a response that
-    /// is already whole.
     private enum Exchange {
         case shaped(Plan, ScriptedBody)
         case whole(HTTPResponse)
     }
 
-    /// Records the request, finds its step, waits out the step's delay and
-    /// answers the head. A request with a body to be read stays in flight
-    /// until the body ends; every other one is out of flight when this
-    /// returns or throws, and is aborted if it was cancelled or refused.
     private func begin(_ request: HTTPRequest, maxResponseBytes: Int) async throws -> Exchange {
         guard let url = request.url else { throw URLError(.badURL) }
         let step = state.withLock { state -> Step in
@@ -304,7 +292,6 @@ public final class ScriptedTransport: HTTPTransport {
                 if body.count > maxResponseBytes { throw TooLarge() }
                 return .whole(HTTPResponse(status: status, headers: headers, body: body))
             case .streamed(let status, var headers, let totalBytes):
-                // A server that streams a body says how long it is.
                 if !headers.contains("Content-Length") { headers["Content-Length"] = String(totalBytes) }
                 plan = Plan(
                     status: status, headers: headers, source: .zeros(totalBytes), pacing: Pacing(chunkSize: 64 * 1024),
@@ -321,10 +308,6 @@ public final class ScriptedTransport: HTTPTransport {
                 try await Self.suspendUntilCancelled()
                 throw CancellationError()
             }
-            // A declared length over the limit is refused before the first byte
-            // when it is the size of a body that will be transferred. A HEAD, a
-            // 204 and a 304 name a size and send no body; bytes that do arrive
-            // are still held to the limit as they are read.
             if ResponseBody.willBeTransferred(method: request.method, status: plan.status),
                 plan.declaredLength > maxResponseBytes {
                 throw TooLarge()
@@ -348,10 +331,6 @@ public final class ScriptedTransport: HTTPTransport {
 
     private struct TooLarge: Error {}
 
-    /// Waits for cancellation and nothing else. A hang that slept on the
-    /// clock would be a timer like any other: a simulation that fires the
-    /// next timer early would fire it, and a whole virtual lifetime would
-    /// pass in one step.
     private static func suspendUntilCancelled() async throws {
         try await CancellationGate().waitUntilCancelled()
     }
@@ -364,8 +343,6 @@ public final class ScriptedTransport: HTTPTransport {
     }
 }
 
-/// Resumes one waiter when cancelled, whichever comes first: the task
-/// waiting being cancelled, or the gate.
 final class CancellationGate: Sendable {
     private struct State {
         var cancelled = false
@@ -374,7 +351,6 @@ final class CancellationGate: Sendable {
 
     private let state = Mutex(State())
 
-    /// Waits, on no clock, until the calling task or the gate is cancelled.
     func waitUntilCancelled() async throws {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in

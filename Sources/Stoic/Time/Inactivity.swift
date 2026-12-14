@@ -93,10 +93,6 @@ public final class Inactivity: Sendable, CustomStringConvertible {
         try await poke(after: state.withLock { $0.pokes })
     }
 
-    /// Returns once a poke after the `seen`-th has been made: at once if one
-    /// already has. The count is compared and the waiter registered under one
-    /// lock, so a poke between a caller's reading of the count and its wait
-    /// is never lost.
     private func poke(after seen: UInt64) async throws(CancellationError) {
         let id = state.withLock { state -> UInt64 in
             defer { state.nextWaiter &+= 1 }
@@ -152,12 +148,9 @@ public final class Inactivity: Sendable, CustomStringConvertible {
         public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(inactivity: inactivity) }
     }
 
-    /// The next spell not yet `reported` (the count of pokes before the
-    /// last spell the iterator reported), or nil when cancelled.
     private func nextSpell(reported: inout UInt64?) async -> Duration? {
         do {
             while true {
-                // A spell already reported lasts until the next poke.
                 if let reported { try await poke(after: reported) }
                 try await untilQuiet()
                 let (pokes, quiet) = state.withLock { state in

@@ -13,7 +13,6 @@ import Darwin
 import Glibc
 #endif
 
-/// Writing the whole file on purpose: the file a first launch leaves to edit, and the reset of one that cannot be read.
 @Suite("Settings store: materializing and replacing the file")
 struct WholeFileTests {
     static let path = HandEditedTests.path
@@ -24,8 +23,6 @@ struct WholeFileTests {
     ) throws -> SettingsStore<LodePrefs> {
         try HandEditedTests.open(disk, options: options)
     }
-
-    // MARK: Materializing
 
     @Test(.failureMode("design/18", "there is no file and the app materializes it"))
     func aMissingFileIsWrittenSparseWithTheHeaderAndMode0600() async throws {
@@ -44,7 +41,6 @@ struct WholeFileTests {
 
     @Test(.failureMode("design/18", "there is no file and the app materializes it"))
     func theCurrentValueIsWhatIsWrittenNotAlwaysTheDefaults() throws {
-        // The app set a value; the file was then deleted by the person. The deletion is adopted first, as an update does.
         let disk = try HandEditedTests.disk()
         let settings = try Self.open(disk)
         try settings.update { $0.speed = 900 }
@@ -137,8 +133,6 @@ struct WholeFileTests {
         #expect(reopened.value == Prefs())
     }
 
-    // MARK: Replacing an unusable file
-
     @Test(.failureMode("design/18", "an app replaces an unusable hand-edited file"))
     func theBrokenFileIsCopiedBeforeItIsReplacedAndTheReplacementIsPublished() async throws {
         let disk = try HandEditedTests.disk()
@@ -160,7 +154,6 @@ struct WholeFileTests {
         #expect(settings.issues.isEmpty)
         #expect(events.events(named: "settings.replaced").first?["copy"]?.description == copy)
         #expect(try Self.open(disk).value == LodePrefs(lode: "fresh"))
-        // An ordinary update works again.
         try settings.update { $0.speed = 900 }
     }
 
@@ -204,7 +197,7 @@ struct WholeFileTests {
         let settings = try Self.open(disk)
         #expect(settings.fileProblem != nil, "the app's last look: broken")
         let fixed = #"{"version": 2, "speed": 700}"#
-        try HandEditedTests.place(fixed, on: disk)   // the person fixed it, and the app has not reloaded
+        try HandEditedTests.place(fixed, on: disk)
 
         let error = #expect(throws: SettingsStore<LodePrefs>.ReplaceError.self) { try settings.replaceUnusableFile(with: LodePrefs()) }
         guard case .fileIsUsable? = error else {
@@ -271,7 +264,6 @@ struct WholeFileTests {
         let disk = try HandEditedTests.disk()
         try HandEditedTests.place(Self.garbage, on: disk)
         let settings = try Self.open(disk)
-        // The copy is written first (its writes succeed); the replacement's fail.
         disk.inject(ENOSPC, on: .write, skipping: 1)
         let error = #expect(throws: SettingsStore<LodePrefs>.ReplaceError.self) { try settings.replaceUnusableFile(with: LodePrefs()) }
         guard case .storage(let failure, let copy)? = error else {
@@ -290,7 +282,6 @@ struct WholeFileTests {
         let disk = try HandEditedTests.disk()
         try HandEditedTests.place(Self.garbage, on: disk)
         let settings = try Self.open(disk)
-        // The copy's directory sync succeeds, the replacement's fails.
         disk.inject(EIO, on: .syncDirectory, skipping: 1)
         let error = #expect(throws: SettingsStore<LodePrefs>.ReplaceError.self) {
             try settings.replaceUnusableFile(with: LodePrefs(lode: "fresh"))
@@ -346,7 +337,7 @@ struct WholeFileTests {
                 images += 1
                 let file = image.fileSystem.contents(of: Self.path).map { String(decoding: $0, as: UTF8.self) }
                 let copy = image.fileSystem.contents(of: "/d/copy.json").map { String(decoding: $0, as: UTF8.self) }
-                if file == Self.garbage { continue }   // not replaced yet: the person's file, whole
+                if file == Self.garbage { continue }
                 replaced += 1
                 #expect(file?.contains("\"fresh\"") == true, "crash after \(point): the file is the new one or the old, never torn: \(String(describing: file))")
                 #expect(copy == Self.garbage, "crash after \(point): the new file is never there without the person's file kept: \(image.description)")

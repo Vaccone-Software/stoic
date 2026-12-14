@@ -122,12 +122,8 @@ extension Schema {
             problems.append("no valid current document could be generated to run the migrations backwards from")
         }
 
-        // A rename or move writes to a path the next version reads; if no
-        // generated document of that version ever has the path, the step
-        // names a field the schema does not have, which no old document
-        // would reveal because the inverse would have nothing to undo.
         var targetsSeen: [Int: Set<Int>] = [:]
-        let allSteps = versioning.migrations.sorted { $0.from > $1.from }  // newest first
+        let allSteps = versioning.migrations.sorted { $0.from > $1.from }
         for current in documents {
             var document = current
             for step in allSteps {
@@ -217,9 +213,6 @@ extension Schema {
 }
 
 extension Migration.Operation {
-    /// The path the operation writes a value the schema is expected to read,
-    /// for those that do: the new name of a rename, the destination of a
-    /// move, the field of a mapped enumeration.
     var target: String? {
         switch kind {
         case .rename(let path, let name):

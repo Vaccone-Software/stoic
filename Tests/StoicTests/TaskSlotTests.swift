@@ -16,20 +16,17 @@ struct TaskSlotTests {
         for index in 0..<3 {
             let gate = gates[index]
             slot.run(for: model) {
-                await gate.wait()      // ignores cancellation: finishes late
+                await gate.wait()
                 return "result \(index)"
             } deliver: { model, result in
                 MainActor.assertIsolated()
                 model.delivered.append(result.get())
             }
         }
-        // Finish them out of order: the newest first, then the stale ones.
         gates[2].open()
         #expect(await eventually { model.delivered == ["result 2"] })
         gates[0].open()
         gates[1].open()
-        // The stale work has run to its end (and been dropped) once the slot
-        // holds nothing: only then is "still just result 2" a real statement.
         #expect(await eventually { slot.unfinishedCount == 0 })
         #expect(model.delivered == ["result 2"])
     }
@@ -61,7 +58,7 @@ struct TaskSlotTests {
         let firstGate = AsyncGate()
         slot.run(for: owner) {
             gauge.mutate { $0.current += 1 }
-            await firstGate.wait()          // winding down takes a while
+            await firstGate.wait()
             gauge.mutate { $0.current -= 1 }
         } deliver: { _, _ in }
         #expect(await eventually { gauge.value.current == 1 })
@@ -71,7 +68,6 @@ struct TaskSlotTests {
             gauge.mutate { $0.current -= 1 }
         } deliver: { _, _ in done.open() }
         #expect(slot.unfinishedCount == 2)
-        // Exclusive work has had its chance to start; it must not have.
         #expect(await holdsThroughout { gauge.value.current == 1 && !gauge.value.overlapped })
         firstGate.open()
         await done.wait()
@@ -88,8 +84,6 @@ struct TaskSlotTests {
         } deliver: { model, result in model.delivered.append(result.get()) }
         slot.cancel()
         gate.open()
-        // The work has finished (its late answer was dropped) once the slot
-        // holds nothing; only then does "nothing delivered" mean something.
         #expect(await eventually { slot.unfinishedCount == 0 })
         #expect(model.delivered.isEmpty)
         #expect(!slot.isRunning)
@@ -125,15 +119,10 @@ struct TaskSlotTests {
         #expect(await eventually { slot.unfinishedCount == 0 })
         #expect(model.delivered.last == "499")
         #expect(model.delivered.count <= 500)
-        // Deliveries only ever move forward: never an older one after a newer.
         let numbers = model.delivered.compactMap(Int.init)
         #expect(numbers == numbers.sorted())
     }
 
-    // MARK: The owner goes, the work goes
-
-    /// The documented shape: a view model owns its slot, its work captures
-    /// what it needs, and `deliver` gets the model from the slot.
     @MainActor final class SearchModel {
         let search = TaskSlot<Int, any Error>(label: "search")
         let api: SearchAPI
@@ -172,8 +161,6 @@ struct TaskSlotTests {
         model?.queryChanged()
         await waitUntil { api.started.value }
         model = nil
-        // Previously `deliver` captured the model, the running work held
-        // `deliver`, and the slot held the work: the model never went.
         #expect(watched == nil, "the slot's work kept its owner alive")
         #expect(await eventually { api.cancelled.value }, "the owner went but its work ran on")
     }
@@ -184,7 +171,7 @@ struct TaskSlotTests {
         var owner: SlotOwner? = SlotOwner()
         weak let watched = owner
         slot.run(for: owner!) {
-            await gate.wait()   // ignores cancellation, and outlives the owner
+            await gate.wait()
             return 1
         } deliver: { _, _ in Issue.record("delivered to an owner that had gone") }
         owner = nil
@@ -197,7 +184,6 @@ struct TaskSlotTests {
 @Suite("TaskSlot: review fixes")
 @MainActor
 struct TaskSlotReviewTests {
-    /// Work that ignores cancellation and records how many copies run at once.
     final class Microphone: Sendable {
         let live = SendableBox((now: 0, peak: 0))
         func use(until gate: TestGate) async {
@@ -213,7 +199,7 @@ struct TaskSlotReviewTests {
         let first = TestGate(), second = TestGate()
         slot.run(for: microphone) { await microphone.use(until: first) } deliver: { _, _ in }
         await eventually { microphone.live.value.now == 1 }
-        slot.run(for: microphone) { await microphone.use(until: second) } deliver: { _, _ in }   // supersedes, overlapping on purpose
+        slot.run(for: microphone) { await microphone.use(until: second) } deliver: { _, _ in }
         await eventually { microphone.live.value.now == 2 }
         let done = TestGate()
         slot.runExclusively(for: microphone) {
@@ -242,8 +228,6 @@ struct TaskSlotReviewTests {
         #expect(microphone.live.value.peak == 1, "previously overlapped: cancel() forgot the cancelled work")
     }
 
-    /// Runs from many actors at once: each call is serialised with its own
-    /// actor's deliveries, not with the others'.
     @Test func concurrentRunsLeaveNothingUncancelled() async {
         let slot = TaskSlot<Void, Never>(label: "busy")
         let owner = SlotOwner()
@@ -260,8 +244,6 @@ struct TaskSlotReviewTests {
         #expect(slot.unfinishedCount == 0, "previously most tasks were never registered and ran forever")
     }
 
-    /// Work outlives the `withTimeout` it was started in, so it must not
-    /// carry that deadline: it would run already expired.
     @Test func workStartedInsideAnEndedTimeoutRunsWithoutItsDeadline() async {
         let clock = TestClock()
         let slot = TaskSlot<Bool, Never>(label: "outlives")
@@ -279,7 +261,7 @@ struct TaskSlotReviewTests {
                     delivered.open()
                 }
             }
-            await clock.advance(by: .seconds(5))   // the timeout's instant is long past
+            await clock.advance(by: .seconds(5))
             gate.open()
             await delivered.wait()
         }
@@ -290,7 +272,6 @@ struct TaskSlotReviewTests {
         let search = TaskSlot<[String], Never>(label: "search")
         var hits: [String] = []
         func queryChanged(_ query: String) {
-            // The documented example: deliver touches main-actor state.
             search.run(for: self) { [query] } deliver: { @MainActor model, result in model.hits = result.get() }
         }
     }
@@ -303,14 +284,8 @@ struct TaskSlotReviewTests {
     }
 }
 
-/// What a ``TaskSlot``'s work is for, in tests whose deliveries need no
-/// state of their own. Keep it alive for as long as a delivery is expected:
-/// a slot delivers nothing once its owner has gone.
 final class SlotOwner: Sendable {}
 
-/// An actor to call a ``TaskSlot`` from, for a test that is not on one: a
-/// slot must be called on an actor, which runs its deliveries. The work keeps
-/// the isolation it was written with (nonisolated, in such a test).
 actor SlotCaller {
     func run<Success: Sendable, Failure: Error>(
         _ slot: TaskSlot<Success, Failure>,

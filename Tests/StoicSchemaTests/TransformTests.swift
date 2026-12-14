@@ -16,18 +16,14 @@ struct TransformTests {
     }
 
     @Test func theBaseIsCheckedBeforeTheConversionRuns() {
-        // A shape error is the base's, with the base's code; the conversion
-        // is never asked about a string it was not designed for.
         let result = decode(Timestamp.schema, #""yesterday""#)
         #expect(result.value == nil)
-        // Too short; and the pattern is not run on a string whose length failed.
         #expect(result.issues.map(\.code) == [.tooShort])
         let wrongKind = decode(Timestamp.schema, "5")
         #expect(wrongKind.issues.map(\.code) == [.typeMismatch])
     }
 
     @Test func theBasesOwnIssuesAreAllReported() {
-        // 20 characters but not the shape: only the pattern fails.
         let result = decode(Timestamp.schema, #""2024/02/29 12:00:00Z""#)
         #expect(result.issues.map(\.code) == [.patternMismatch])
     }
@@ -47,8 +43,8 @@ struct TransformTests {
         #expect(decode(Timestamp.schema, #""2024-04-31T00:00:00Z""#).issues.map(\.code) == [.invalidValue])
         #expect(decode(Timestamp.schema, #""2024-13-01T00:00:00Z""#).issues.map(\.code) == [.invalidValue])
         #expect(decode(Timestamp.schema, #""2024-01-01T24:00:00Z""#).issues[0].message.hasPrefix("is not a time of day"))
-        #expect(decode(Timestamp.schema, #""2000-02-29T00:00:00Z""#).value != nil)  // 400-year rule
-        #expect(decode(Timestamp.schema, #""1900-02-29T00:00:00Z""#).value == nil)  // 100-year rule
+        #expect(decode(Timestamp.schema, #""2000-02-29T00:00:00Z""#).value != nil)
+        #expect(decode(Timestamp.schema, #""1900-02-29T00:00:00Z""#).value == nil)
     }
 
     @Test func aFailureCanNameItsExpectationCodeAndSuggestions() {
@@ -120,7 +116,6 @@ struct TransformTests {
     @Test func encodingIsTheInverseOfDecoding() {
         var random = SeededGenerator(seed: 7)
         for _ in 0..<2000 {
-            // From year 0000 to 9999.
             let seconds = Int64.random(in: -62_167_219_200...253_402_300_799, using: &random)
             let stamp = Timestamp(secondsSinceEpoch: seconds)
             let json = Timestamp.schema.encode(stamp)
@@ -138,7 +133,6 @@ struct TransformTests {
         #expect(constraints.count == 2)
         #expect(transform.examples.count == 3)
         #expect(transform.examples[0] == "1970-01-01T00:00:00Z")
-        // The constraints of the base are the node's constraints.
         #expect(Timestamp.schema.node.constraints == constraints)
         #expect(Timestamp.schema.node.expectation == transform.description)
     }
@@ -152,7 +146,6 @@ struct TransformTests {
         let transform = document.object?["x-stoic-transform"]?.object
         #expect(transform?["name"] == "Timestamp")
         #expect(transform?["description"]?.string?.hasPrefix("an RFC 3339") == true)
-        // A plain validator agrees with the decoder on everything the base can say.
         let validator = JSONSchemaValidator(document)
         #expect(validator.accepts("2024-02-29T12:00:00Z"))
         #expect(!validator.accepts("yesterday"))
@@ -189,8 +182,6 @@ struct TransformTests {
     }
 
     @Test func validateFindsAStructWhoseConversionWouldRefuseIt() {
-        // encode is total, but a Value outside what decode accepts is found
-        // by validate(), which round-trips through the base's constraints.
         let schema: Schema<Int> = .transform(
             base: .string(.pattern("^[0-9]+$")),
             decode: { text throws(TransformFailure) in
@@ -312,7 +303,7 @@ struct CustomSchemaTests {
         let result = holder.decodeReporting(#"{"range": {"low": 5, "high": 5}}"#)
         #expect(result.value == nil)
         #expect(result.issues.locations == ["$.range.low invalid_value"])
-        #expect(result.issues[0].source?.start.column == 19)  // the text of `low`'s value
+        #expect(result.issues[0].source?.start.column == 19)
         #expect(holder.decodeReporting(#"{"range": {"high": "x"}}"#).issues.locations == [
             "$.range.low missing_key", "$.range.high type_mismatch",
         ])
@@ -320,9 +311,6 @@ struct CustomSchemaTests {
     }
 
     @Test func hasErrorsCountsOnlyThisDecodersErrors() {
-        // A decoder that gives up on `hasErrors` must not give up because a
-        // sibling field failed: that would add an issue to a valid value and
-        // break "three invalid fields, three issues".
         struct Span: Sendable, Equatable { var low = 0; var high = 0 }
         let span = Schema<Span>.custom(description: "a span") { json, context in
             let low = context.decode(json.object?["low"] ?? .null, as: Schema<Int>.int(), at: .key("low"))
@@ -378,7 +366,6 @@ struct CustomSchemaTests {
     @Test func theNodeAndExportDescribeTheBase() {
         let document = Frequency.schema.jsonSchema().object
         #expect(document?["x-stoic-transform"]?.object?["name"] == "Frequency")
-        // `describing:` defaulted to any JSON value: nothing but the annotation.
         #expect(document?["type"] == nil)
         guard case .transformed(let transform) = Frequency.schema.node else { return fail("node") }
         #expect(transform.examples == [50, "60Hz", 0.5])

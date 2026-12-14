@@ -53,8 +53,6 @@ public final class Channel<Element: Sendable>: Sendable, AsyncSequence {
         var receivers: [Receiver] = []
         var finished = false
         var nextID: UInt64 = 0
-        // Senders with an id that have not waited for space yet, and those of
-        // them whose cancellation or deadline came first.
         var arrivals = Arrivals<Void, Rejection>()
         var dropped = 0
 
@@ -74,12 +72,6 @@ public final class Channel<Element: Sendable>: Sendable, AsyncSequence {
 
     private let state = Mutex(State())
 
-    // Continuations are only ever resumed after `state` is unlocked. Resuming
-    // takes the woken task's status lock, and the runtime holds that same
-    // lock while it runs the task's cancellation handler — which takes
-    // `state`. Resuming under `state` is therefore a lock-order inversion
-    // that deadlocks when a delivery races a cancellation (found by review
-    // with a 100%-reproducible stress; now a regression test).
     private enum SendStep {
         case done
         case handOff(CheckedContinuation<Element?, Never>)
@@ -109,8 +101,6 @@ public final class Channel<Element: Sendable>: Sendable, AsyncSequence {
     public var isFinished: Bool {
         state.withLock { $0.finished }
     }
-
-    // MARK: Sending
 
     /// Sends `element`, applying the channel's overflow policy if it is full.
     ///
@@ -199,7 +189,6 @@ public final class Channel<Element: Sendable>: Sendable, AsyncSequence {
                     var receiver: CheckedContinuation<Element?, Never>?
                     let early = state.withLock { state -> Rejection?? in
                         if let early = state.arrivals.arrive(id) { return .some(early) }
-                        // Space may have opened between the first check and now.
                         if !state.receivers.isEmpty {
                             receiver = state.receivers.removeFirst().continuation
                             return .some(nil)
@@ -212,7 +201,6 @@ public final class Channel<Element: Sendable>: Sendable, AsyncSequence {
                         state.senders.append(Sender(id: id, element: element, continuation: continuation))
                         return nil
                     }
-                    // Wake others only after the lock is released (see below).
                     receiver?.resume(returning: element)
                     if let early { continuation.resume(returning: early) }
                 }
@@ -230,15 +218,12 @@ public final class Channel<Element: Sendable>: Sendable, AsyncSequence {
 
     private func leaveSenders(_ id: UInt64, because rejection: Rejection) {
         let sender = state.withLock { state -> Sender? in
-            // Not waiting yet: it will find this on arrival.
             if state.arrivals.leave(id, because: rejection) != nil { return nil }
             guard let index = state.senders.firstIndex(where: { $0.id == id }) else { return nil }
             return state.senders.remove(at: index)
         }
         sender?.continuation.resume(returning: rejection)
     }
-
-    // MARK: Receiving
 
     /// The next element, or `nil` once the channel is finished and drained —
     /// or when the receiving task is cancelled.
@@ -253,7 +238,6 @@ public final class Channel<Element: Sendable>: Sendable, AsyncSequence {
                 var woken: CheckedContinuation<Rejection?, Never>?
                 let ready = state.withLock { state -> Element?? in
                     if let element = state.popFirst() {
-                        // A waiting sender's element takes the freed place.
                         if !state.senders.isEmpty {
                             let sender = state.senders.removeFirst()
                             state.buffer.append(sender.element)
@@ -297,8 +281,6 @@ public final class Channel<Element: Sendable>: Sendable, AsyncSequence {
         for sender in senders { sender.continuation.resume(returning: Rejection(.closed, label: label)) }
         for receiver in receivers { receiver.continuation.resume(returning: nil) }
     }
-
-    // MARK: AsyncSequence
 
     public struct AsyncIterator: AsyncIteratorProtocol {
         let channel: Channel

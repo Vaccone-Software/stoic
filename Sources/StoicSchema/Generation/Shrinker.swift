@@ -1,13 +1,5 @@
 internal import StoicJSON
 
-/// Proposes simpler versions of a valid document, simplest first.
-///
-/// Shrinking is structural, toward the minima the schema itself states:
-/// numbers toward zero or the nearest bound, strings toward the shortest
-/// length, collections toward their minimum count, fields toward their
-/// defaults or toward absence. Candidates are only proposals; the caller
-/// decodes each and keeps those the schema accepts, so a proposal that
-/// breaks a rule the shrinker does not understand costs nothing.
 enum Shrinker {
     static func candidates(_ node: SchemaNode, _ value: JSONValue) -> [JSONValue] {
         var found: [JSONValue] = []

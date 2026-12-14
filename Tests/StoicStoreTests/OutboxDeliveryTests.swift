@@ -4,8 +4,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// What a delivery says about its entry, what becomes of an entry that cannot
-/// be sent, and delivering one entry at a time (design/15, Outbox).
 @Suite("Outbox delivery results")
 struct OutboxDeliveryTests {
     func disk() throws -> SimulatedFileSystem {
@@ -14,8 +12,6 @@ struct OutboxDeliveryTests {
         return disk
     }
 
-    /// A new policy each time: each one has its own retry budget, which a
-    /// shared one would spend across every test.
     static var quick: DeliveryPolicy { DeliveryPolicy(schedule: .fixed(.seconds(1)).attempts(3), budget: .unlimited) }
 
     func open(
@@ -25,7 +21,6 @@ struct OutboxDeliveryTests {
         try Outbox<String>.open(at: "/d/outbox", codec: codec, fileSystem: disk, policy: policy, compactionThreshold: threshold)
     }
 
-    /// Items that start with `!` no longer decode.
     static let pickyCodec = OutboxCodec<String>(
         encode: { Array($0.utf8) },
         decode: { bytes in
@@ -34,7 +29,6 @@ struct OutboxDeliveryTests {
             return text
         })
 
-    /// One word for what an outcome was, since an outcome carries an error.
     static func kind(_ outcome: DeliveryOutcome) -> String {
         switch outcome {
         case .delivered: "delivered"
@@ -49,8 +43,6 @@ struct OutboxDeliveryTests {
         if case .string(let value)? = event[key] { value } else { nil }
     }
 
-    /// Yields until `count` `deliver` calls are waiting their turn: the call
-    /// has met the delivery in progress, and the test may let that finish.
     static func untilWaiting(_ count: Int, on outbox: Outbox<String>, sourceLocation: SourceLocation = #_sourceLocation) async {
         for _ in 0..<100_000 {
             if await outbox.waitingDeliveries >= count { return }
@@ -58,8 +50,6 @@ struct OutboxDeliveryTests {
         }
         Issue.record("\(count) deliveries never began to wait", sourceLocation: sourceLocation)
     }
-
-    // MARK: A delivery says what became of its entry
 
     @Test(.failureMode("design/15", "the closure returns .discard"))
     func aDiscardedEntryLeavesTheQueueDurablyAndIsNotCountedAsDelivered() async throws {
@@ -77,7 +67,6 @@ struct OutboxDeliveryTests {
                 return .discard(reason: "http 400")
             }
         }
-        // Retried as any failure is until it said so; then dropped, and the run went on (stopAtFirst).
         #expect(report.discarded.map(\.key) == [bad])
         #expect(report.discarded.first?.reason == .refused("http 400"))
         #expect(report.discarded.first?.attempts == 3)
@@ -88,7 +77,6 @@ struct OutboxDeliveryTests {
         #expect(recorded.count == 1)
         #expect(recorded.first.flatMap { Self.text($0, "kind") } == "refused")
         #expect(recorded.first.flatMap { Self.text($0, "reason") } == "http 400")
-        // Durable: a relaunch finds nothing to send.
         disk.crash()
         #expect(await (try open(disk)).pendingCount == 0)
     }
@@ -137,8 +125,6 @@ struct OutboxDeliveryTests {
         #expect(report.delivered == [second])
     }
 
-    // MARK: Entries that cannot be sent
-
     @Test(.failureMode("design/15", "an item no longer decodes"))
     func byDefaultAnUndecodableEntryIsKeptAndHoldsAStopAtFirstQueue() async throws {
         let disk = try disk()
@@ -185,18 +171,12 @@ struct OutboxDeliveryTests {
         #expect(await (try open(disk, codec: Self.pickyCodec)).pendingCount == 0)
     }
 
-    // MARK: Expiry
-
-    /// One attempt, and entries an hour old expire.
     func expiring(maxAge: Duration = .seconds(3600)) -> DeliveryPolicy {
         DeliveryPolicy(schedule: .immediate.attempts(1), expiry: .init(maxAge: maxAge))
     }
 
     static let epoch = Moment(sinceEpoch: .seconds(1_800_000_000))
 
-    /// Runs `body` with the ambient wall clock on a test clock that starts at
-    /// ``epoch``: the outbox stamps and ages entries by `Moment.now`. Time
-    /// passing is `advance`; a person setting the clock is `jumpWallClock`.
     func onWallClock<R>(_ body: (TestClock) async throws -> R) async throws -> R {
         let clock = TestClock(wallClockStart: Self.epoch)
         return try await withTestAmbient(clock: clock) { () async throws -> R in try await body(clock) }
@@ -210,7 +190,7 @@ struct OutboxDeliveryTests {
             let old = try await outbox.enqueue("old")
             await clock.advance(by: .seconds(1800))
             let young = try await outbox.enqueue("young")
-            await clock.advance(by: .seconds(1900))   // old is 3700 s old, young 1900 s
+            await clock.advance(by: .seconds(1900))
             let report = try await outbox.deliverPending { entry in
                 seen.mutate { $0.append(entry.item) }
                 return .delivered
@@ -238,7 +218,7 @@ struct OutboxDeliveryTests {
         let (key, report) = try await onWallClock { clock in
             let outbox = try open(try disk(), policy: expiring())
             let key = try await outbox.enqueue("a")
-            clock.jumpWallClock(by: .seconds(-86_400))   // the user set the clock back a day
+            clock.jumpWallClock(by: .seconds(-86_400))
             return (key, try await outbox.deliverPending { _ in .delivered })
         }
         #expect(report.delivered == [key] && report.discarded.isEmpty)
@@ -265,11 +245,9 @@ struct OutboxDeliveryTests {
         let (key, report) = try await onWallClock { clock in
             var outbox = try open(disk, policy: expiring(), threshold: 1)
             let key = try await outbox.enqueue("a")
-            // A run that fails folds the log into a snapshot (the threshold is one byte).
             _ = try await outbox.deliverPending { _ in throw Unavailable() }
             #expect(disk.contents(of: "/d/outbox.snapshot") != nil)
             try await outbox.close()
-            // The enqueue now exists only in the snapshot.
             await clock.advance(by: .seconds(2 * 3600))
             outbox = try open(disk, policy: expiring())
             return (key, try await outbox.deliverPending { _ in .delivered })
@@ -313,15 +291,12 @@ struct OutboxDeliveryTests {
         #expect(records.isEmpty)
         try reader.close()
 
-        // With expiry, the same entries carry the time.
         let stamped = try Outbox<String>.open(
             at: "/d/stamped", codec: .utf8, fileSystem: disk, policy: expiring())
         try await stamped.enqueue("c")
         let stampedJournal = try Journal.open(at: "/d/stamped", fileSystem: disk)
         #expect(try stampedJournal.replay().records.map { $0.bytes[0] } == [0x03])
     }
-
-    // MARK: One entry
 
     @Test(.failureMode("design/15", "deliver(_:using:) names a pending entry"))
     func deliveringOneEntryAttemptsThatEntryAloneAndSaysWhatHappened() async throws {
@@ -396,7 +371,6 @@ struct OutboxDeliveryTests {
         #expect(Self.kind(try await single.value) == "delivered")
     }
 
-    /// A run held inside its first entry, and what to do while it is.
     struct HeldRun {
         let outbox: Outbox<String>
         let started = TestGate()
@@ -405,7 +379,6 @@ struct OutboxDeliveryTests {
         let peak = SendableBox(0)
         let attempts = SendableBox<[String]>([])
 
-        /// An attempt that notes itself, so a second at once shows.
         func note(_ entry: Outbox<String>.Entry) {
             active.mutate { $0 += 1 }
             peak.mutate { $0 = max($0, active.value) }
@@ -450,7 +423,7 @@ struct OutboxDeliveryTests {
         let inRun = try await outbox.enqueue("in the run")
         let run = held.start(holding: "in the run")
         await held.started.wait()
-        let later = try await outbox.enqueue("enqueued mid-run")   // not in this run
+        let later = try await outbox.enqueue("enqueued mid-run")
         let ofInRun = held.deliver(inRun)
         let ofLater = held.deliver(later)
         await Self.untilWaiting(2, on: outbox)
@@ -474,8 +447,6 @@ struct OutboxDeliveryTests {
         let run = held.start(holding: "busy")
         await held.started.wait()
         let target = try await outbox.enqueue("target")
-        // Kept, so the entry is still pending when the second caller's turn comes:
-        // it must not be attempted again for it.
         let first = held.deliver(target, answering: .keep)
         let second = held.deliver(target, answering: .keep)
         await Self.untilWaiting(2, on: outbox)
@@ -506,7 +477,6 @@ struct OutboxDeliveryTests {
         let report = try await run.value
         #expect(report.delivered.count == 1)
         #expect(await outbox.pendingKeys == [target], "never attempted")
-        // The turn was not leaked: the next delivery goes through.
         let outcome = try await outbox.deliver(target) { _ in .delivered }
         #expect(Self.kind(outcome) == "delivered")
     }

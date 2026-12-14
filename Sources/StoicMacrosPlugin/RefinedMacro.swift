@@ -5,13 +5,6 @@ import SwiftSyntax
 import SwiftSyntaxBuilder
 import SwiftSyntaxMacros
 
-/// `@Refined(Double.self, .range(0.1...10), .finite)`: a named refinement.
-///
-/// The macro adds the two requirements of `Refinement`, `Base` and
-/// `constraints`, to the type it is attached to, and checks the constraints
-/// as it checks the attributes of `@Schema`: that each fits the base type,
-/// that a range is not empty. The constraints are written as the library's
-/// own `Constraint` values and copied unchanged.
 struct RefinedMacro: MemberMacro, ExtensionMacro {
     static func expansion(
         of node: AttributeSyntax,
@@ -38,7 +31,6 @@ struct RefinedMacro: MemberMacro, ExtensionMacro {
     ) throws -> [ExtensionDeclSyntax] {
         guard let members = refinement(of: declaration, attribute: node, reporter: Reporter(context, silent: true))
         else { return [] }
-        // Only the protocols the type does not conform to already.
         func lacks(_ name: String) -> Bool {
             protocols.contains { type in
                 let text = type.trimmedDescription
@@ -57,18 +49,13 @@ private struct RefinementMembers {
     var access: String
     var base: String
     var constraints: [String]
-    /// Whether every value has a nearest admitted one: a number base, and
-    /// only ranges, `.finite` and at most one `.multipleOf`, so the
-    /// refinement can promise `ClampableRefinement`.
     var isClampable: Bool
 }
 
-/// The number types `Refined.init(clamping:)` is written for.
 private let clampableBases: Set<String> = [
     "Int", "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64", "Double",
 ]
 
-/// Whether constraints written as `constraints` can all be clamped to.
 private func clampable(_ constraints: [ExprSyntax]) -> Bool {
     var steps = 0
     for expression in constraints {
@@ -119,7 +106,6 @@ private func refinement(
         return nil
     }
 
-    // What the constraints say, as far as the macro can read them.
     var scalar: [Marker] = []
     var collection: [Marker] = []
     for argument in constraints {
@@ -133,9 +119,6 @@ private func refinement(
         reporter.error(first.expression, Problem(id: "unsupported-type", message: "the base type: \(error.reason)"))
     }
     if let baseType {
-        // A refinement's constraints are about the base value itself, so a
-        // number constraint does not reach inside an array the way an
-        // attribute on a property does.
         let topLevel: ValueType = baseType.collection == nil && !baseType.isOptional ? baseType : .json
         let subject = Subject(name: "the base type", typeText: baseText)
         checkFit(scalar: scalar, collection: [], type: topLevel, subject: subject, reporter: reporter)
@@ -150,9 +133,6 @@ private func refinement(
         isClampable: clampableBases.contains(baseText) && clampable(constraints.map(\.expression)))
 }
 
-/// A `.range(…)`, `.length(…)`, `.unique` and the like, read as the
-/// attribute of the same name would be. Anything else (a constant, a call
-/// to a helper) is the library's to check.
 private func constraint(from expression: ExprSyntax) -> Marker? {
     var name: String?
     var arguments: [LabeledExprSyntax] = []

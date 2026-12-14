@@ -6,8 +6,6 @@ import Testing
 
 @Suite("Diagnostic format")
 struct DiagnosticFormatTests {
-    /// The format is a contract with Xcode and SwiftPM, which parse it out
-    /// of tool output. Changing it silently turns errors into log noise.
     @Test func goldenOutput() {
         let source = """
             import Foundation
@@ -37,7 +35,6 @@ struct DiagnosticFormatTests {
     }
 
     @Test func columnsAreUTF8Bytes() throws {
-        // "é" is two bytes; Xcode counts bytes.
         let found = Linter().lint(source: "let é = 1; Task.detached { }\n", path: "/work/A.swift")
         let first = try #require(found.first)
         #expect(first.column == 13)
@@ -104,7 +101,6 @@ struct BaselineTests {
     }
 
     @Test func entriesSurviveEditsElsewhereInTheFile() {
-        // Lines move; the hash is of the line's text, so nothing changes.
         let shifted = "// a new header comment\n// and another\n\n" + source
         let outcome = lint(shifted, baseline: recorded())
         #expect(outcome.errors.isEmpty)
@@ -134,8 +130,6 @@ struct BaselineTests {
     }
 
     @Test func theCountMayOnlyFall() {
-        // A baselined line copied a second time is a new finding: each entry
-        // accepts one.
         let doubled = "func a() {\n    try? save()\n    try? save()\n}\n"
         let baseline = Baseline(
             recording: Linter().lint(source: "func a() {\n    try? save()\n}\n", path: "/work/Sources/A.swift"),
@@ -162,7 +156,6 @@ struct BaselineTests {
     @Test func theHashIsStableAndTrimmed() {
         #expect(Baseline.hash(ofLine: "try? save()") == Baseline.hash(ofLine: "    try? save()  "))
         #expect(Baseline.hash(ofLine: "try? save()") != Baseline.hash(ofLine: "try? load()"))
-        // FNV-1a of "" is its offset basis: pins the algorithm so a baseline written today stays readable.
         #expect(Baseline.hash(ofLine: "") == "cbf29ce484222325")
         #expect(Baseline.hash(ofLine: "a") == "af63dc4c8601ec8c")
     }

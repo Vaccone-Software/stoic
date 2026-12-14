@@ -4,8 +4,6 @@ import Testing
 
 @testable import StoicSchema
 
-/// Decodes JSON text with a schema, parsing it with the same options the
-/// schema's entry point would, and returns the full result.
 private func decode<V>(_ schema: Schema<V>, _ text: String, _ options: DecodeOptions = .strict) -> Decoded<V> {
     schema.decodeReporting(text, options: options)
 }
@@ -64,7 +62,6 @@ struct IntSchemaTests {
         #expect(result.issues[0].severity == .warning)
         #expect(result.issues[0].code == .typeMismatch)
         #expect(decode(.int(), "1e2", .lenient).value == 100)
-        // Still not 1.5.
         #expect(decode(.int(), "1.5", .lenient).value == nil)
     }
 
@@ -152,8 +149,6 @@ struct DoubleSchemaTests {
     }
 
     @Test func aNumberTooBigForDoubleNeverReachesTheSchema() {
-        // StoicJSON refuses it in text and in code alike, so a Double field
-        // cannot be handed infinity or a silent zero.
         #expect(JSONNumber(lexeme: "1e400") == nil)
         #expect(JSONNumber(lexeme: "1e-400") == nil)
     }
@@ -173,27 +168,22 @@ struct DoubleSchemaTests {
         #expect(decode(.double(), "-9007199254740993").issues.map(\.code) == [.precisionLoss])
         #expect(decode(.double(), "9007199254740993.0").issues.map(\.code) == [.precisionLoss])
         #expect(decode(.double(), "123456789012345678901234567890").issues.map(\.code) == [.precisionLoss])
-        // Exactly representable large values are fine.
         #expect(decode(.double(), "1e22").value == 1e22)
         #expect(decode(.double(), "4611686018427387904").value == 4_611_686_018_427_387_904)
     }
 
     @Test(.failureMode("design/06", "a number rounds, as a `Double`, across one of its constraints"))
     func aNumberThatRoundsAcrossABoundIsPrecisionLoss() {
-        // The digits are below 10; the Double they make is 10.0.
         let result = decode(.double(.lessThan(10)), "9.99999999999999999999")
         #expect(result.value == nil)
         #expect(result.issues.map(\.code) == [.precisionLoss])
         #expect(result.issues[0].message == "9.99999999999999999999 is read as 10, which is not a number that is less than 10")
         #expect(decode(.double(.lessThan(10)), "9.999999999999998").value == 9.999999999999998)
-        // Rounding onto an inclusive bound stays inside it.
         #expect(decode(.double(.range(0...1)), "0.99999999999999999999").value == 1)
-        // A subnormal: written as a literal, Linux's compiler refuses it for losing precision.
         #expect(decode(.double(.greaterThan(0)), "1e-320").value == Double("1e-320"))
     }
 
     @Test func whateverADoubleFieldReturnsItsSchemaValidates() {
-        // Near every kind of bound, from both sides, with too many digits.
         let schemas: [Schema<Double>] = [
             .double(.lessThan(10)), .double(.greaterThan(-1)), .double(.range(0...1)),
             .double(.range(0.1...0.3), .multipleOf(0.1)), .double(.lessThan(1e-300)),
@@ -274,15 +264,12 @@ struct StringSchemaTests {
     @Test func lengthAndPatternApply() {
         let schema = Schema.string(.length(1...5), .pattern("^[a-z]+$"))
         #expect(decode(schema, "\"abc\"").value == "abc")
-        // The pattern is not run on a string whose length already failed.
         #expect(decode(schema, "\"\"").issues.map(\.code) == [.tooShort])
         #expect(decode(schema, "\"abcdefg\"").issues.map(\.code) == [.tooLong])
         #expect(decode(schema, "\"ab1\"").issues.map(\.code) == [.patternMismatch])
     }
 
     @Test func aPatternIsCompiledOncePerDecode() {
-        // Not observable directly; this pins that many strings with one
-        // pattern all check correctly through the cache.
         let schema = Schema.array(of: .string(.pattern("^[0-9]+$")))
         let result = decode(schema, #"["1","a","22","b","333"]"#)
         #expect(result.issues.map(\.path.description) == ["$[1]", "$[3]"])
@@ -362,7 +349,7 @@ struct OptionalSchemaTests {
         let strict = Schema<Int?>.optional(.int())
         var state = EncodeState(style: .full)
         #expect(strict.encoder(nil, &state) == nil)
-        #expect(strict.encode(nil) == .null)  // nothing to leave out at the root
+        #expect(strict.encode(nil) == .null)
         #expect(strict.encode(5) == 5)
         let nullable = Schema<Int?>.optional(.int(), nullable: true)
         #expect(nullable.encode(nil) == .null)

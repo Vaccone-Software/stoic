@@ -7,8 +7,6 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// The app's server, from a script: numbered challenges, recorded enrolments,
-/// failures queued per call.
 final class ScriptedAttestServer: AppAttestServer {
     struct Enrolment: Sendable, Hashable {
         let key: String
@@ -59,14 +57,10 @@ final class ScriptedAttestServer: AppAttestServer {
     }
 }
 
-/// A secret store whose numbered writes can fail, to play a process that
-/// dies between two steps: the write that would have recorded the step is
-/// the one that never happens.
 final class FlakyStore: SecretStore {
     let inner = InMemorySecretStore()
     private let state = Mutex<(writes: Int, failing: [Int: SecretStoreError])>((0, [:]))
 
-    /// Fails the `number`-th call of `set` (1-based, counted from now on).
     func failWrite(_ number: Int, with error: SecretStoreError = .unavailable) {
         state.withLock { state in state.failing[state.writes + number] = error }
     }
@@ -86,7 +80,6 @@ final class FlakyStore: SecretStore {
 
     func delete(_ key: String) throws(SecretStoreError) { try inner.delete(key) }
 
-    /// The record's phase on file, for assertions.
     func phase(of account: String) -> String? {
         guard let data = try? inner.get("stoic.app-attest.\(account)"),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -94,14 +87,10 @@ final class FlakyStore: SecretStore {
     }
 }
 
-/// A phone: App Attest supported, not an extension.
 let aPhone = AppAttestPlatform(isSimulator: false, isMac: false, isAppExtension: false, isWatch: false)
 
-/// A backoff a test can follow: 2 s doubling, capped at 60 s, no jitter.
 let predictableBackoff = Schedule.exponential(base: .seconds(2)).capped(at: .seconds(60)).unjittered().attempts(8)
 
-/// An attester on a scripted service and server, made under the test's
-/// ambient context so it keeps the test clock.
 struct AttesterRig {
     let clock = TestClock()
     let events = RecordingInstrumentation()
@@ -126,15 +115,11 @@ struct AttesterRig {
         }
     }
 
-    /// Steps the clock deadline by deadline until `task` is done: at each
-    /// step, waits for `sleepers` to be asleep (the enrolment's timeout is
-    /// one) before moving to the next deadline.
     func drive<T: Sendable>(_ task: Task<T, Never>, sleepers: Int = 2, steps: Int = 40) async -> T {
         let done = SendableBox(false)
         let watcher = Task { _ = await task.value; done.mutate { $0 = true } }
         let real = ContinuousClock()
         for _ in 0..<steps where !done.value {
-            // Until `sleepers` are asleep, or the task is done; never longer than 5 s of real time.
             let limit = real.now.advanced(by: .seconds(5))
             while !done.value, clock.sleeperCount < sleepers, real.now < limit {
                 try? await real.sleep(for: .milliseconds(1))

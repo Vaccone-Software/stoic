@@ -91,9 +91,6 @@ public struct Wording: Sendable, Hashable, Codable, CustomStringConvertible {
         filling(defaultText) { $0.description }
     }
 
-    /// `template` with each `{name}` the arguments name replaced by
-    /// `format` of that argument. A placeholder with no argument, and a brace
-    /// that opens no placeholder, are left as they are.
     package func filling(_ template: String, _ format: (Argument) -> String) -> String {
         guard !arguments.isEmpty, template.contains("{") else { return template }
         var result = ""
@@ -108,7 +105,6 @@ public struct Wording: Sendable, Hashable, Codable, CustomStringConvertible {
                 result += format(argument)
                 rest = rest[rest.index(after: close)...]
             } else {
-                // Not one of ours: keep the brace and look again just after it.
                 result.append("{")
                 rest = rest[afterOpen...]
             }

@@ -86,7 +86,6 @@ public func simulate<R: Sendable>(
     return simulated
 }
 
-/// One run, without judging what it left behind.
 private func run<R: Sendable>(
     seed: UInt64?,
     limits: SimulationLimits,
@@ -96,14 +95,9 @@ private func run<R: Sendable>(
 ) async throws(SimulationFailure) -> Simulated<R> {
     let seed = seed ?? StoicTest.current?.seed ?? 0
     let simulation = Simulation(seed: seed, limits: limits, faults: faults, schedule: schedule, body: body)
-    // Started here, not on the driver's thread, so the body inherits the
-    // caller's task-locals (the running test, its traits). Its first job
-    // waits in the executor's queue until the driver runs it.
     let task = simulation.start()
     let outcome = await withTaskCancellationHandler {
         await withCheckedContinuation { (continuation: CheckedContinuation<Simulation<R>.Outcome, Never>) in
-            // The driver blocks a thread for the whole run, by design: it is
-            // the one thread the simulation runs on. Never a cooperative one.
             DispatchQueue(label: "stoic.simulation.\(seed)").async {
                 continuation.resume(returning: simulation.drive(task))
             }
@@ -169,7 +163,6 @@ public func simulate(
             }
         } catch {
             var failure = error
-            // A cancelled exploration is over; there is nothing to reproduce.
             if case .cancelled = failure.kind { throw failure }
             do {
                 _ = try await run(seed: seed, limits: limits, faults: faults, schedule: schedule, body)
@@ -479,9 +472,6 @@ public struct SimulationFailure: Error, CustomStringConvertible {
     }
 }
 
-// MARK: The engine
-
-/// One run: the executor, the clock, and the loop that drives them.
 final class Simulation<R: Sendable>: Sendable {
     enum Outcome: Sendable {
         case success(Simulated<R>)
@@ -499,8 +489,6 @@ final class Simulation<R: Sendable>: Sendable {
     private let result = Mutex<Result<R, any Error>?>(nil)
     private let tag = LedgerTags.next()
     private let cancelRequested = Atomic<Bool>(false)
-    // Sleeps on the simulation's clock begun by something other than the
-    // driver: an unstructured task, a hop from another thread.
     private let outsideSleeps = Atomic<Int>(0)
 
     init(seed: UInt64, limits: SimulationLimits, faults: SimulatedFaults, schedule: SimulationSchedule, body: @escaping @Sendable (SimulationContext) async throws -> R) {
@@ -511,10 +499,6 @@ final class Simulation<R: Sendable>: Sendable {
         let resolved = ResolvedSchedule(schedule, seed: seed)
         self.resolved = resolved
         self.executor = SimulationExecutor(seed: seed, strategy: resolved.strategy)
-        // A task the simulation does not drive that goes to sleep on its
-        // clock must wake the driver: otherwise the driver, finding nothing
-        // runnable and no sleeper yet, waits out its patience and calls the
-        // run stalled while the sleeper it needs is already registered.
         clock.observeSleeps { [weak self] in
             if let self, !executor.isOnDriverThread {
                 outsideSleeps.add(1, ordering: .relaxed)
@@ -528,9 +512,6 @@ final class Simulation<R: Sendable>: Sendable {
         executor.wake()
     }
 
-    /// Runs the simulation to its end on the calling thread.
-    /// Starts the body on the simulation's executor. Call from the caller's
-    /// context, then ``drive(_:)``.
     func start() -> Task<Void, Never> {
         let faults = faults
         let context = SimulationContext(seed: seed, clock: clock, events: events)
@@ -563,7 +544,6 @@ final class Simulation<R: Sendable>: Sendable {
         }
     }
 
-    /// Runs the simulation to its end on the calling thread.
     func drive(_ task: Task<Void, Never>) -> Outcome {
         executor.beginDriving()
         FaultPoint.install()
@@ -574,8 +554,6 @@ final class Simulation<R: Sendable>: Sendable {
         var steps = 0
         var fingerprint = Fingerprint()
         var failure: SimulationFailure.Kind?
-        // After a failure the body is cancelled and given a bounded chance
-        // to unwind, so its cleanup runs simulated too.
         var windDownSteps = 0
         var windDownEnds: TestClock.Instant?
         var outsideIsWedged = false
@@ -590,13 +568,7 @@ final class Simulation<R: Sendable>: Sendable {
 
         while true {
             if failure == nil, cancelRequested.load(ordering: .relaxed) { fail(.cancelled) }
-            // The body's end is the run's end, even if something it left
-            // behind could run forever: that is `leftover`, not a step limit.
             if self.result.withLock({ $0 != nil }) { break }
-            // Time may pass while work is still runnable: the next timer fires
-            // early, on some seeds, a bounded number of times — a timeout
-            // that lands in the middle of a computation. Never while outside
-            // work is outstanding, which time waits for.
             if failure == nil, earlyTimers.budget > 0, executor.runnableCount > 0, clock.sleeperCount > 0,
                earlyTimers.roll(), !ExternalWork.isOutstanding(tag: tag), let now = clock.fireNextDeadline() {
                 earlyTimers.budget -= 1
@@ -619,10 +591,6 @@ final class Simulation<R: Sendable>: Sendable {
                 continue
             }
             if let windDownEnds, clock.now >= windDownEnds { break }
-            // Time stands still while work handed outside is outstanding:
-            // it would be done by now in real time.
-            // Once a wait for it has timed out, it is wedged, not slow: stop
-            // waiting for it before every timer.
             if !ExternalWork.isOutstanding(tag: tag) {
                 outsideIsWedged = false
             } else if !outsideIsWedged {
@@ -634,21 +602,9 @@ final class Simulation<R: Sendable>: Sendable {
                 if start.duration(to: now) > limits.virtualTime { fail(.virtualTimeLimit) }
                 continue
             }
-            // Nothing runnable, nothing asleep. If nothing from outside has
-            // taken part in this run, nothing is likely to start now. Only
-            // silence counts: a job arriving, or anything outside registering
-            // on the clock, wakes the driver and the window starts again.
             let outside = executor.outsideArrivals > 0 || outsideSleeps.load(ordering: .relaxed) > 0 || ExternalWork.isOutstanding(tag: tag)
             let patience = outside ? limits.stall : min(limits.quietStall, limits.stall)
             if executor.waitForArrival(within: patience) { continue }
-            // A window is real time, and real time is load: a machine
-            // running other tests flat out may not have started a task of
-            // the app's, or fired its timer, within any patience. Before
-            // calling the run stalled, prove the thread pools are answering,
-            // and give what they had queued one more window to arrive. The
-            // pools get far longer than any patience: an idle pool answers
-            // at once, so a real deadlock is still called promptly, and a
-            // pool too busy to answer is evidence of load, not of a stall.
             if failure == nil, executor.waitForPoolsToAnswer(within: max(limits.stall, Self.poolPatience)),
                executor.waitForArrival(within: max(.milliseconds(50), patience / 4)) { continue }
             if failure != nil { break }
@@ -656,7 +612,6 @@ final class Simulation<R: Sendable>: Sendable {
         }
 
         let elapsed = start.duration(to: clock.now)
-        // What the run left behind, before it is cleaned up.
         let leftover = TaskLedger.entries(tag: tag)
         let outsideJobs = executor.outsideArrivals
         let outsideSleepCount = outsideSleeps.load(ordering: .relaxed)
@@ -681,21 +636,10 @@ final class Simulation<R: Sendable>: Sendable {
 }
 
 extension Simulation {
-    /// The longest the driver waits for the thread pools to answer before
-    /// calling a run stalled: generous, because only a loaded machine is
-    /// slow to answer, and an idle one answers in microseconds.
     static var poolPatience: Duration { .seconds(30) }
 }
 
 extension Simulation {
-    /// Cancels what the run left behind that Stoic can reach — its ledger
-    /// tasks, and everything asleep on its clock — and drives the executor
-    /// until it is quiet, a bounded number of steps. Without this, a task
-    /// parked on the clock keeps the clock, and itself, alive for the rest
-    /// of the process, and a cancelled one never gets to run its cleanup.
-    /// Not counted in the run's steps or fingerprint.
-    ///
-    /// - Returns: The ledger tasks that were still running afterwards.
     fileprivate func unwind(_ root: Task<Void, Never>) -> [TaskLedger.Entry] {
         var budget = 20_000
         for _ in 0..<8 {
@@ -706,15 +650,12 @@ extension Simulation {
                 executor.run(job)
                 budget -= 1
             }
-            // Cleanup may itself have gone to sleep or started more work.
             if budget == 0 || (clock.sleeperCount == 0 && TaskLedger.entries(tag: tag).isEmpty) { break }
         }
         return TaskLedger.entries(tag: tag)
     }
 }
 
-/// The fault policy of one run: which sites are on, and when they fire,
-/// all from the seed.
 final class SeededFaults: FaultPolicy {
     private struct State {
         var random: SplitMix
@@ -727,7 +668,6 @@ final class SeededFaults: FaultPolicy {
 
     init(seed: UInt64, settings: SimulatedFaults) {
         self.settings = settings
-        // Its own stream, so faults do not shift the scheduler's choices.
         state = Mutex(State(random: SplitMix(seed: seed ^ 0xB066_1F1E_D00D_F00D)))
     }
 
@@ -759,8 +699,6 @@ final class SeededFaults: FaultPolicy {
     }
 }
 
-/// A schedule with every seeded choice made: the strategy, and how often
-/// timers fire early.
 struct ResolvedSchedule: Sendable {
     enum Strategy: Sendable, Hashable {
         case uniform
@@ -770,16 +708,11 @@ struct ResolvedSchedule: Sendable {
     let strategy: Strategy
     let earlyTimers: EarlyTimers
 
-    /// The portfolio, by seed: half uniform, half PCT at depths two to four.
-    /// Contiguous seeds cover it evenly, and the PCT seeds come early.
     private static let portfolio: [Strategy?] = [nil, nil, nil, .pct(depth: 2, horizon: 0), nil, .pct(depth: 3, horizon: 0), nil, .pct(depth: 4, horizon: 0)]
 
     init(_ schedule: SimulationSchedule, seed: UInt64) {
-        // Separate streams, so choosing one never shifts another.
         var chooser = SplitMix(seed: seed ^ 0x5CED_01E5_C0DE_0001)
         func horizon(_ forced: Int?) -> Int {
-            // No way to know how long a run is before it runs: a magnitude
-            // from sixteen steps to eight thousand, by the seed.
             max(2, forced ?? 16 << Int(chooser.next() % 10))
         }
         switch schedule.strategy {
@@ -797,7 +730,6 @@ struct ResolvedSchedule: Sendable {
         if schedule.earlyTimers {
             var timers = SplitMix(seed: seed ^ 0x71EE_5000_C0DE_0002)
             let draw = timers.next()
-            // Half the seeds keep time to the quiet moments.
             earlyTimers = draw & 1 == 0 ? .never : EarlyTimers(oneIn: [8, 32, 128][Int((draw >> 1) % 3)], random: timers)
         } else {
             earlyTimers = .never
@@ -815,8 +747,6 @@ struct ResolvedSchedule: Sendable {
     }
 }
 
-/// When a timer fires while jobs are still runnable: a seeded chance at
-/// every step, spent from a small budget so that progress is never starved.
 struct EarlyTimers: Sendable {
     static let never = EarlyTimers(oneIn: nil, random: SplitMix(seed: 0))
 
@@ -836,15 +766,11 @@ struct EarlyTimers: Sendable {
     }
 }
 
-/// A task executor that queues jobs and lets its driver run them one at a
-/// time, choosing the next from a seed: uniformly, or by PCT priorities.
 final class SimulationExecutor: TaskExecutor {
     private struct Entry {
         var job: UnownedJob
         var arrival: UInt64
         var priority: UInt64
-        /// The task the job belongs to; `nil` for a job that is not a task's
-        /// (an actor draining its mailbox).
         var task: UInt64?
     }
 
@@ -853,37 +779,22 @@ final class SimulationExecutor: TaskExecutor {
         var arrivals: UInt64 = 0
         var random: SplitMix
         var pct: PCT?
-        // The driver's thread, once it starts, and whether any job has been
-        // enqueued from another one since.
         var driverThread: UInt64?
         var outsideArrivals = 0
     }
 
-    /// PCT's bookkeeping. `State.jobs` is a max-heap by priority while it is
-    /// in use.
     fileprivate struct PCT {
         var random: SplitMix
         var priorities: [UInt64: UInt64] = [:]
-        /// Pick number to the priority the task picked then is demoted to.
         var changePoints: [Int: UInt64] = [:]
         var picks = 0
-        /// The task whose job is running, and how many picks in a row were
-        /// its own.
         var running: UInt64?
         var streak = 0
     }
 
-    /// How many picks in a row a task may take, re-enqueuing itself each
-    /// time (`Task.yield` takes two picks), before the yield demotes it. Pure demotion at
-    /// the first yield turns PCT into round-robin for tasks that yield, and
-    /// a bug that needs one task to run twenty yields ahead of another can
-    /// no longer be found; none would let a spin-wait starve the task it
-    /// waits for.
     static let spinLimit = 256
 
     private let state: Mutex<State>
-    // Signalled on every arrival, so a driver with nothing to run can wait
-    // for work from outside the simulation without spinning.
     private let arrival = DispatchSemaphore(value: 0)
     private let wantsIdentity: Bool
 
@@ -896,7 +807,6 @@ final class SimulationExecutor: TaskExecutor {
             wantsIdentity = true
             var pct = PCT(random: SplitMix(seed: seed ^ 0xBC70_0000_0000_0003))
             for k in 1..<depth {
-                // Distinct pick numbers; a collision moves to the next free one.
                 var pick = 1 + Int(pct.random.next() % UInt64(horizon))
                 while pct.changePoints[pick] != nil { pick += 1 }
                 pct.changePoints[pick] = UInt64(k)
@@ -907,20 +817,10 @@ final class SimulationExecutor: TaskExecutor {
     }
 
     func enqueue(_ job: consuming ExecutorJob) {
-        // The moment the job is in the queue, the driver may run it from
-        // another thread, finish the body, and release the simulation, and
-        // with it this executor, while this call still has the arrival to
-        // signal. The runtime does not keep an executor alive for the length
-        // of its own `enqueue`: a task's preference outlives the job only
-        // until the task is freed, and the job being queued may be its last.
-        // So this call holds its own reference, taken while the executor is
-        // certainly alive (the runtime is calling it) and given back last.
-        // unsafe: balanced by the release in the defer.
         let keepAlive = unsafe Unmanaged.passRetained(self)
         defer { unsafe keepAlive.release() }
         let job = UnownedJob(job)
         let thread = currentThreadID()
-        // The task's identity is read from the job's description, outside the lock.
         let identity = wantsIdentity ? JobIdentity(job) : .unknown
         state.withLock { state in
             if let driver = state.driverThread, driver != thread { state.outsideArrivals += 1 }
@@ -931,17 +831,11 @@ final class SimulationExecutor: TaskExecutor {
                 let owner: UInt64?
                 switch identity {
                 case .unknown where state.jobs.isEmpty && state.arrivals == 1:
-                    // The runtime's description is not what this expects:
-                    // choose uniformly rather than guess.
                     state.pct = nil
                     owner = nil
                 case .task(let id):
                     owner = id
                 case .actor, .unknown:
-                    // Not a task's own job: an actor draining its mailbox, or
-                    // what `Task.yield` queues to resume the task. When the
-                    // job running now queues it, it belongs to that task's
-                    // thread of work and takes its priority.
                     owner = onDriver ? state.pct?.running : nil
                 }
                 if state.pct != nil {
@@ -957,53 +851,37 @@ final class SimulationExecutor: TaskExecutor {
             if state.pct != nil { Self.siftUp(&state.jobs, state.jobs.count - 1) }
         }
         #if DEBUG
-        // A test's seam: the window in which the job is queued and this call
-        // has not yet signalled, held open so a test can prove the executor
-        // outlives it.
         afterPublishing.withLock { $0 }?.run()
         #endif
         arrival.signal()
     }
 
     #if DEBUG
-    /// Runs on the enqueuing thread after the job is queued and before the
-    /// driver is signalled; see ``enqueue(_:)``.
     let afterPublishing = Mutex<Hook?>(nil)
 
-    /// A struct, not a bare closure: a closure read back out of a `Mutex`
-    /// is stored again wrapped in a reabstraction thunk, one more layer on
-    /// every read, and a hook read once per job overflows the stack.
     struct Hook: Sendable {
         let run: @Sendable () -> Void
     }
     #endif
 
-    /// Marks the calling thread as the driver. Jobs enqueued from any other
-    /// thread after this are work from outside the simulation.
     func beginDriving() {
         let thread = currentThreadID()
         state.withLock { $0.driverThread = thread }
     }
 
-    /// How many jobs have arrived from a thread other than the driver's.
     var outsideArrivals: Int {
         state.withLock { $0.outsideArrivals }
     }
 
-    /// Whether the calling thread is the driver's.
     var isOnDriverThread: Bool {
         let thread = currentThreadID()
         return state.withLock { $0.driverThread == thread }
     }
 
-    /// How many jobs are runnable.
     var runnableCount: Int {
         state.withLock { $0.jobs.count }
     }
 
-    /// Removes the next job to run. Also returns its arrival number and how
-    /// many were runnable, for the fingerprint: the arrival number tells two
-    /// runs apart that chose the same index from queues in different orders.
     func takeNext() -> (UnownedJob, UInt64, Int)? {
         state.withLock { state in
             guard !state.jobs.isEmpty else { return nil }
@@ -1022,27 +900,15 @@ final class SimulationExecutor: TaskExecutor {
     }
 
     func run(_ job: UnownedJob) {
-        // unsafe: every job is taken from the queue exactly once and run
-        // here, on this executor, which is what the runtime requires.
         unsafe job.runSynchronously(on: unsafe asUnownedTaskExecutor())
     }
 
-    /// Waits up to `limit` of real time for a job to arrive.
     func waitForArrival(within limit: Duration) -> Bool {
         let (seconds, attoseconds) = limit.components
-        // Capped at a day: a larger wait would overflow the dispatch time.
         let nanoseconds = Int(min(max(seconds, 0), 86_400)) * 1_000_000_000 + Int(attoseconds / 1_000_000_000)
         return arrival.wait(timeout: .now() + .nanoseconds(nanoseconds)) == .success
     }
 
-    /// Waits up to `limit` of real time for the cooperative thread pool and
-    /// Dispatch's global queue each to run a trivial job: proof that work the
-    /// app started a moment ago, a `Task {}` or a `DispatchQueue.global()`
-    /// block, has had its chance to run, even on a machine that is busy.
-    /// Both, because they are separate pools and a loaded machine starves
-    /// them separately. Called from the driver's own thread, outside any
-    /// task, so the task probe has no executor preference and goes where an
-    /// app's unstructured `Task {}` goes.
     func waitForPoolsToAnswer(within limit: Duration) -> Bool {
         let answered = DispatchSemaphore(value: 0)
         Task { answered.signal() }
@@ -1053,12 +919,9 @@ final class SimulationExecutor: TaskExecutor {
         return answered.wait(timeout: deadline) == .success && answered.wait(timeout: deadline) == .success
     }
 
-    /// Wakes a driver waiting for arrivals, to notice a cancellation.
     func wake() {
         arrival.signal()
     }
-
-    // MARK: Max-heap by priority, then by arrival (earlier first)
 
     private static func before(_ a: Entry, _ b: Entry) -> Bool {
         a.priority != b.priority ? a.priority > b.priority : a.arrival < b.arrival
@@ -1092,13 +955,6 @@ final class SimulationExecutor: TaskExecutor {
 }
 
 extension SimulationExecutor {
-    /// Which task a job belongs to.
-    ///
-    /// The runtime offers no API for it. `UnownedJob.description` is
-    /// `UnownedJob(id: 12)` for a task's job and `UnownedJob(id: nil)` for
-    /// one that is not (an actor draining its mailbox). This is the only
-    /// place that reads it; if the format ever changes, the first job
-    /// reads as `unknown` and PCT falls back to uniform choice.
     enum JobIdentity: Equatable {
         case task(UInt64)
         case actor
@@ -1126,18 +982,14 @@ extension SimulationExecutor {
 }
 
 extension SimulationExecutor.PCT {
-    /// A priority above every demoted one.
     mutating func freshPriority() -> UInt64 {
         random.next() | (1 << 40)
     }
 
-    /// The priority a task's next job queues with.
     mutating func priority(of task: UInt64, enqueuedByItself: Bool) -> UInt64 {
         if priorities[task] == nil { priorities[task] = freshPriority() }
-        // It is the one running, and it queued itself again: it yielded. A
-        // long streak of that is a spin-wait; give way to everyone else.
         if enqueuedByItself, running == task, streak >= SimulationExecutor.spinLimit {
-            priorities[task] = 0   // below even the change points' demotions
+            priorities[task] = 0
             streak = 0
         }
         return priorities[task]!
@@ -1151,7 +1003,6 @@ extension SimulationExecutor.PCT {
     }
 }
 
-/// An identifier of the calling thread, stable for its life.
 func currentThreadID() -> UInt64 {
     #if canImport(Darwin)
     var id: UInt64 = 0
@@ -1162,7 +1013,6 @@ func currentThreadID() -> UInt64 {
     #endif
 }
 
-/// SplitMix64: small, fast, and identical on every platform.
 struct SplitMix {
     private var state: UInt64
 
@@ -1179,7 +1029,6 @@ struct SplitMix {
     }
 }
 
-/// FNV-1a over 64-bit words.
 struct Fingerprint {
     private(set) var value: UInt64 = 0xCBF2_9CE4_8422_2325
 

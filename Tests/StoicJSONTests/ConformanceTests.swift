@@ -1,11 +1,6 @@
 import StoicJSON
 import Testing
 
-// Accept/reject tables in the spirit of Nicolas Seriot's JSONTestSuite:
-// `y_` cases must parse, `n_` cases must fail, and every failure carries the
-// stable error code that says why. Inputs that need exact bytes are built
-// from byte arrays so no source-file encoding can change them.
-
 struct Accept: Sendable, CustomTestStringConvertible {
     var name: String
     var bytes: [UInt8]
@@ -55,7 +50,6 @@ private func deepArrays(_ depth: Int) -> String {
 }
 
 let acceptCases: [Accept] = [
-    // Structure
     Accept("array_empty", "[]", []),
     Accept("array_whitespace_everywhere", " \t\r\n[ \t\r\n1 \t\r\n, \t\r\n2 \t\r\n] \t\r\n", [1, 2]),
     Accept("array_nested", "[[],[[]]]", [[], [[]]]),
@@ -69,7 +63,6 @@ let acceptCases: [Accept] = [
     Accept("object_member_named_proto", #"{"__proto__":1,"constructor":2}"#),
     Accept("depth_exactly_64", deepArrays(64)),
 
-    // Scalars at the root (RFC 8259, not RFC 4627)
     Accept("root_null", "null", nil),
     Accept("root_true", "true", true),
     Accept("root_false", "false", false),
@@ -77,7 +70,6 @@ let acceptCases: [Accept] = [
     Accept("root_number", "42", 42),
     Accept("root_whitespace_around", " \t\n\r null \t\n\r", nil),
 
-    // Numbers
     Accept("number_zero", "0", 0),
     Accept("number_negative_zero", "-0", 0),
     Accept("number_negative", "-1", -1),
@@ -95,7 +87,6 @@ let acceptCases: [Accept] = [
     Accept("number_big_integer_in_double_range", "123456789012345678901234567890"),
     Accept("number_in_array_then_close", "[1]", [1]),
 
-    // Strings
     Accept("string_empty", #""""#, ""),
     Accept("string_simple_escapes", #""\"\\\/\b\f\n\r\t""#, "\"\\/\u{8}\u{C}\n\r\t"),
     Accept("string_unicode_escape", #""\u0041\u00e9\u00E9""#, "A\u{E9}\u{E9}"),
@@ -116,13 +107,11 @@ let acceptCases: [Accept] = [
     Accept("string_bom_inside", bytes: quoted([0xEF, 0xBB, 0xBF]), "\u{FEFF}"),
     Accept("string_combining_sequence_kept", "\"e\u{301}\"", "e\u{301}"),
 
-    // Literals around structure
     Accept("literal_adjacent_to_structure", "[true,false,null]", [true, false, nil]),
     Accept("literal_then_close", "{\"a\":true}", ["a": true]),
 ]
 
 let rejectCases: [Reject] = [
-    // Empty and truncated
     Reject("empty", "", .emptyInput),
     Reject("only_whitespace", " \t\r\n", .emptyInput),
     Reject("array_open", "[", .unexpectedEnd),
@@ -136,7 +125,6 @@ let rejectCases: [Reject] = [
     Reject("literal_truncated", "tru", .unexpectedEnd),
     Reject("literal_truncated_in_array", "[nul", .unexpectedEnd),
 
-    // Punctuation
     Reject("array_double_comma", "[1,,2]", .unexpectedCharacter),
     Reject("array_leading_comma", "[,1]", .unexpectedCharacter),
     Reject("array_missing_comma", "[1 2]", .unexpectedCharacter),
@@ -158,7 +146,6 @@ let rejectCases: [Reject] = [
     Reject("stray_colon", ":", .unexpectedCharacter),
     Reject("stray_closer", "]", .unexpectedCharacter),
 
-    // Trailing content
     Reject("two_numbers", "1 2", .trailingContent),
     Reject("two_values", "{} []", .trailingContent),
     Reject("extra_closer", "[]]", .trailingContent),
@@ -166,13 +153,11 @@ let rejectCases: [Reject] = [
     Reject("nul_after_root", "{}\u{0}", .trailingContent),
     Reject("number_underscore_tail", "1_000", .trailingContent),
 
-    // Comments belong to the .jsonc dialect only
     Reject("line_comment", "// c\n1", .commentNotAllowed),
     Reject("block_comment", "/* c */ 1", .commentNotAllowed),
     Reject("comment_in_array", "[1/**/]", .commentNotAllowed),
     Reject("comment_after_root", "1 // c", .commentNotAllowed),
 
-    // Literals
     Reject("literal_capitalised", "True", .unexpectedCharacter),
     Reject("literal_mixed_case", "tRue", .unexpectedCharacter),
     Reject("literal_wrong_tail", "nul1", .unexpectedCharacter),
@@ -181,7 +166,6 @@ let rejectCases: [Reject] = [
     Reject("literal_run_on_literal", "truefalse", .unexpectedCharacter),
     Reject("literal_undefined", "undefined", .unexpectedCharacter),
 
-    // Numbers
     Reject("number_leading_zero", "01", .invalidNumber),
     Reject("number_leading_zero_negative", "-01", .invalidNumber),
     Reject("number_leading_zeros_fraction", "00.5", .invalidNumber),
@@ -212,7 +196,6 @@ let rejectCases: [Reject] = [
     Reject("number_huge_integer", String(repeating: "9", count: 400), .numberOutOfRange),
     Reject("number_long_decimal_underflow", "0." + String(repeating: "0", count: 400) + "1", .numberOutOfRange),
 
-    // Strings
     Reject("string_unterminated", #""abc"#, .unterminatedString),
     Reject("string_only_quote", "\"", .unterminatedString),
     Reject("string_ends_after_backslash", #""\"#, .unterminatedString),
@@ -246,7 +229,6 @@ let rejectCases: [Reject] = [
     Reject("key_lone_surrogate", #"{"\uD800":1}"#, .loneSurrogate),
     Reject("string_high_then_bad_hex", #""\uD800\uZZZZ""#, .invalidUnicode),
 
-    // Invalid UTF-8, inside strings
     Reject("utf8_overlong_2byte_c0", bytes: quoted([0xC0, 0x80]), .invalidUTF8),
     Reject("utf8_overlong_2byte_c1", bytes: quoted([0xC1, 0xBF]), .invalidUTF8),
     Reject("utf8_overlong_3byte", bytes: quoted([0xE0, 0x80, 0x80]), .invalidUTF8),
@@ -274,7 +256,6 @@ let rejectCases: [Reject] = [
     Reject("utf8_truncated_at_end_of_input", bytes: utf8("\"", [0xE2, 0x82]), .invalidUTF8),
     Reject("utf8_invalid_in_key", bytes: utf8("{\"", [0xFF], "\":1}"), .invalidUTF8),
 
-    // Invalid UTF-8 and BOM, outside strings
     Reject("utf8_invalid_between_tokens", bytes: utf8("[", [0xFF], "]"), .invalidUTF8),
     Reject("utf8_invalid_after_root", bytes: utf8("1 ", [0xC0]), .trailingContent),
     Reject("bom_not_allowed", bytes: [0xEF, 0xBB, 0xBF] + Array("[]".utf8), .byteOrderMark),
@@ -282,21 +263,18 @@ let rejectCases: [Reject] = [
     Reject("nonascii_valid_outside_string", "[\u{E9}]", .unexpectedCharacter),
     Reject("nonascii_valid_bare_key", "{\u{E9}:1}", .unexpectedCharacter),
 
-    // Whitespace that JSON does not define
     Reject("vertical_tab_is_not_whitespace", "[1,\u{0B}2]", .unexpectedCharacter),
     Reject("form_feed_is_not_whitespace", "[1,\u{0C}2]", .unexpectedCharacter),
     Reject("nbsp_is_not_whitespace", "[1,\u{A0}2]", .unexpectedCharacter),
     Reject("line_separator_is_not_whitespace", "[1,\u{2028}2]", .unexpectedCharacter),
     Reject("nul_is_not_whitespace", "[1,\u{0}2]", .unexpectedCharacter),
 
-    // Duplicate keys, by default
     Reject("duplicate_key", #"{"a":1,"a":2}"#, .duplicateKey),
     Reject("duplicate_key_via_escape", #"{"a":1,"\u0061":2}"#, .duplicateKey),
     Reject("duplicate_key_nested", #"{"x":{"a":1,"b":2,"a":3}}"#, .duplicateKey),
     Reject("duplicate_key_non_adjacent", #"{"a":1,"b":2,"c":3,"a":4}"#, .duplicateKey),
     Reject("duplicate_empty_key", #"{"":1,"":2}"#, .duplicateKey),
 
-    // Depth
     Reject("depth_65", deepArrays(65), .depthLimit),
 ]
 
@@ -309,7 +287,6 @@ struct ConformanceTests {
         if let expected = input.expected {
             #expect(value == expected)
         }
-        // Whatever was accepted must survive a trip through every style.
         for style in [JSONEncodingStyle.canonical, .compact, .pretty(indent: 2)] {
             let again = parse(value.encoded(style: style))
             #expect(again.value == value, "style \(style)")
@@ -326,7 +303,6 @@ struct ConformanceTests {
     }
 
     @Test func tableSizes() {
-        // The brief asks for a broad table; keep it from silently shrinking.
         #expect(acceptCases.count + rejectCases.count >= 200)
     }
 
@@ -334,8 +310,6 @@ struct ConformanceTests {
         #expect(Set(acceptCases.map(\.name)).count == acceptCases.count)
         #expect(Set(rejectCases.map(\.name)).count == rejectCases.count)
     }
-
-    // MARK: Behaviours the tables cannot say
 
     @Test func canonicallyEquivalentKeysAreDistinct() throws {
         let value = try #require(parse("{\"\u{E9}\":1,\"e\u{301}\":2}").value)

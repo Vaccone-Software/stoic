@@ -1,9 +1,3 @@
-/// One run of a supervisor: a single loop that owns all of its state.
-///
-/// Children, their monitors and their restart timers report to the loop
-/// through one stream, and only the loop decides, so no decision races
-/// another. A signal from a child generation that has since been stopped or
-/// replaced is stale and ignored.
 struct SupervisorRun {
     private enum Signal: Sendable {
         case exited(index: Int, generation: UInt64, error: (any Error)?)
@@ -12,23 +6,10 @@ struct SupervisorRun {
     }
 
     private struct Slot {
-        /// What the slot is doing. Each phase holds what belongs to it and
-        /// nothing else: a finished slot has no task and no timer because
-        /// there is nowhere to keep one.
         enum Phase {
-            /// No task, and no restart of its own waiting: before the first
-            /// start, after the child stopped and before the decision about it
-            /// is made, and while another slot's restart, which has this one
-            /// in its group, is the one that will start it.
             case stopped
-            /// The child's task, and the monitor that watches its heartbeat
-            /// when it has a policy.
             case running(task: Task<Void, Never>, monitor: Task<Void, Never>?)
-            /// This slot's decision is waiting for `timer` to fire, and then
-            /// starts every child of `group`, this one among them.
             case restartScheduled(timer: Task<Void, Never>, group: [Int])
-            /// Ended for good (a transient child that returned, a temporary
-            /// one): a group restart does not bring it back.
             case finished
         }
 
@@ -37,8 +18,6 @@ struct SupervisorRun {
         var cause: CancellationCauseBox?
         var startedAt: AnyClock.Instant?
         var stepper: Schedule.Stepper
-        // When the current run of failures began: the backoff schedule's
-        // elapsed time counts from here, and starts over with the stepper.
         var streakStart: AnyClock.Instant?
 
         var isRunning: Bool {
@@ -49,8 +28,6 @@ struct SupervisorRun {
             if case .finished = phase { true } else { false }
         }
 
-        /// Calls off the restart this slot is waiting for, if it is waiting
-        /// for one: its group is no longer started by it.
         mutating func cancelScheduledRestart() {
             guard case .restartScheduled(let timer, _) = phase else { return }
             timer.cancel()
@@ -103,8 +80,6 @@ struct SupervisorRun {
 
             case .restartDue(let index, let generation):
                 guard slots[index].generation == generation else { continue }
-                // A decision made since replaced the restart this signal
-                // belongs to, after its timer had fired: nothing is waiting.
                 if case .restartScheduled(_, let group) = slots[index].phase {
                     slots[index].phase = .stopped
                     for member in group {
@@ -129,16 +104,11 @@ struct SupervisorRun {
                 return
             }
         }
-        // The stream ends only when this task is cancelled.
         await stopAll(&slots)
         finish(.stopped, level: .info, child: nil, error: nil)
         throw CancellationError()
     }
 
-    // MARK: Decisions
-
-    /// Decides what follows a child stopping. Returns an escalation when the
-    /// intensity is exceeded.
     private func handleStop(
         _ index: Int,
         error: (any Error)?,
@@ -149,9 +119,6 @@ struct SupervisorRun {
         let child = supervisor.children[index]
         let failed = error != nil
         supervisor.publish(.exited(child: child.label, failed: failed))
-        // A child the supervisor did not stop that ends with a cancellation
-        // was cancelled by something else: it stopped when it should not
-        // have, so it counts as a failure, and the report says how it ended.
         let cancelledFromOutside = error.map(containsCancellation) ?? false
         record("supervisor.child_exited", failed ? .warning : .info, child: index, error: error,
                extra: cancelledFromOutside ? [.init("cause", .string("cancelled_from_outside"), privacy: .public)] : [])
@@ -180,41 +147,26 @@ struct SupervisorRun {
         case .oneForAll: affected = Array(supervisor.children.indices)
         case .restForOne: affected = Array(index..<supervisor.children.count)
         }
-        // A sibling that finished for good (a transient child that returned,
-        // a temporary one) stays finished: restarting the group does not
-        // resurrect it.
         affected.removeAll { $0 != index && slots[$0].isFinished }
-        // This decision supersedes any restart already pending for a member:
-        // otherwise an older timer would start members out of order, and a
-        // newer one would start them a second time.
         for member in affected {
             slots[member].cancelScheduledRestart()
         }
-        // Stop the siblings that restart with it, newest first.
         for member in affected.reversed() where member != index && slots[member].isRunning {
             await stop(member, in: &slots)
         }
 
-        // A child that ran long enough starts its backoff over.
         if let started = slots[index].startedAt, started.duration(to: now) >= supervisor.resetAfter {
             slots[index].stepper = supervisor.backoff.makeStepper(random: ambient.random.generator())
             slots[index].streakStart = nil
         }
         let streakStart = slots[index].streakStart ?? now
         slots[index].streakStart = streakStart
-        // A backoff schedule that has ended — out of attempts, or of the time
-        // it allows since the failures began — means restarting should stop.
         guard let scheduled = slots[index].stepper.next(elapsed: streakStart.duration(to: now)) else {
             return SupervisorEscalation(supervisor: supervisor.label, child: child.label, lastError: error)
         }
-        // A struggling device stretches the wait. The schedule's cap is the
-        // last word, as it is for retry: a capped schedule never waits longer
-        // than its cap, however large the device's backoff factor.
         let delay = scheduled.stretched(
             by: ambient.conditions.current.backoffFactor,
             cap: supervisor.backoff.node.delayCap)
-        // The restart is due `delay` after this decision, not after the
-        // timer's task first runs.
         let due = clock.now.advanced(by: delay)
         supervisor.publish(.restarting(child: child.label, after: delay))
         record("supervisor.child_restarting", .info, child: index, extra: [.init("delay", .duration(delay))])
@@ -233,13 +185,7 @@ struct SupervisorRun {
         return nil
     }
 
-    // MARK: Children
-
     private func start(_ index: Int, in slots: inout [Slot], sink: AsyncStream<Signal>.Continuation) {
-        // Never two instances of one child: a running child is left alone.
-        // Any other phase is replaced, and none holds a timer worth keeping:
-        // a first start has none, and the decision that put a member in a
-        // group called off the timer the member was waiting on.
         guard !slots[index].isRunning else { return }
         let child = supervisor.children[index]
         slots[index].generation += 1
@@ -249,16 +195,11 @@ struct SupervisorRun {
         let ambient = ambient
         slots[index].cause = cause
         slots[index].startedAt = clock.now
-        // The heartbeat's grace is counted from the start, fixed before the
-        // child can run: read after it, a child that ran (and a clock that
-        // moved) first would push every check later.
         let livenessClock = ambient.livenessClock
         let graceEnds = child.heartbeat.map { livenessClock.now.advanced(by: $0.grace) }
         let task = TaskLedger.task(.supervisorChild, label: child.label) {
             let failure: (any Error)?
             do {
-                // A child lives as long as the supervisor keeps it, not as
-                // long as whoever called `run()` was given: no deadline.
                 try await withAmbient({ $0 = ambient }) {
                     try await Deadline.$stored.withValue(nil) {
                         try await CancellationCauseBox.$current.withValue(cause) {
@@ -276,9 +217,6 @@ struct SupervisorRun {
         var monitor: Task<Void, Never>?
         if let policy = child.heartbeat, let graceEnds {
             let clock = livenessClock
-            // Checks fall on fixed instants counted from the start, so the
-            // monitor's own scheduling delays neither stretch the grace
-            // period nor accumulate across intervals.
             monitor = Task.stoic {
                 do {
                     try await clock.sleep(until: graceEnds, tolerance: nil)
@@ -289,12 +227,6 @@ struct SupervisorRun {
                         check = check.advanced(by: policy.interval)
                         try await clock.sleep(until: check, tolerance: nil)
                         let current = heartbeat.count
-                        // Woken more than an interval late: the process was
-                        // suspended (`kill -STOP`, an app in the background)
-                        // while the liveness clock ran on, and every overdue
-                        // check would come due at once, before the child can
-                        // run. The gap says nothing about the child: start
-                        // counting again from now, and give it an interval.
                         let now = clock.now
                         if check.duration(to: now) > policy.interval {
                             check = now
@@ -321,9 +253,6 @@ struct SupervisorRun {
         record("supervisor.child_started", .debug, child: index)
     }
 
-    /// Stops a running child: newer signals from it become stale, it is
-    /// cancelled with `cause`, and it gets its shutdown timeout before being
-    /// abandoned.
     private func stop(_ index: Int, in slots: inout [Slot], cause: CancellationCause = .supervisorStopped) async {
         guard case .running(let task, let monitor) = slots[index].phase else { return }
         slots[index].generation += 1
@@ -349,8 +278,6 @@ struct SupervisorRun {
             await stop(index, in: &slots)
         }
     }
-
-    // MARK: Reporting
 
     private func finish(_ event: SupervisorEvent, level: Event.Level, child: Int?, error: (any Error)?) {
         supervisor.publish(event)

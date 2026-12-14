@@ -34,8 +34,6 @@ public final class SingleFlight<Key: Hashable & Sendable, Value: Sendable, Failu
     private typealias Outcome = Result<Value, PolicyError<Failure>>
     private typealias Waiter = CheckedContinuation<Outcome, Never>
 
-    /// Records a flight's outcome where it belongs (a cache's entry) before
-    /// any caller sees it. Run only by a flight that is still live.
     typealias Commit = @Sendable (Result<Value, Failure>) async -> Void
 
     private struct Flight {
@@ -43,21 +41,14 @@ public final class SingleFlight<Key: Hashable & Sendable, Value: Sendable, Failu
         let cause = CancellationCauseBox(parent: nil)
         var task: Task<Void, Never>?
         var waiters: [UInt64: Waiter] = [:]
-        /// The most urgent priority a caller has asked for: what the task
-        /// must be escalated to, including before it exists.
         var priority: TaskPriority
-        /// Committing its outcome: it has finished, so it is no longer
-        /// abandoned when its last caller leaves.
         var landing = false
     }
 
     private struct State {
         var nextID: UInt64 = 0
         var flights: [Key: Flight] = [:]
-        // Callers with an id that have not joined a flight yet, and those of
-        // them whose cancellation or deadline came first.
         var arrivals = Arrivals<Void, Rejection>()
-        // The key each joined caller is waiting on.
         var membership: [UInt64: Key] = [:]
     }
 
@@ -89,14 +80,6 @@ public final class SingleFlight<Key: Hashable & Sendable, Value: Sendable, Failu
         try await run(key, operation: operation, commit: nil)
     }
 
-    /// ``run(_:operation:)``, with `commit` run once on the outcome before
-    /// any caller receives it — if this call starts the flight.
-    ///
-    /// A flight that every caller left has been cancelled and its key
-    /// retired; if its operation finishes anyway, it never commits, so its
-    /// outcome cannot overwrite a newer flight's. Once committing has begun
-    /// the flight is no longer abandoned: callers that leave just leave, and
-    /// callers that arrive join it and receive the committed outcome.
     nonisolated(nonsending) func run(
         _ key: Key,
         operation: @escaping @concurrent @Sendable () async throws(Failure) -> Value,
@@ -110,11 +93,7 @@ public final class SingleFlight<Key: Hashable & Sendable, Value: Sendable, Failu
         }
         await FaultPoint.hit("singleflight.arriving")
         let deadline = Deadline.current
-        // Read here, in the caller: a cancellation handler runs in whoever
-        // cancels, and must still say why this caller was cancelled.
         let callerCauses = CancellationCauseBox.current
-        // A waiting caller's task can be escalated (something more urgent now
-        // awaits it); its continuation would not pass that on, so pass it on.
         let outcome: Outcome = await withTaskPriorityEscalationHandler {
             await withTaskGroup(of: Void.self) { group in
                 if let deadline {
@@ -154,8 +133,6 @@ public final class SingleFlight<Key: Hashable & Sendable, Value: Sendable, Failu
         waiter: Waiter
     ) {
         let (next, priority) = state.withLock { state -> (FlightJoin, TaskPriority) in
-            // Read under the lock: an escalation that lands after this finds
-            // the caller's membership, set in the same critical section.
             let priority = Task.currentPriority
             return (joinLocked(&state, waiterID, key: key, waiter: waiter, priority: priority), priority)
         }
@@ -163,8 +140,6 @@ public final class SingleFlight<Key: Hashable & Sendable, Value: Sendable, Failu
         case .rejected(let rejection):
             waiter.resume(returning: .failure(.rejected(rejection)))
         case .joined(let escalating):
-            // Outside the lock: an escalation runs the operation's own
-            // escalation handlers, synchronously.
             escalating?.escalatePriority(to: priority)
             Ambient.record(Event("singleflight.joined", level: .debug, label: label))
         case .launch(let flightID, let priority):
@@ -180,8 +155,6 @@ public final class SingleFlight<Key: Hashable & Sendable, Value: Sendable, Failu
         if state.flights[key] != nil {
             state.flights[key]!.waiters[waiterID] = waiter
             guard priority > state.flights[key]!.priority else { return .joined(escalating: nil) }
-            // The caller escalates a running task; a task not created yet
-            // is escalated by its launch, which reads this.
             state.flights[key]!.priority = priority
             return .joined(escalating: state.flights[key]!.task)
         }
@@ -193,10 +166,8 @@ public final class SingleFlight<Key: Hashable & Sendable, Value: Sendable, Failu
         return .launch(flightID, priority)
     }
 
-    /// Raises the flight `waiterID` is waiting on to `priority`.
     private func escalate(_ waiterID: UInt64, to priority: TaskPriority) {
         let task = state.withLock { state -> Task<Void, Never>? in
-            // Not joined yet: it joins at its current, escalated, priority.
             guard let key = state.membership[waiterID], state.flights[key] != nil,
                   priority > state.flights[key]!.priority else { return nil }
             state.flights[key]!.priority = priority
@@ -213,7 +184,7 @@ public final class SingleFlight<Key: Hashable & Sendable, Value: Sendable, Failu
         commit: Commit?
     ) {
         let cause = state.withLock { $0.flights[key]?.id == flightID ? $0.flights[key]?.cause : nil }
-        guard let cause else { return }   // every caller already left
+        guard let cause else { return }
         let task = TaskLedger.task(.flight, label: label) {
             let result: Result<Value, Failure> = await Deadline.$stored.withValue(nil) {
                 await CancellationCauseBox.$current.withValue(cause) {
@@ -234,22 +205,15 @@ public final class SingleFlight<Key: Hashable & Sendable, Value: Sendable, Failu
             state.flights[key]!.task = task
             return (false, state.flights[key]!.priority)
         }
-        // A more urgent caller joined before the task existed.
         if wanted > launchedAt { task.escalatePriority(to: wanted) }
         if orphaned {
-            // Every caller left between the flight's creation and its task's;
-            // the last one recorded why when it retired the flight.
             task.cancel()
         }
     }
 
-    /// Takes `waiterID` out of its flight. If it was the last caller, the
-    /// flight is cancelled, and `cause` (why that caller left) is what the
-    /// operation reads as its cancellation cause.
     private func leave(_ waiterID: UInt64, because rejection: Rejection, cause: CancellationCause) {
         let (waiter, retired) = state.withLock { state -> (Waiter?, Flight?) in
             if state.arrivals.leave(waiterID, because: rejection) != nil {
-                // Not joined yet: it will find this on arrival.
                 return (nil, nil)
             }
             guard let key = state.membership.removeValue(forKey: waiterID),
@@ -258,11 +222,6 @@ public final class SingleFlight<Key: Hashable & Sendable, Value: Sendable, Failu
                 return (nil, nil)
             }
             if flight.waiters.isEmpty, !flight.landing {
-                // The last caller left: retire the key now, so newcomers
-                // start afresh rather than join a flight being cancelled.
-                // The cause is recorded before the flight can be seen
-                // retired, so a launch that finds it orphaned cancels a
-                // task whose cause is already set.
                 state.flights[key] = nil
                 flight.cause.record(cause)
                 return (waiter, flight)
@@ -277,8 +236,6 @@ public final class SingleFlight<Key: Hashable & Sendable, Value: Sendable, Failu
         }
     }
 
-    /// Whether flight `flightID` is still live, and if so marks it landing,
-    /// so that it can no longer be abandoned while it commits.
     private func beginLanding(key: Key, flightID: UInt64) -> Bool {
         state.withLock { state in
             guard state.flights[key]?.id == flightID else { return false }

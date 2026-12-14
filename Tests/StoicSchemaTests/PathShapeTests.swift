@@ -4,9 +4,6 @@ import Testing
 
 @testable import StoicSchema
 
-/// An app's settings with a table of routes keyed by hostname and a table of
-/// links whose values are objects: the shapes a dotted address has to be read
-/// against.
 private struct Config: Sendable, Equatable {
     struct Web: Sendable, Equatable {
         struct Link: Sendable, Equatable {
@@ -75,7 +72,6 @@ struct PathShapeTests {
     }
 
     @Test func aSchemaThatContainsItselfIsReadAsFarAsTheAddressGoes() {
-        // A node's children are nodes, through `.lazy`: the shape is never unfolded, only walked.
         #expect(
             Tree.schema.path(forAddress: "children.a.b.children.c.label")
                 == p(.key("children"), .key("a.b"), .key("children"), .key("c"), .key("label")))

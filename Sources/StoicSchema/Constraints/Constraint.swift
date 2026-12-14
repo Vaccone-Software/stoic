@@ -51,8 +51,6 @@ public struct Constraint: Sendable, Hashable, CustomStringConvertible {
         self.kind = kind
     }
 
-    // MARK: Numbers
-
     /// A number within `bounds`: `.range(200...4000)`, `.range(0.1...10)`,
     /// `.range(1...)`, `.range(..<100)`. Integer bounds are exact; a
     /// `Double` bound is the shortest decimal that reads back as it, so
@@ -93,8 +91,6 @@ public struct Constraint: Sendable, Hashable, CustomStringConvertible {
     /// Swift values can be NaN.
     public static var finite: Constraint { Constraint(.finite) }
 
-    // MARK: Strings
-
     /// A string whose length, in `unit`, is within `bounds`.
     ///
     /// The default unit is ``LengthUnit/characters``: **Unicode scalars**,
@@ -127,8 +123,6 @@ public struct Constraint: Sendable, Hashable, CustomStringConvertible {
         Constraint(.pattern(source))
     }
 
-    // MARK: Collections
-
     /// A collection of `bounds` elements: an array's length, or the number
     /// of entries in an object or dictionary.
     public static func count(_ bounds: some CountBounds) -> Constraint {
@@ -138,8 +132,6 @@ public struct Constraint: Sendable, Hashable, CustomStringConvertible {
     /// An array whose elements are pairwise different, by JSON equality
     /// (`1` and `1.0` are the same, strings compare by scalars).
     public static var unique: Constraint { Constraint(.unique) }
-
-    // MARK: Any value
 
     /// A value equal to one of `values`.
     public static func oneOf(_ values: [JSONValue]) -> Constraint {
@@ -163,8 +155,6 @@ public struct Constraint: Sendable, Hashable, CustomStringConvertible {
         Constraint(.custom(Custom(id: id, description: description, check: check)))
     }
 
-    // MARK: Description
-
     /// The rule in words, as the issue for a violation expects it: `a number
     /// between 200 and 4000`, `a string of 1 to 64 characters`.
     public var description: String {
@@ -186,8 +176,6 @@ public struct Constraint: Sendable, Hashable, CustomStringConvertible {
         return shown.joined(separator: ", ") + (values.count > 8 ? ", \u{2026}" : "")
     }
 }
-
-// MARK: - Payloads
 
 /// How a string's length is counted. The unit is part of the constraint
 /// because the three common answers differ, and a length limit that counts
@@ -257,7 +245,6 @@ public struct NumberRange: Sendable, Hashable {
         return true
     }
 
-    /// `a number between 200 and 4000`, `a number that is greater than 0`.
     var expectation: String {
         if let lower, let upper, lower.isInclusive, upper.isInclusive {
             return "a number between \(lower.value.lexeme) and \(upper.value.lexeme)"
@@ -287,8 +274,6 @@ public struct CountRange: Sendable, Hashable {
         (lower.map { count >= $0 } ?? true) && (upper.map { count <= $0 } ?? true)
     }
 
-    /// `1 to 64 characters`, `at least 1 character`, `exactly 8 elements`.
-    /// `singular` defaults to the plural without its `s`.
     func phrase(noun: String, singular: String? = nil) -> String {
         let one = singular ?? (noun.hasSuffix("s") ? String(noun.dropLast()) : noun)
         func counted(_ n: Int) -> String {
@@ -329,8 +314,6 @@ public struct Custom: Sendable, Hashable {
         hasher.combine(description)
     }
 }
-
-// MARK: - Range sugar
 
 /// A number that can be a bound of a ``Constraint``.
 public protocol NumericBound: Sendable {
@@ -387,17 +370,12 @@ extension PartialRangeUpTo: NumberBounds where Bound: NumericBound {
     }
 }
 
-/// A range's lower end. Minus infinity bounds nothing, so it is no bound;
-/// NaN and plus infinity admit no number at all, a mistake in the declaration
-/// that traps where it is written instead of quietly admitting everything.
 private func lowerEnd(_ bound: some NumericBound, isInclusive: Bool) -> NumberBound? {
     if let number = bound.jsonNumber { return NumberBound(number, isInclusive: isInclusive) }
     precondition(bound as? Double == -.infinity, "a lower bound of \(bound) admits no number")
     return nil
 }
 
-/// A range's upper end; see ``lowerEnd(_:isInclusive:)``, with the signs
-/// swapped.
 private func upperEnd(_ bound: some NumericBound, isInclusive: Bool) -> NumberBound? {
     if let number = bound.jsonNumber { return NumberBound(number, isInclusive: isInclusive) }
     precondition(bound as? Double == .infinity, "an upper bound of \(bound) admits no number")

@@ -99,9 +99,6 @@ public final class GracefulTermination {
         let finishedInTime: Bool
     }
 
-    /// Runs `shutdown` off the main actor, returning whether it finished
-    /// before `deadline`. On overrun the shutdown keeps running, unwaited:
-    /// the process is about to exit.
     @concurrent
     private static func run(_ shutdown: @escaping @concurrent @Sendable () async -> Void, within deadline: Duration, clock: AnyClock) async -> Outcome {
         let finished = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -121,8 +118,6 @@ public final class GracefulTermination {
         return Outcome(finishedInTime: result)
     }
 
-    /// What is still running when the deadline passes: the abandoned work
-    /// the ledger knows of, and Stoic-owned tasks not yet finished.
     private static func leftRunning() -> [Event.Field] {
         let abandoned = AbandonedWork.current
         let tasks = TaskLedger.current

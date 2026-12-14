@@ -7,14 +7,10 @@ import StoicSchema
 import StoicTesting
 import Testing
 
-/// Failure-mode rows of design/19 about what the client reports and what it
-/// refuses to do: statuses, the breaker, the bulkhead, the size limit,
-/// decoding and cancellation.
 @Suite("HTTP failures")
 struct HTTPFailureTests {
     static let breakerAfterFour = CircuitBreaker.Configuration(minimumCalls: 4, failureRateThreshold: 0.5)
 
-    // Row: the server says 404.
     @Test(.failureMode("design/19", "the server says 404")) func a404IsFinalAndTheBreakerDoesNotCountIt() async throws {
         try await withRig(.testing(breaker: Self.breakerAfterFour)) { (rig) async throws in
             rig.transport.on(.get("/missing"), respond: [.status(404, body: "no such user")])
@@ -40,7 +36,6 @@ struct HTTPFailureTests {
         }
     }
 
-    // Row: the host keeps failing.
     @Test(.failureMode("design/19", "the host keeps failing")) func aHostThatKeepsFailingOpensTheBreakerAndCallsFailFast() async throws {
         try await withRig(.testing(attempts: 1, breaker: Self.breakerAfterFour)) { (rig) async throws in
             rig.transport.on(.get("/a"), respond: [.status(500)])
@@ -60,7 +55,6 @@ struct HTTPFailureTests {
     @Test func anOpenBreakerEndsTheRetriesInsteadOfWaitingItOut() async throws {
         try await withRig(.testing(attempts: 3, breaker: Self.breakerAfterFour)) { (rig) async throws in
             rig.transport.on(.get("/a"), respond: [.status(500)])
-            // Three failures in the first call, a fourth opens the breaker in the second.
             for call in 1...2 {
                 let task = rig.start(.get("/a"))
                 await rig.waitForBackoff((call - 1) * 2 + 1)
@@ -140,7 +134,6 @@ struct HTTPFailureTests {
         }
     }
 
-    // Bulkhead: at most N in flight to one host, the next waits, then is refused.
     @Test func atMostTheConfiguredRequestsAreInFlightToOneHost() async throws {
         try await withRig(.testing(maxConcurrent: 2, queueLimit: 1, coalesce: false)) { (rig) async throws in
             rig.transport.on(.get("/a"), respond: [Step.status(200).after(.seconds(5))])
@@ -155,7 +148,7 @@ struct HTTPFailureTests {
             #expect(refused.rejection?.reason == .bulkheadFull)
             #expect(refused.attempts == 0)
 
-            await rig.clock.waitForSleepers(count: 4)   // each request's attempt timer and scripted delay
+            await rig.clock.waitForSleepers(count: 4)
             await rig.clock.advance(by: .seconds(5))
             #expect(try await first.value.status == 200)
             #expect(try await second.value.status == 200)
@@ -168,7 +161,6 @@ struct HTTPFailureTests {
         }
     }
 
-    // Row: the response is 2 GB.
     @Test(.failureMode("design/19", "the response is 2 GB")) func aResponseOverTheLimitIsCutAndNeverRetried() async throws {
         try await withRig(.testing(maxResponseBytes: 1000)) { (rig) async throws in
             rig.transport.on(.get("/huge"), respond: [.oversized(2_000_000_000)])
@@ -191,7 +183,6 @@ struct HTTPFailureTests {
         }
     }
 
-    // Row: the body does not match the schema.
     @Test(.failureMode("design/19", "the body does not match the schema")) func aBodyThatDoesNotMatchIsADecodingErrorWithEveryIssueAndIsNotRetried() async throws {
         try await withRig { (rig) async throws in
             rig.transport.on(.get("/users/1"), respond: [.json(#"{"id": 0, "name": 5}"#)])
@@ -231,7 +222,6 @@ struct HTTPFailureTests {
         }
     }
 
-    // Row: the body decodes with warnings or repairs.
     @Test(.failureMode("design/19", "the body decodes with warnings or repairs")) func aDecodeThatSucceededWithWarningsIsReportedWithoutItsValues() async throws {
         try await withRig { (rig) async throws in
             rig.transport.on(.get("/users/42"), respond: [.json(#"{"id": 42, "name": "Ada", "s3cret-key": "s3cret-value"}"#)])
@@ -333,7 +323,6 @@ struct HTTPFailureTests {
         }
     }
 
-    // Row: the caller is cancelled.
     @Test(.failureMode("design/19", "the caller is cancelled")) func cancellingTheCallerCancelsTheRequestAndThrowsCancellationError() async throws {
         try await withRig { (rig) async throws in
             rig.transport.on(.get("/a"), respond: [.hang])
@@ -375,7 +364,7 @@ struct HTTPFailureTests {
             let hot = try #require(rig.api.breaker(forHost: "api.example.com"))
             hot.forceOpen()
             for index in 0..<(HostTable.limit + 100) {
-                if index % 100 == 0 { _ = await rig.httpError(of: rig.start(.get("/hot"))) }   // still in use
+                if index % 100 == 0 { _ = await rig.httpError(of: rig.start(.get("/hot"))) }
                 let other = try #require(URL(string: "https://host\(index).example.com/ping"))
                 _ = try await rig.start(.get(other)).value
             }
@@ -399,7 +388,6 @@ struct HTTPFailureTests {
             #expect(rig.api.bulkhead(forHost: "api.example.com") === bulkhead, "the least recently used host was in use")
             #expect(rig.api.hostCount == HostTable.limit)
 
-            // Its one slot is still taken: a fresh bulkhead would have let this through.
             let second = try #require(await rig.httpError(of: rig.start(.get("/slow"))))
             #expect(second.rejection?.reason == .bulkheadFull)
             #expect(rig.transport.requests(to: .get("/slow")).count == 1)
@@ -422,7 +410,6 @@ struct HTTPFailureTests {
     }
 }
 
-/// A transport that returns its response whatever limit it is given.
 struct IgnoresLimit: HTTPTransport {
     let response: HTTPResponse
     func send(_ request: HTTPRequest, maxResponseBytes: Int) async throws -> HTTPResponse { response }

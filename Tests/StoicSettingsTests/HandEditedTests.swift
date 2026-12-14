@@ -16,12 +16,9 @@ import Glibc
 #endif
 
 extension JSONPath.Component: ExpressibleByStringLiteral {
-    /// A key, so a test can write `["editor", "font"]` for a path.
     init(stringLiteral value: String) { self = .key(value) }
 }
 
-/// A schema shaped like an app's whose file a person edits: a key that was
-/// renamed (`hyper` became `lode`), a nested object, an array.
 struct LodePrefs: Sendable, Equatable {
     struct Editor: Sendable, Equatable {
         var font = 12
@@ -38,7 +35,6 @@ struct LodePrefs: Sendable, Equatable {
         Field("theme", \.theme, .string(.length(1...20)))
     }
 
-    /// Version 2: `hyper` became `lode`; `velocity` is an old spelling of `speed`.
     static let schema = Schema.object(
         LodePrefs.self, default: LodePrefs(), version: 2, migrations: [.from(1, to: 2, .rename("hyper", to: "lode"))]
     ) {
@@ -49,7 +45,6 @@ struct LodePrefs: Sendable, Equatable {
     }
 }
 
-/// Everything the store does to the file a person edits, on a simulated disk.
 @Suite("Settings store: a file a person edits")
 struct HandEditedTests {
     static let path = "/d/lodestar.json"
@@ -60,7 +55,6 @@ struct HandEditedTests {
         return disk
     }
 
-    /// Puts `text` where the person's file is, as an editor that saves by rename does.
     static func place(_ text: String, on disk: some FileSystem, at path: String = HandEditedTests.path) throws {
         try AtomicFile(fileSystem: disk, options: .init(envelope: false)).write(Array(text.utf8), to: path)
     }
@@ -83,15 +77,12 @@ struct HandEditedTests {
         .init(handEdited: HandEditedOptions(fileHeader: header))
     }
 
-    /// What must never happen to a hand-edited file: moved, or a copy left beside it.
     static func expectNothingBesideTheFile(_ disk: SimulatedFileSystem, sourceLocation: Testing.SourceLocation = #_sourceLocation) throws {
         let names = try disk.list(directory: "/d")
         #expect(
             names.allSatisfy { !$0.contains(".corrupt") && !$0.hasSuffix(".previous") && !$0.hasSuffix(".tmp") },
             "beside the file: \(names)", sourceLocation: sourceLocation)
     }
-
-    // MARK: A file that cannot be read is never destroyed
 
     static let garbage = "{\n  \"speed\": 700,\n  \"lode\": ,\n}\n"
 
@@ -111,7 +102,6 @@ struct HandEditedTests {
         #expect(settings.issues == issues)
         let issue = try #require(issues.first)
         #expect(issue.code == .parseError)
-        // `"lode": ,` is on line 3: the value that is missing is where the comma is (column 11).
         #expect(issue.source?.start.line == 3)
         #expect(issue.source?.start.column == 11)
         #expect(settings.fileProblem?.location == issue.source?.start)
@@ -147,7 +137,6 @@ struct HandEditedTests {
             let unparsed = try #require(events.events(named: "settings.unparsed").first)
             #expect(unparsed["kept"]?.description == "last_good")
 
-            // The same garbage again says nothing more.
             try settings.reload()
             #expect(events.events(named: "settings.unparsed").count == 1)
 
@@ -183,7 +172,6 @@ struct HandEditedTests {
         let disk = try Self.disk()
         try Self.place(#"{"version": 2, "speed": 700}"#, on: disk)
         let settings = try Self.open(disk)
-        // Broken behind the store's back: no reload has seen it.
         try Self.place("{ \"speed\": ", on: disk)
         let before = disk.contents(of: Self.path)
         await #expect(throws: SettingsStore<LodePrefs>.UpdateError.self) {
@@ -241,7 +229,7 @@ struct HandEditedTests {
         try Self.place(#"{"version": 2, "speed": 700}"#, on: disk)
         let before = disk.contents(of: Self.path)
         disk.inject(EACCES, on: .read, count: 100)
-        let settings = try Self.open(disk)   // does not throw
+        let settings = try Self.open(disk)
         #expect(settings.value == LodePrefs())
         #expect(settings.source == .defaults(.unusable))
         guard case .unreadable(let readError)? = settings.fileProblem else {
@@ -338,8 +326,6 @@ struct HandEditedTests {
         }
     }
 
-    // MARK: Issues point into the person's text
-
     @Test(.failureMode("design/18", "an issue is found in a hand-edited file"))
     func issuesCarryTheRangeOfTheKeyOrValueInThePersonsText() throws {
         let disk = try Self.disk()
@@ -360,35 +346,27 @@ struct HandEditedTests {
             let issue = try #require(settings.issues.first { $0.code == code && $0.path == path }, "\(code) at \(path) in \(settings.issues)")
             return try #require(issue.source, "no range for \(issue)")
         }
-        // A value out of range: the number.
         let speed = try source(.outOfRange, ["speed"])
         #expect((speed.start.line, speed.start.column, speed.end.column) == (4, 12, 17))
-        // An unknown key: the key, with the name it was probably meant to be.
         let unknown = try source(.unknownKey, ["lod"])
         #expect((unknown.start.line, unknown.start.column, unknown.end.column) == (5, 3, 8))
         #expect(settings.issues.first { $0.code == .unknownKey }?.suggestion == "lode")
-        // A value of the wrong type, below a nested object.
         let font = try source(.typeMismatch, ["editor", "font"])
         #expect((font.start.line, font.start.column, font.end.column) == (6, 23, 28))
-        // An element of an array.
         let element = try source(.typeMismatch, ["hosts", .index(1)])
         #expect((element.start.line, element.start.column) == (7, 18))
-        // The repaired field says so, and where.
         let repaired = settings.issues.filter { $0.severity == .repaired }
         #expect(repaired.allSatisfy { $0.source != nil })
         #expect(repaired.contains { $0.path == ["speed"] })
-        // And the range is the text itself.
         let document = try JSONDocument(parsing: text, options: .jsonc)
         #expect(document.text(in: speed) == "99999")
         #expect(document.text(in: unknown) == "\"lod\"")
     }
 
-    /// design/06: a migrated object has been rewritten, so its issues point at
-    /// the whole object, not at a line that may now mean something else.
     @Test(.failureMode("design/18", "an issue is found in a hand-edited file"))
     func aMigratedFilesIssuesPointAtTheWholeMigratedObjectNotAtALineThatMayMeanSomethingElse() throws {
         let disk = try Self.disk()
-        try Self.place("{\n  \"version\": 1,\n  \"hyper\": \"\"\n}", on: disk)   // an empty `lode`: out of its length range
+        try Self.place("{\n  \"version\": 1,\n  \"hyper\": \"\"\n}", on: disk)
         let settings = try Self.open(disk)
         #expect(settings.value.lode == "alpha", "repaired to its default")
         #expect(settings.issues.contains { $0.code == .migrated })
@@ -396,8 +374,6 @@ struct HandEditedTests {
         let range = try #require(issue.source)
         #expect((range.start.line, range.start.column, range.end.line) == (1, 1, 4))
     }
-
-    // MARK: Migrations and old spellings
 
     @Test(.failureMode("design/18", "the hand-edited file has an old spelling or version"))
     func aRenamedKeyIsReadThroughTheMigrationAndWrittenWithItsNewNameOnTheNextUpdateNotOnLoad() throws {
@@ -422,8 +398,6 @@ struct HandEditedTests {
         #expect(reopened.issues.isEmpty)
     }
 
-    // MARK: Sparse, canonical writes
-
     static let tangled = """
     {
       // written by hand, in an order of its own
@@ -438,7 +412,6 @@ struct HandEditedTests {
     }
     """
 
-    /// The canonical layout of `tangled` once `speed` goes back to its default.
     static let canonicalTangled = """
     {
       "$schema": "lodestar-schema.json",
@@ -476,7 +449,7 @@ struct HandEditedTests {
         #expect(
             settings.issues.filter { $0.code == .unknownKey }.map(\.path) == [["zeta"], ["alpha"], ["editor", "ligatures"]],
             "the header is not an unknown key")
-        try settings.update { $0.speed = 600 }   // back to the default: left out
+        try settings.update { $0.speed = 600 }
         #expect(Self.text(disk) == Self.canonicalTangled)
     }
 
@@ -495,7 +468,7 @@ struct HandEditedTests {
         }
 
         """)
-        try settings.update { $0.editor.font = 12 }   // the object's last non-default member goes
+        try settings.update { $0.editor.font = 12 }
         #expect(Self.text(disk) == """
         {
           "$schema": "lodestar-schema.json",
@@ -528,7 +501,7 @@ struct HandEditedTests {
             let disk = try Self.disk()
             try Self.place(text, on: disk)
             let settings = try Self.open(disk, options: Self.header())
-            try settings.update { $0.speed += 1 }   // the same change
+            try settings.update { $0.speed += 1 }
             try settings.update { $0.speed -= 1 }
             written.append(try #require(disk.contents(of: Self.path)))
         }
@@ -589,11 +562,8 @@ struct HandEditedTests {
                 options: SettingsStore<Prefs>.Options(handEdited: HandEditedOptions(fileHeader: ["$schema": "s.json"])))
         }
         #expect(error?.kind == .invalidArgument)
-        // No header, no objection.
         _ = try SettingsStore.open(at: Self.path, schema: strict, format: .handEdited, fileSystem: disk)
     }
-
-    // MARK: The file is the person's
 
     @Test func aHandEditedUpdateKeepsOnlyOneGeneration() throws {
         let disk = try Self.disk()
@@ -605,14 +575,11 @@ struct HandEditedTests {
         #expect(try disk.permissions(of: Self.path) == 0o644, "the mode the file had")
     }
 
-    // MARK: Updates read the file again, under a lock
-
     @Test(.failureMode("design/18", "a hand-edited file was changed since the store read it"))
     func anUpdateAppliesItsChangeToTheFileAsItIsNowNotAsItWasRead() throws {
         let disk = try Self.disk()
         try Self.place(#"{"version": 2, "speed": 700}"#, on: disk)
         let settings = try Self.open(disk)
-        // The command-line tool edits another setting; the app has not reloaded.
         try Self.place(#"{"version": 2, "speed": 700, "lode": "from-the-cli", "mine": 1}"#, on: disk)
         let value = try settings.update { $0.hosts = ["h"] }
         #expect(value == LodePrefs(lode: "from-the-cli", speed: 700, hosts: ["h"]), "the tool's edit is in what was updated")
@@ -633,8 +600,6 @@ struct HandEditedTests {
         #expect(disk.contents(of: Self.path) == before, "and writes nothing")
     }
 
-    /// The tool holds the lock while it edits; the app's update waits, then
-    /// applies its change to the file the tool left, so neither edit is lost.
     @Test(.failureMode("design/18", "another process holds the lock on a hand-edited file"), .timeLimit(.minutes(1)))
     func anUpdateWaitsForTheOtherWriterAndThenKeepsItsEdit() async throws {
         let disk = try Self.disk()
@@ -648,7 +613,7 @@ struct HandEditedTests {
             await clock.waitForSleepers(count: 1)
             #expect(Self.text(disk) == #"{"version": 2, "speed": 700}"#, "nothing written while the tool holds the lock")
 
-            try Self.place(#"{"version": 2, "speed": 700, "lode": "tool"}"#, on: disk)   // the tool's edit
+            try Self.place(#"{"version": 2, "speed": 700, "lode": "tool"}"#, on: disk)
             try tool.release()
             await clock.advance(by: .milliseconds(25))
             let value = try await update.value
@@ -696,7 +661,6 @@ struct HandEditedTests {
             let settings = try Self.open(disk, options: options)
             let update = Task { try await settings.coordinatedUpdate { $0.speed = 900 } }
             for _ in 0..<3 {
-                // Past the default two seconds, inside the configured ten: still waiting.
                 await clock.waitForSleepers(count: 1)
                 await clock.advance(by: .seconds(1))
             }
@@ -741,7 +705,7 @@ struct HandEditedTests {
         let clock = TestClock()
         try await withTestAmbient(clock: clock) {
             let one = try Self.open(disk)
-            let two = try Self.open(disk)   // another process, as far as the file is concerned
+            let two = try Self.open(disk)
             let running = Running(2)
             try await withThrowingTaskGroup(of: Void.self) { group in
                 for store in [one, two] {
@@ -752,7 +716,6 @@ struct HandEditedTests {
                         running.finishOne()
                     }
                 }
-                // Whoever finds the lock held sleeps on the test clock: let time pass for it.
                 group.addTask {
                     while running.remaining > 0 {
                         await clock.advance(by: .milliseconds(25))
@@ -773,13 +736,11 @@ struct HandEditedTests {
     func aStoreThatHoldsTheLockForLifeUsesItForItsUpdates() throws {
         let disk = try Self.disk()
         let settings = try Self.open(disk, options: .init(crossProcessLock: true))
-        try settings.update { $0.speed = 800 }   // does not take the lock it already holds
+        try settings.update { $0.speed = 800 }
         #expect(try Self.open(disk, options: .init()).value.speed == 800)
         #expect(throws: StoreError.self) { try Self.open(disk, options: .init(crossProcessLock: true)) }
         #expect(settings.value.speed == 800, "the first store is still the one holding it")
     }
-
-    // MARK: Reload
 
     @Test(.failureMode("design/18", "a hand-edited file is replaced by a rename"))
     func aReloadAfterAnEditorSavedByRenamePublishesTheNewValueAndNotifiesObservers() throws {
@@ -811,7 +772,6 @@ struct HandEditedTests {
     }
 }
 
-/// How many workers have yet to finish.
 final class Running: Sendable {
     private let count: Mutex<Int>
     init(_ count: Int) { self.count = Mutex(count) }
@@ -819,8 +779,6 @@ final class Running: Sendable {
     func finishOne() { count.withLock { $0 -= 1 } }
 }
 
-/// A file system that counts the reads of one path and otherwise is the
-/// simulated one, watching included.
 final class CountingFileSystem: FileSystem {
     let base: SimulatedFileSystem
     let counted: String
@@ -860,20 +818,15 @@ final class CountingFileSystem: FileSystem {
     }
 }
 
-/// Waits, without sleeping, until `condition` holds of `settings`: each change
-/// of the value or the problem wakes it to look again.
 func waitUntil<V: Sendable & Equatable>(_ settings: SettingsStore<V>, _ condition: @Sendable () -> Bool) async {
     let (changes, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     while true {
-        // Registered before the check, so a change after it is not missed.
         withObservationTracking {
             _ = settings.value
             _ = settings.fileProblem
         } onChange: {
             signal.yield()
         }
-        // Cancelled (the test's time limit), it returns, rather than spin on
-        // a stream that no longer waits.
         if condition() || Task.isCancelled { return }
         var iterator = changes.makeAsyncIterator()
         await iterator.next()

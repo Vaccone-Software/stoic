@@ -3,9 +3,6 @@ internal import Crypto
 internal import Foundation
 public import Stoic
 internal import SwiftASN1
-// The fixed validation time is the server's moment, passed in, never the
-// machine's "now" read behind its back: swift-certificates offers that only
-// as SPI (its public initialiser for it is deprecated).
 @_spi(FixedExpiryValidationTime) internal import X509
 
 /// Evidence that Apple certified a key for an app id and environment, for a
@@ -65,7 +62,6 @@ public struct AppAttested: ContentEvidence, Hashable {
     }
 }
 
-/// The verifier's authority, private to this file.
 private let keyMinter = Minter<KeyAttested>(KeyAttested.Mint())
 private let requestMinter = Minter<AppAttested>(AppAttested.Mint())
 
@@ -73,7 +69,6 @@ private let requestMinter = Minter<AppAttested>(AppAttested.Mint())
 /// server's moment and the key's record. They record nothing; the gate
 /// (``AppAttestGate``) composes them with challenges, a ledger and events.
 public enum AppAttest {
-    /// The credential certificate's extension holding the nonce.
     static let nonceExtension: ASN1ObjectIdentifier = [1, 2, 840, 113_635, 100, 8, 2]
 
     /// Apple's attestation checks, in Apple's order (design/29, Verifying an
@@ -95,7 +90,6 @@ public enum AppAttest {
         _ object: [UInt8], keyID: String, challenge: [UInt8], app: AppID, environment: AppAttestEnvironment,
         root: AppAttestRoot = .apple, at now: Moment
     ) async throws(AttestationFailure) -> Verified<AttestedKey, KeyAttested> {
-        // 1. Decode: {fmt, attStmt: {x5c, receipt}, authData}, and nothing else.
         let decoded: CBORValue
         do throws(CBORFailure) {
             decoded = try CBORReader.read(object)
@@ -109,7 +103,6 @@ public enum AppAttest {
         guard let authData = map["authData"]?.bytes else { throw .malformed("authData is not a byte string") }
         guard format == "apple-appattest" else { throw .format }
 
-        // 2. The chain: credential certificate, intermediate, root.
         guard chain.count == 2, let credentialDER = chain[0].bytes, let intermediateDER = chain[1].bytes else {
             throw .malformed("x5c is not two certificates")
         }
@@ -138,27 +131,23 @@ public enum AppAttest {
             throw .chain(failures.first.map { String(describing: $0.policyFailureReason) } ?? "no chain to the root")
         }
 
-        // 3. The nonce: SHA-256(authData ‖ SHA-256(challenge)), in the certified extension.
         let clientDataHash = Array(SHA256.hash(data: challenge))
         let nonce = Array(SHA256.hash(data: authData + clientDataHash))
         guard let certified = credential.extensions[oid: nonceExtension] else { throw .malformed("no nonce extension") }
         guard let found = nonceInExtension(certified.value) else { throw .malformed("the nonce extension is not SEQUENCE { [1] OCTET STRING (32) }") }
         guard found == nonce else { throw .nonceMismatch }
 
-        // 4. The key: SHA-256 of the certified P-256 key is the key id.
         guard let publicKey = P256.Signing.PublicKey(credential.publicKey) else { throw .malformed("the credential key is not P-256") }
         let point = Array(publicKey.x963Representation)
         guard let id = Base64.canonical(keyID), id.count == 32 else { throw .malformed("the key id is not 32 bytes of canonical base64") }
         guard Array(SHA256.hash(data: point)) == id else { throw .keyIDMismatch }
 
-        // 5. The authenticator data: rpIdHash, flags, counter, AAGUID, credential id.
         guard authData.count >= 87 else { throw .malformed("authData shorter than 87 bytes") }
         guard Array(authData[0..<32]) == app.rpIDHash else { throw .appIDMismatch }
         guard authData[33..<37].allSatisfy({ $0 == 0 }) else { throw .counterNotZero }
         guard authData[53] == 0, authData[54] == 32 else { throw .malformed("the credential id is not 32 bytes") }
         guard Array(authData[55..<87]) == id else { throw .keyIDMismatch }
 
-        // 6. The environment, from the AAGUID.
         let found6 = AppAttestEnvironment(aaguid: authData[37..<53])
         guard found6 == environment else { throw .environmentMismatch(found: found6) }
 
@@ -178,7 +167,6 @@ public enum AppAttest {
     public static func verifyAssertion(
         _ assertion: [UInt8], over clientData: [UInt8], record: AppAttestKeyRecord, reorderWindow: Int = 32
     ) throws(AssertionFailure) -> AcceptedAssertion {
-        // 1. Decode: {signature, authenticatorData}, and nothing else; 37 bytes of data.
         let decoded: CBORValue
         do throws(CBORFailure) {
             decoded = try CBORReader.read(assertion)
@@ -191,8 +179,6 @@ public enum AppAttest {
         }
         guard authenticatorData.count == 37 else { throw .malformed("authenticatorData is not 37 bytes") }
 
-        // 2. The signature: ECDSA P-256 with SHA-256 over the nonce, so the
-        //    nonce is hashed once more by the scheme.
         let nonce = Array(SHA256.hash(data: authenticatorData + Array(SHA256.hash(data: clientData))))
         let key: P256.Signing.PublicKey
         let signature: P256.Signing.ECDSASignature
@@ -208,7 +194,6 @@ public enum AppAttest {
         }
         guard key.isValidSignature(signature, for: nonce) else { throw .signatureInvalid }
 
-        // 3. The app, 4. the record, 5. the counter.
         guard Array(authenticatorData[0..<32]) == record.key.app.rpIDHash else { throw .appIDMismatch }
         guard case .active = record.status else { throw .revoked }
         var counter: UInt32 = 0
@@ -250,7 +235,6 @@ public enum AppAttest {
     ) throws(AssertionFailure) -> AcceptedRequest {
         guard let parsed = try parse(request) else { throw .signatureMissing }
         guard parsed.keyID == record.key.id else { throw .parameter("keyid") }
-        // The body, by its digest: exactly one sha-256 member.
         guard let digestValue = try single(request, "content-digest") else { throw .malformed("no Content-Digest") }
         let digest: SFDictionary
         do throws(SFFailure) {
@@ -274,19 +258,13 @@ public enum AppAttest {
         return AcceptedRequest(verified: requestMinter.verified(attested, accepted.verified.evidence), record: accepted.record)
     }
 
-    // MARK: Parsing a request
-
-    /// The parts of an `attest` signature.
     struct Parsed {
         let keyID: [UInt8]
         let nonce: [UInt8]
         let assertion: [UInt8]
-        /// The `@signature-params` value, rebuilt from what was parsed.
         let parameters: String
     }
 
-    /// The `attest` signature, or `nil` when the request has neither header's
-    /// `attest` member.
     static func parse(_ request: SignedRequest) throws(AssertionFailure) -> Parsed? {
         let inputValue = request.combined("signature-input")
         let signatureValue = request.combined("signature")
@@ -333,7 +311,6 @@ public enum AppAttest {
         return Parsed(keyID: keyID, nonce: nonce, assertion: assertion, parameters: serialized)
     }
 
-    /// `App-Attest: unsupported;reason=<token>`, or `nil` without the header.
     static func declaration(of request: SignedRequest) throws(AssertionFailure) -> AppAttestUnsupported? {
         guard let value = try single(request, "app-attest") else { return nil }
         let parsed: (SFItem, SFParameters)
@@ -349,14 +326,12 @@ public enum AppAttest {
         return unsupported
     }
 
-    /// The one value of header `name`: `nil` without it, refused when it repeats.
     private static func single(_ request: SignedRequest, _ name: String) throws(AssertionFailure) -> String? {
         let values = request.values(name)
         guard values.count <= 1 else { throw .malformed("\(name) appears more than once") }
         return values.first
     }
 
-    /// The base, as format v1 builds it (`AppAttestRequestFormat` on the client).
     static func signatureBase(
         method: String, authority: String, path: String, query: String, contentDigest: String, idempotencyKey: String?,
         parameters: String
@@ -373,10 +348,6 @@ public enum AppAttest {
         return lines.joined(separator: "\n")
     }
 
-    // MARK: Certificates
-
-    /// The 32 bytes of `SEQUENCE { [1] EXPLICIT OCTET STRING }`, parsed by
-    /// swift-asn1, or `nil` for anything else.
     static func nonceInExtension(_ value: ArraySlice<UInt8>) -> [UInt8]? {
         do {
             let node = try DER.parse(value)
@@ -393,17 +364,12 @@ public enum AppAttest {
         }
     }
 
-    /// A `Date` for swift-certificates, from the server's moment.
     static func date(of moment: Moment) -> Date {
         let (seconds, attoseconds) = moment.sinceEpoch.components
         return Date(timeIntervalSince1970: Double(seconds) + Double(attoseconds) / 1e18)
     }
 }
 
-/// The credential certificate's own extensions, declared handled so the
-/// chain does not fail on them should Apple ever mark one critical: the
-/// nonce (`1.2.840.113635.100.8.2`), which `verifyAttestation` checks itself.
-/// It adds no requirement of its own.
 struct CredentialCertificatePolicy: VerifierPolicy {
     let verifyingCriticalExtensions: [ASN1ObjectIdentifier] = [AppAttest.nonceExtension]
 
@@ -435,7 +401,6 @@ public struct SignedRequest: Sendable, Hashable {
         self.body = body
     }
 
-    /// Every value of header `name` (any case), trimmed, in order.
     func values(_ name: String) -> [String] {
         let lower = name.lowercased()
         return headers.filter { $0.name == lower }.map { $0.value.trimmingCharacters(in: .whitespaces) }
@@ -443,7 +408,6 @@ public struct SignedRequest: Sendable, Hashable {
 
     func has(_ name: String) -> Bool { !values(name).isEmpty }
 
-    /// The values of `name` combined as RFC 9110 combines a list: with ", ".
     func combined(_ name: String) -> String? {
         let all = values(name)
         return all.isEmpty ? nil : all.joined(separator: ", ")

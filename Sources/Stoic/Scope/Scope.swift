@@ -187,9 +187,6 @@ public nonisolated(nonsending) func withScope<R, Failure: Error>(
 ) async throws(Failure) -> R {
     let state = ScopeState(label: label, exitBudget: exitBudget, finalizerTimeout: finalizerTimeout)
     let scope = Scope(state: state)
-    // Work abandoned anywhere inside the body is counted against this scope
-    // (and every scope around it), for finalizers that must not release
-    // what that work may still be using.
     let result: Result<R, Failure> = await AbandonmentWatch.$current.withValue(state.watch) {
         do throws(Failure) {
             return .success(try await body(scope))
@@ -201,40 +198,21 @@ public nonisolated(nonsending) func withScope<R, Failure: Error>(
     return try result.get()
 }
 
-// MARK: - Finalizers and exit
-
 struct Finalizer: Sendable {
     enum RunsOn: Sendable { case always, failureOnly }
 
     let label: String
     let timeout: Duration?
     let runsOn: RunsOn
-    /// What is reported when the finalizer throws: a saga names its own.
     var failedEvent: EventName = "scope.finalizer_failed"
-    /// What is reported when the finalizer starts while an earlier one,
-    /// abandoned, is still running; `nil` for none. A saga's compensations
-    /// undo in order, so one that runs alongside the compensation before it
-    /// is out of order, and says so. A scope's releases need no event: a
-    /// release that must not run under abandoned work declares `.quarantine`.
     var overlapEvent: EventName?
     var ifWorkAbandoned: IfWorkAbandoned = .release
     let run: @Sendable (Exit) async throws -> Void
 }
 
-/// The shared state behind a scope: its finalizers, and how to run them.
 final class ScopeState: Sendable {
-    /// The least a finalizer is given when the exit budget is spent.
-    ///
-    /// Cleanup that never runs is worse than cleanup that runs late, so an
-    /// exhausted budget, or an enclosing deadline already past, still leaves
-    /// each finalizer this long. It raises only the budget's share: a timeout
-    /// the caller asked for, shorter than this, is honoured as written.
     static let exitDeadlineFloor: Duration = .milliseconds(250)
 
-    /// How long one stage of the exit (waiting for forks, or one finalizer)
-    /// may take: what it asked for, within what is left of the exit budget
-    /// since `start` and of the enclosing deadline, but never less than the
-    /// floor, unless it asked for less.
     func allowance(wanting wanted: Duration, since start: AnyClock.Instant, clock: AnyClock, enclosing: Deadline?) -> Duration {
         var left = exitBudget.saturatingSubtracting(start.duration(to: clock.now))
         if let enclosing { left = min(left, enclosing.remaining) }
@@ -252,7 +230,6 @@ final class ScopeState: Sendable {
 
     private let state = Mutex(State())
 
-    /// Counts work abandoned inside the scope and still running.
     let watch = AbandonmentWatch(parent: AbandonmentWatch.current)
 
     init(label: String?, exitBudget: Duration, finalizerTimeout: Duration) {
@@ -267,20 +244,9 @@ final class ScopeState: Sendable {
             state.finalizers.append(finalizer)
             return true
         }
-        // A noncopyable, borrowed scope cannot outlive its body, so this is
-        // reachable only from work the body left running (a child task it
-        // did not await) that kept hold of the scope some other way. That is
-        // a programming error: trap, rather than accept a finalizer that
-        // would never run.
         precondition(accepted, "Scope\(label.map { " \($0)" } ?? ""): a finalizer was registered after the scope ended")
     }
 
-    /// Runs every finalizer, newest first, shielded and bounded.
-    ///
-    /// The exit budget is counted from `startedAt`: a task scope's exit
-    /// begins with waiting for its forks, and charges that to the same
-    /// budget. Each finalizer's allowance is also bounded by the deadline in
-    /// force when the exit began, floor included (see ``allowance(wanting:since:clock:enclosing:)``).
     func exit(_ exit: Exit, startedAt: AnyClock.Instant? = nil) async {
         let finalizers = state.withLock { state -> [Finalizer] in
             state.exited = true
@@ -292,12 +258,9 @@ final class ScopeState: Sendable {
         let enclosing = Deadline.current
         await withTaskCancellationShield {
             let start = startedAt ?? clock.now
-            // Finalizers abandoned during this exit, while they still run.
             var overrunning: [(label: String, id: UInt64)] = []
             for finalizer in finalizers {
                 if finalizer.runsOn == .failureOnly, !exit.isFailure { continue }
-                // Decided now, not when the work was abandoned: work that has
-                // since finished is using nothing, and its resource is released.
                 let abandoned = watch.count
                 if finalizer.ifWorkAbandoned == .quarantine, abandoned > 0 {
                     ambient.instrumentation.record(Event("scope.release_quarantined", level: .warning, label: label, fields: [
@@ -324,10 +287,6 @@ final class ScopeState: Sendable {
         }
     }
 
-    /// Runs one finalizer in its own task, for at most `allowed`.
-    ///
-    /// - Returns: The finalizer's entry in the abandonment ledger if it was
-    ///   abandoned and is still running, `nil` if it ended.
     private func run(
         _ finalizer: Finalizer,
         exit: Exit,
@@ -339,28 +298,15 @@ final class ScopeState: Sendable {
         func report(_ name: EventName, _ level: Event.Level, _ fields: [Event.Field]) {
             instrumentation.record(Event(name, level: level, label: label, fields: [.init("finalizer", .string(finalizer.label), privacy: .public)] + fields))
         }
-        // Each finalizer runs in its own task, so one that hangs can be
-        // abandoned without holding every later release hostage. It is
-        // entered in the abandonment ledger from the start and removed when
-        // it finishes, so if it is abandoned it is listed in
-        // `AbandonedWork` until it does, and its late end is reported.
         let ledger = AbandonedWork.ledger
         let start = clock.now
         let ledgerLabel = "scope \(label.map { "\($0) " } ?? "")finalizer \(finalizer.label)"
         let id = ledger.admit(label: ledgerLabel)
-        // Cleanup keeps its own time. The deadline the body ran under has
-        // often passed (that is how the body ended), and inherited, it would
-        // refuse every retry, wait and policy the finalizer goes through. So
-        // the finalizer runs under its allowance as its deadline, replacing
-        // the enclosing one rather than narrowing it, with a cause box of
-        // its own, and anything Stoic inside it knows how long it has.
         let deadline = Deadline.after(allowed, clock: clock)
         let cause = CancellationCauseBox(parent: nil)
         let task = Task<(any Error)?, Never>.stoic {
             await Deadline.$stored.withValue(deadline) {
                 await CancellationCauseBox.$current.withValue(cause) {
-                    // A finalizer that is slow to start exercises the slow and
-                    // abandoned paths.
                     await FaultPoint.hit("scope.finalizer")
                     let failure: (any Error)?
                     do {
@@ -390,8 +336,6 @@ final class ScopeState: Sendable {
         case .timedOut:
             cause.record(.deadline)
             task.cancel()
-            // Counted against this scope (and those around it) while it
-            // runs: the releases after it may be of what it is still using.
             let stillRunning = ledger.abandon(id, deadline: clock.now, clock: clock, watch: watch)
             report("scope.finalizer_abandoned", .error, [.init("allowed", .duration(allowed))])
             return stillRunning ? id : nil
@@ -401,14 +345,6 @@ final class ScopeState: Sendable {
 }
 
 extension Result {
-    /// How a scope whose body produced this result ended.
-    ///
-    /// Only cancellation means cancelled: a `CancellationError`, or the
-    /// library's spelling of it where an error type cannot hold one —
-    /// `.rejected(.cancelled)` from a policy's wait (see ``Rejection/isCancellation``).
-    /// A body that throws a real error on a task that happens to be
-    /// cancelled failed, and its finalizers and compensations should see the
-    /// error, not a cancellation that hides it.
     var exit: Exit {
         switch self {
         case .success:
@@ -424,12 +360,6 @@ enum TaskWait<T: Sendable>: Sendable {
     case timedOut
 }
 
-/// Waits for `task` to finish, but no longer than `limit` on `clock`.
-///
-/// The task is neither cancelled nor awaited past the limit: a task group
-/// cannot be used, because leaving it would wait for a child stuck on a task
-/// that may never finish. Instead, a watcher and a timer race to settle a
-/// cell; the watcher lives exactly as long as the task it watches.
 func waitForTask<T: Sendable>(_ task: Task<T, Never>, within limit: Duration, clock: AnyClock) async -> TaskWait<T> {
     let outcome = OnceCell<TaskWait<T>>()
     Task.stoic { outcome.resolve(.finished(await task.value)) }
@@ -444,14 +374,6 @@ func waitForTask<T: Sendable>(_ task: Task<T, Never>, within limit: Duration, cl
     return result
 }
 
-/// Counts work abandoned inside a scope, and in every scope around it, for
-/// as long as that work runs.
-///
-/// Live, not cumulative: abandoned work that has since finished is using
-/// nothing, and a quarantine decided on a count that only grew would leak a
-/// resource on every reload that once hit a wedge. The ledger calls
-/// ``record()`` and ``resolve()`` under its own lock, so the end of a piece
-/// of work is never counted before its abandonment.
 final class AbandonmentWatch: Sendable {
     @TaskLocal static var current: AbandonmentWatch?
 
@@ -462,19 +384,15 @@ final class AbandonmentWatch: Sendable {
         self.parent = parent
     }
 
-    /// Abandoned work started here (or in a scope inside) still running.
     var count: Int {
         abandoned.load(ordering: .relaxed)
     }
 
-    /// Records one abandoned operation here and in every enclosing scope:
-    /// work started in an inner scope may be using an outer scope's resources.
     func record() {
         abandoned.wrappingAdd(1, ordering: .relaxed)
         parent?.record()
     }
 
-    /// Records that an operation ``record()`` counted has finished.
     func resolve() {
         abandoned.wrappingSubtract(1, ordering: .relaxed)
         parent?.resolve()

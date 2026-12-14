@@ -1,9 +1,5 @@
 internal import StoicJSON
 
-/// A key compared by its Unicode scalars, as JSON compares keys. Swift's
-/// `String ==` treats `"é"` and `"e\u{301}"` as one string; as object keys
-/// they are two, and a validator that merged them would read a different
-/// document than the next parser does.
 struct ExactKey: Hashable, Sendable {
     let value: String
 
@@ -19,33 +15,20 @@ struct ExactKey: Hashable, Sendable {
     }
 }
 
-/// The keys an object declares, with their aliases, in declaration order.
 struct DeclaredKey: Sendable {
     var key: String
     var aliases: [String]
 }
 
-/// An object's keys, with everything reading needs to know about them worked
-/// out once, when the schema is built: the exact spellings, the normalised
-/// ones, and the names a did-you-mean is drawn from.
 struct DeclaredKeys: Sendable {
     let declared: [DeclaredKey]
-    /// Which spellings of a key are read.
     let spellings: KeySpellings
-    /// Every key and alias the object declares. A member with one of these
-    /// exact spellings belongs to its own field, so the fuzzy matching in
-    /// ``ObjectScan`` never hands it to a different one.
     let known: Set<ExactKey>
-    /// Each key and alias, and the field key it belongs to.
     private let exactOwners: [ExactKey: String]
-    /// Each normalised key and alias, and the field key it belongs to.
     private let normalizedOwners: [String: String]
-    /// Each alias, and the field key it is an alias of.
     private let canonical: [String: String]
     private let names: SuggestionIndex
 
-    /// Traps on a key or alias declared twice: a mistake in the schema,
-    /// found by the first test that touches it.
     init(_ declared: [DeclaredKey], spellings: KeySpellings, in name: String) {
         checkDeclaredKeys(declared, in: name)
         self.declared = declared
@@ -72,9 +55,6 @@ struct DeclaredKeys: Sendable {
         self.names = SuggestionIndex(names)
     }
 
-    /// The field a spelling belongs to, under the object's ``spellings``:
-    /// a key or alias exactly, or, when respellings are read, anything that
-    /// normalises to one.
     func owner(of key: String) -> String? {
         switch spellings {
         case .exact: exactOwners[ExactKey(key)]
@@ -82,8 +62,6 @@ struct DeclaredKeys: Sendable {
         }
     }
 
-    /// The fields `key` was probably meant to be, nearest first: a
-    /// misspelt alias suggests the field's own key.
     func suggestions(for key: String) -> [String] {
         var suggestions: [String] = []
         for name in names.nearest(to: key) {
@@ -94,32 +72,17 @@ struct DeclaredKeys: Sendable {
     }
 }
 
-/// How a key in the input was matched to a field.
 struct KeyHit {
     var value: JSONValue
-    /// The key as the input spelled it.
     var spelling: String
-    /// Whether the spelling differs from the field's own key.
     var isAlternateSpelling: Bool
 }
 
-/// One object being read: which of its members have been claimed by a
-/// field, and what is left over.
-///
-/// Reading is two passes over the same state. Each field asks for its key
-/// (``find(key:aliases:state:)``) and decodes what it gets; when all fields
-/// have asked, ``finish(policy:state:)`` looks at the members nobody
-/// claimed and decides which are unknown keys, which are second spellings of
-/// a field already read, and what to suggest for each.
 struct ObjectScan {
     let object: JSONObject
     private let keys: DeclaredKeys
     private var claimed: Set<Int> = []
     private var byNormalizedKey: [String: [Int]]?
-    /// Whether some member has a key the object does not declare. A
-    /// respelling can only be one of those, so without any the table below
-    /// is never needed: the common document that simply leaves out the keys
-    /// whose defaults it accepts costs no more than the keys it has.
     private var hasUndeclaredMember: Bool?
 
     init(object: JSONObject, keys: DeclaredKeys) {
@@ -127,12 +90,6 @@ struct ObjectScan {
         self.keys = keys
     }
 
-    /// The member for a field: its own key; failing that one of its
-    /// aliases; failing that, when the object reads respellings, a spelling
-    /// that differs only in ASCII case or word separators (`scroll_speed`
-    /// for `scrollSpeed`). The last two are accepted with a `deprecated_key`
-    /// warning, which is reported here because only here is the spelling
-    /// known.
     mutating func find(key: String, aliases: [String], state: inout DecodeState) -> KeyHit? {
         if let index = object.index(forKey: key) {
             claimed.insert(index)
@@ -144,9 +101,6 @@ struct ObjectScan {
                 return alternate(at: index, field: key, state: &state)
             }
         }
-        // Spellings that differ only by case or separators. Built once per
-        // object, and only if some field is missing its exact key and some
-        // member could be a respelling of it.
         guard keys.spellings == .forgiving else { return nil }
         if hasUndeclaredMember == nil {
             hasUndeclaredMember = object.contains { !keys.known.contains(ExactKey($0.key)) }
@@ -181,13 +135,6 @@ struct ObjectScan {
         return KeyHit(value: member.value, spelling: member.key, isAlternateSpelling: true)
     }
 
-    /// Claims, and returns, the members that nothing in the schema accounts
-    /// for: neither a declared key, nor an alias, nor a respelling of
-    /// either. These are what ``UnknownKeyPolicy/preserve`` keeps.
-    ///
-    /// The answer does not depend on which fields have been read so far,
-    /// because it is decided by the declared names alone, so a reader may
-    /// ask at any point.
     mutating func takePreserved() -> JSONObject {
         var kept = JSONObject()
         for index in object.indices where !claimed.contains(index) {
@@ -199,14 +146,6 @@ struct ObjectScan {
         return kept
     }
 
-    /// Accounts for the members no field claimed.
-    ///
-    /// - A member that is another spelling of a field that was already read
-    ///   (so the field appears twice) is a `duplicate_key` error: which
-    ///   spelling wins would be a guess, and a guess that differs between
-    ///   two readers is the kind of ambiguity attacks live in.
-    /// - Anything else is an unknown key, handled per `policy`, with up to
-    ///   three suggestions from the declared keys and aliases.
     mutating func finish(policy: UnknownKeyPolicy, state: inout DecodeState) {
         guard claimed.count < object.count else { return }
         for index in object.indices where !claimed.contains(index) {
@@ -224,8 +163,6 @@ struct ObjectScan {
             case .ignore, .preserve:
                 continue
             case .reject, .warn:
-                // Under lenient decoding a rejected key is ignored and
-                // reported as such: the file is still read.
                 let severity: Issue.Severity
                 var parameters: JSONObject = ["key": .string(key)]
                 if policy == .warn {
@@ -244,8 +181,6 @@ struct ObjectScan {
     }
 }
 
-/// What a field needs to be read from an object: where to look, how to
-/// decode, and what to fall back to.
 struct FieldSpec<V: Sendable> {
     var key: String
     var aliases: [String]
@@ -255,15 +190,6 @@ struct FieldSpec<V: Sendable> {
     var defaultValue: V?
 }
 
-/// Reads one field of an object, for both object forms.
-///
-/// - Present: decoded by the field's schema. If that fails and the decode is
-///   lenient and the field has a default, the errors become `repaired`
-///   issues and the default is the result.
-/// - Absent: the default, else the schema's own meaning of absence (an
-///   optional's `nil`), else a `missing_key` error.
-///
-/// Returns `nil` exactly when it recorded an error.
 func readField<V: Sendable>(
     _ spec: FieldSpec<V>,
     scan: inout ObjectScan,
@@ -291,8 +217,6 @@ func readField<V: Sendable>(
     if let value = spec.schema.decoder(hit.value, &state) { return value }
     if state.isLenient, let fallback = spec.defaultValue {
         var scratch = EncodeState(style: .full)
-        // A default that is a scalar is worth saying ("used the default 1200"); a
-        // list or an object is not ("used the default an object with 5 entries").
         let shown = spec.isSecret ? nil : spec.schema.encoder(fallback, &scratch).flatMap { encoded -> String? in
             switch encoded {
             case .array, .object: nil

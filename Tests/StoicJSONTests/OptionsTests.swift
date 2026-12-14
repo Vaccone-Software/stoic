@@ -4,8 +4,6 @@ import Testing
 
 @Suite("Options")
 struct OptionsTests {
-    // MARK: Duplicate keys
-
     @Test func duplicateKeysAreRejectedByDefault() throws {
         let error = try #require(parse(#"{"a":1,"b":2,"a":3}"#).error)
         #expect(error.code == .duplicateKey)
@@ -30,7 +28,6 @@ struct OptionsTests {
     @Test(arguments: [JSONParseOptions.DuplicateKeys.firstWins, .lastWins])
     func discardedDuplicatesAreStillValidated(_ policy: JSONParseOptions.DuplicateKeys) throws {
         let options = JSONParseOptions(duplicateKeys: policy)
-        // The dropped value must be well-formed, and must still obey limits.
         #expect(parse(#"{"a":1,"a":[1,}"#, options).error?.code == .unexpectedCharacter)
         #expect(parse(#"{"a":1,"a":01}"#, options).error?.code == .invalidNumber)
         #expect(parse(#"{"a":1,"a":1e999}"#, options).error?.code == .numberOutOfRange)
@@ -48,7 +45,6 @@ struct OptionsTests {
     }
 
     @Test func duplicatesAreMatchedByScalarsNotByCanonicalEquivalence() throws {
-        // Two keys that Swift calls equal are not duplicates of each other.
         let value = try #require(parse("{\"\u{E9}\":1,\"e\u{301}\":2}").value?.object)
         #expect(value.count == 2)
     }
@@ -104,8 +100,6 @@ struct OptionsTests {
         #expect(parse(#"[{"a":1},{"a":2}]"#).value != nil)
         #expect(parse(#"{"a":{"a":1}}"#).value != nil)
     }
-
-    // MARK: Dialects
 
     @Test func jsoncAcceptsComments() throws {
         let text = """
@@ -171,8 +165,6 @@ struct OptionsTests {
         #expect(parse("[1, // caf\u{E9} \u{1F600}\n2]", .jsonc).value == [1, 2])
     }
 
-    // MARK: BOM
-
     @Test func bomIsSkippedWhenAllowed() throws {
         let bytes = [0xEF, 0xBB, 0xBF] + Array("[1]".utf8)
         #expect(parse(bytes, JSONParseOptions(allowBOM: true)).value == [1])
@@ -188,8 +180,6 @@ struct OptionsTests {
         let bytes = [0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF] + Array("1".utf8)
         #expect(parse(bytes, JSONParseOptions(allowBOM: true)).error != nil)
     }
-
-    // MARK: Limits: the limit is accepted, one past it is rejected
 
     @Test func maxDepthBoundary() {
         func nested(_ depth: Int) -> String {
@@ -216,7 +206,6 @@ struct OptionsTests {
     }
 
     @Test func depthIsMeasuredAlongOnePathNotInTotal() {
-        // Many siblings at depth 1 are not depth.
         let text = "[" + Array(repeating: "[]", count: 500).joined(separator: ",") + "]"
         #expect(parse(text, JSONParseOptions(maxDepth: 2)).value != nil)
     }
@@ -237,7 +226,6 @@ struct OptionsTests {
     }
 
     @Test func maxBytesFailsBeforeReadingAnything() {
-        // The size check wins over a syntax error later in the input.
         let error = parse("[1,2,3,4,5,6,7,8,9,x", JSONParseOptions(maxBytes: 5)).error
         #expect(error?.code == .sizeLimit)
     }
@@ -259,12 +247,11 @@ struct OptionsTests {
 
     @Test func maxStringBytesCountsDecodedUTF8() {
         let options = JSONParseOptions(maxStringBytes: 4)
-        #expect(parse("\"\u{1F600}\"", options).value != nil)  // 4 bytes
+        #expect(parse("\"\u{1F600}\"", options).value != nil)
         #expect(parse("\"\u{1F600}a\"", options).error?.code == .stringLimit)
-        #expect(parse(#""\uD83D\uDE00""#, options).value != nil)  // escapes decode to 4 bytes
-        #expect(parse(#""\u00e9\u00e9""#, options).value != nil)  // 2 + 2
+        #expect(parse(#""\uD83D\uDE00""#, options).value != nil)
+        #expect(parse(#""\u00e9\u00e9""#, options).value != nil)
         #expect(parse(#""\u00e9\u00e9a""#, options).error?.code == .stringLimit)
-        // Six source bytes decode to one: the decoded size is what is limited.
         #expect(parse(#""\u0061\u0061\u0061\u0061""#, options).value != nil)
     }
 
@@ -338,7 +325,6 @@ struct OptionsTests {
     }
 
     @Test func largeObjectParsesInReasonableTime() throws {
-        // 100,000 members: a quadratic duplicate check would take minutes.
         var text = "{"
         for index in 0..<100_000 {
             if index > 0 { text += "," }
@@ -350,8 +336,6 @@ struct OptionsTests {
         #expect(object["k99999"] == 99_999)
         #expect(object.index(forKey: "k0") == 0)
     }
-
-    // MARK: Depth and the stack
 
     @Test func hundredThousandDeepArraysFailFastWithDepthLimit() throws {
         let bytes = [UInt8](repeating: UInt8(ascii: "["), count: 100_000)
@@ -384,8 +368,6 @@ struct OptionsTests {
     }
 
     @Test func parserUsesNoRecursion() throws {
-        // A thousand levels is far beyond what a recursive parser could be
-        // trusted with on a small stack; the explicit stack does not care.
         let depth = 1000
         let text = String(repeating: "[", count: depth) + "1" + String(repeating: "]", count: depth)
         let value = try #require(parse(text, JSONParseOptions(maxDepth: depth)).value)
@@ -400,9 +382,6 @@ struct OptionsTests {
         #expect(parse(text, JSONParseOptions(maxDepth: depth - 1)).error?.code == .depthLimit)
     }
 
-    // MARK: Comments refused
-
-    /// JSONC with comments refused: a file whose writer cannot keep them.
     private static var withoutComments: JSONParseOptions {
         var options = JSONParseOptions.jsonc
         options.allowComments = false

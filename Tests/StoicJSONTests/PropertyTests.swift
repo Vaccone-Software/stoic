@@ -1,12 +1,6 @@
 import StoicJSON
 import Testing
 
-// Property-style tests on a small seeded generator. Every failure message
-// names its seed, so a failing case replays exactly.
-
-/// Builds random JSON values that exercise the awkward corners: escapes,
-/// control characters, astral scalars, canonically equivalent keys, numbers
-/// of every shape.
 struct JSONGenerator {
     var random: SeededGenerator
 
@@ -34,7 +28,6 @@ struct JSONGenerator {
         case 1:
             return Unicode.Scalar(UInt8(int(0x20...0x7E)))
         case 2:
-            // A BMP scalar outside the surrogate block.
             var value = UInt32(int(0...0xFFFF))
             if (0xD800...0xDFFF).contains(value) { value -= 0x800 }
             return Unicode.Scalar(value) ?? "?"
@@ -72,14 +65,12 @@ struct JSONGenerator {
                 if let number = JSONNumber(value) { return number }
             }
         case 4:
-            // A decimal with a fraction and an exponent, in the written form.
             let sign = chance(30) ? "-" : ""
             let whole = chance(30) ? "0" : digits(int(1...12), leadingNonzero: true)
             let fraction = chance(70) ? "." + digits(int(1...15)) : ""
             let exponent = chance(60) ? (chance(50) ? "e" : "E") + (chance(50) ? "+" : chance(50) ? "-" : "") + String(int(0...250)) : ""
             return JSONNumber(lexeme: sign + whole + fraction + exponent) ?? JSONNumber(0)
         case 5:
-            // Integers wider than any machine type, still within Double's range.
             return JSONNumber(lexeme: (chance(30) ? "-" : "") + digits(int(19...40), leadingNonzero: true)) ?? JSONNumber(0)
         default:
             let zeros = ["0", "-0", "0.0", "-0.00", "0e0", "0E+5", "-0e-5"]
@@ -106,7 +97,6 @@ struct JSONGenerator {
     }
 }
 
-/// The same value with every object's members in a different order.
 private func reordered(_ value: JSONValue, using random: inout SeededGenerator) -> JSONValue {
     switch value {
     case .array(let elements):
@@ -208,7 +198,6 @@ struct PropertyTests {
     func canonicalKeyOrder(_ seed: UInt64) throws {
         var generator = JSONGenerator(seed: seed)
         let value = generator.value()
-        // Parsing keeps source order, so the reparsed keys show the order written.
         let reparsed = try #require(parse(value.encoded(style: .canonical)).value)
         func assertSorted(_ value: JSONValue) {
             switch value {
@@ -281,7 +270,6 @@ struct PropertyTests {
                 for options in [JSONParseOptions.strict, .jsonc, JSONParseOptions(duplicateKeys: .lastWins)] {
                     switch parse(bytes, options) {
                     case .value(let parsed):
-                        // Whatever is accepted must be stable under canonical re-encoding.
                         let canonical = parsed.encoded(style: .canonical)
                         #expect(parse(canonical).value == parsed, "seed \(seed)")
                     case .failure(let error):
@@ -299,7 +287,6 @@ struct PropertyTests {
         var random = SeededGenerator(seed: 0xBAD_B17E)
         for _ in 0..<3000 {
             let length = Int.random(in: 0...40, using: &random)
-            // Weighted toward JSON's own alphabet so the parser gets past its first byte.
             let alphabet = Array("{}[]\",:-+.eE0123456789tfnrueals \n\t/*\\u".utf8) + [0x00, 0x7F, 0x80, 0xC3, 0xE2, 0xED, 0xF0, 0xFF]
             let bytes = (0..<length).map { _ in alphabet[Int.random(in: 0..<alphabet.count, using: &random)] }
             for options in [JSONParseOptions.strict, .jsonc] {

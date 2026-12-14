@@ -115,8 +115,6 @@ public final class HTTPClient: Sendable {
         self.authenticator = authenticator
     }
 
-    // MARK: Sending
-
     /// Sends `request` and returns the response, whose status is a success.
     ///
     /// - Parameters:
@@ -175,10 +173,6 @@ public final class HTTPClient: Sendable {
         return value
     }
 
-    /// A decode that succeeded can still have decided something: a field
-    /// repaired to its default, an element dropped, a key the server added.
-    /// The value goes to the caller; what was decided is said here, as codes
-    /// and counts. A path may name a key the server chose, so it is private.
     private func noteDecodedWithWarnings(_ issues: [Issue], of delivered: Delivered) {
         let codes = Set(issues.map(\.code.rawValue)).sorted().joined(separator: ",")
         let paths = issues.map { String(describing: $0.path) }.joined(separator: ", ")
@@ -189,8 +183,6 @@ public final class HTTPClient: Sendable {
             .init("paths", .string(paths), privacy: .private),
         ]))
     }
-
-    // MARK: Streaming
 
     /// Sends `request` and returns as soon as the response head has arrived
     /// with a success status, with the body to be read as a stream: for a body
@@ -260,11 +252,6 @@ public final class HTTPClient: Sendable {
             body: delivered.stream ?? HTTPBodyStream(bytes: delivered.response.body))
     }
 
-    // MARK: Inspection
-
-    /// The callers waiting on the shared request for `request`, which a test
-    /// uses to know that every caller has joined before it lets the response
-    /// through.
     func coalescedWaiters(for request: HTTPRequest, overrides: HTTPOverrides = .none) -> Int {
         let prepared: PreparedRequest
         do {
@@ -275,14 +262,10 @@ public final class HTTPClient: Sendable {
         return flights.waiterCount(for: FlightKey(prepared.request, ignoring: policy.ignoreHeadersForCoalescing, overrides: overrides))
     }
 
-    /// The callers waiting on the renewal of the credentials that were
-    /// `generation` (the first, by default), which a test uses to know that
-    /// every refused request has joined before it lets the hook answer.
     func renewalWaiters(generation: Int = 0) -> Int {
         refreshes.waiterCount(for: generation)
     }
 
-    /// The hosts whose policies the client keeps now.
     var hostCount: Int {
         hosts.withLock { $0.count }
     }
@@ -305,8 +288,6 @@ public final class HTTPClient: Sendable {
         hosts.withLock { $0.existing(host.lowercased()) }?.limiter
     }
 
-    // MARK: Delivery
-
     private enum Outcome {
         case delivered(Delivered)
         case failed(HTTPError)
@@ -315,13 +296,7 @@ public final class HTTPClient: Sendable {
 
     private func deliver(_ request: HTTPRequest, key: IdempotencyKey?, overrides: HTTPOverrides) async throws -> Delivered {
         let prepared = try prepare(request, key: key, overrides: overrides)
-        // Inside a live attempt of a `perform` the operation is the retry
-        // layer: this call is one attempt of it, and says what it saw.
         let defers = PerformAttempt.isLive
-        // A predicate is a closure, which cannot be compared: a call with
-        // its own never joins a flight, nor starts one for others to join.
-        // Nor does a call that defers: a flight runs the starter's pipeline in
-        // a task of its own, outside the attempt the operation is waiting on.
         let coalesce = (overrides.coalesce ?? policy.coalesceGETs) && overrides.retryOnResponse == nil && !defers
         if coalesce, prepared.request.method == .get, prepared.request.body == nil {
             return try await coalesced(prepared)
@@ -337,16 +312,6 @@ public final class HTTPClient: Sendable {
         }
     }
 
-    /// Identical `GET`s in flight at once make one request. The flight runs
-    /// the whole pipeline once, for everyone; each caller waits under its own
-    /// deadline, and the request is cancelled only when the last caller
-    /// leaves (`SingleFlight`'s rule).
-    ///
-    /// A flight belongs to no caller, so it carries none of their deadlines;
-    /// the one who starts it lends it theirs, so its retries honour a deadline
-    /// as an uncoalesced request's would. A caller who joined with a *later*
-    /// deadline, and finds the flight ended by the starter's, starts a new
-    /// flight instead of inheriting someone else's timeout.
     private func coalesced(_ prepared: PreparedRequest) async throws -> Delivered {
         let key = FlightKey(prepared.request, ignoring: policy.ignoreHeadersForCoalescing, overrides: prepared.overrides)
         let led = LedFlag()
@@ -391,8 +356,6 @@ public final class HTTPClient: Sendable {
         }
     }
 
-    /// Whether this caller has more time than the starter of a flight that
-    /// ended at `starterDeadline`.
     private func endedByAnotherCallersDeadline(_ starterDeadline: AnyClock.Instant) -> Bool {
         guard let mine = Deadline.current else { return true }
         return !mine.hasPassed && mine.instant > starterDeadline
@@ -403,19 +366,6 @@ public final class HTTPClient: Sendable {
         Ambient.record(Event("http.coalesced", level: .debug, label: prepared.hostLabel(label), fields: prepared.fields))
     }
 
-    // MARK: Redirects
-
-    /// Runs one request, and follows the redirects it is answered with
-    /// (``Redirects`` holds the rules).
-    ///
-    /// Each hop is a request to its own host, through that host's policies:
-    /// its breaker, rate limit and bulkhead protect the host it goes to, and
-    /// what it meets there is counted against that host, not the one that
-    /// redirected. A hop is not a retry: it is the way to the answer, so it
-    /// takes no retry budget and does not use up the schedule's attempts
-    /// (each hop has the schedule's attempts of its own). What bounds the
-    /// chain is ``HTTPPolicy/maxRedirects`` and the caller's deadline, which
-    /// every hop runs under; every hop counts in ``HTTPError/attempts``.
     private func run(_ prepared: PreparedRequest, defers: Bool, mode: BodyMode) async -> Outcome {
         let log = AttemptLog()
         var current = prepared
@@ -455,24 +405,6 @@ public final class HTTPClient: Sendable {
         }
     }
 
-    // MARK: Reauthentication
-
-    /// Runs one request through the policies of its host, and, if the server
-    /// refuses its credentials and the client has a way to renew them, once
-    /// more with the renewed ones.
-    ///
-    /// Only a `401` from the base URL's origin to a request carrying the
-    /// client's headers is the client's to repair, and only once per request:
-    /// the replay's answer is the answer. A `401` means the server did not act
-    /// on the request, so replaying is safe for any method, keyed or not.
-    /// Concurrent requests refused for the same credentials share one run of
-    /// the hook (`SingleFlight`, keyed by the generation of the credentials
-    /// that were refused), and a request that finds the credentials already
-    /// renewed since it was prepared replays without running the hook at all.
-    ///
-    /// The authenticator (design/29) comes first: its `prepare` before each
-    /// send, and its one replay per hop. A `401` the authenticator claimed is
-    /// not the reauthentication hook's.
     private func exchange(_ prepared: PreparedRequest, log: AttemptLog, defers: Bool, mode: BodyMode) async -> Outcome {
         let hop = AuthenticationHop()
         let first = await send(prepared, hop: hop, log: log, defers: defers, mode: mode)
@@ -507,18 +439,11 @@ public final class HTTPClient: Sendable {
         return await send(replay, hop: hop, log: log, defers: defers, mode: mode)
     }
 
-    // MARK: Authentication
-
-    /// Whether the client's authenticator takes part in `prepared`: there is
-    /// one, the request carries the client's headers (the base URL's origin,
-    /// a chain that has not left it), and the call did not turn it off.
     private func authenticates(_ prepared: PreparedRequest) -> (any HTTPAuthenticator)? {
         guard let authenticator, prepared.carriesClientHeaders, prepared.overrides.authenticate else { return nil }
         return authenticator
     }
 
-    /// The authenticator's `prepare`, then the host's policies; once more
-    /// when the authenticator asks for the hop's replay.
     private func send(_ prepared: PreparedRequest, hop: AuthenticationHop, log: AttemptLog, defers: Bool, mode: BodyMode) async -> Outcome {
         while true {
             if let refused = await prepareAuthentication(prepared, log: log) { return refused }
@@ -529,8 +454,6 @@ public final class HTTPClient: Sendable {
         }
     }
 
-    /// Runs the authenticator's `prepare`, outside every host policy: a wait
-    /// here holds no slot. `nil` when the request may go on.
     private func prepareAuthentication(_ prepared: PreparedRequest, log: AttemptLog) async -> Outcome? {
         guard let authenticator = authenticates(prepared) else { return nil }
         do throws(HTTPAuthenticationError) {
@@ -542,14 +465,10 @@ public final class HTTPClient: Sendable {
         }
     }
 
-    /// Whether the caller cancelled: cancellation that is not its deadline
-    /// passing. A hook that gave up because the deadline passed has its own
-    /// word for it (`timed_out`), which the caller gets.
     private static var callerCancelled: Bool {
         Task.isCancelled && CancellationCause.current != .deadline && Deadline.current?.hasPassed != true
     }
 
-    /// Calls the hook, unless another request got there first.
     private func renewCredentials(refused generation: Int, label: String) async throws(ReauthenticationFailure) {
         guard let reauthenticate, credentials.withLock({ $0.generation }) == generation else { return }
         let renewed: HTTPHeaders
@@ -568,13 +487,6 @@ public final class HTTPClient: Sendable {
         Ambient.record(Event("http.reauthenticated", level: .info, label: label, fields: []))
     }
 
-    /// Runs one request through the policies of its host, or, when it runs
-    /// inside a live attempt of a `perform` (`defers`), as one attempt of
-    /// that operation: the transport and the classification, with nothing of
-    /// the client's own retry, breaker, bulkhead or rate limit, and neither
-    /// its attempt timeout nor its `retryOnResponse`, which belong to its own
-    /// retry. The operation's timer bounds the attempt, and what the operation
-    /// retries is what its classification, ``HTTPError``'s, says.
     private func execute(_ prepared: PreparedRequest, hop: AuthenticationHop, log: AttemptLog, defers: Bool, mode: BodyMode) async -> Executed {
         if defers {
             let label = prepared.hostLabel(self.label)
@@ -599,12 +511,6 @@ public final class HTTPClient: Sendable {
         let policy = self.policy
         let safeToRepeat = prepared.safeToRepeat
         let keyed = prepared.request.carriesIdempotencyKey
-        // Retry is the outermost stage; the classifier sees what the inner
-        // stages throw. Anything a policy refused (an open breaker, a full
-        // bulkhead, the deadline) ends the retrying: waiting for a breaker
-        // that said "fail fast" would defeat it.
-        // The stage hands its classifier the attempt's own error, unwrapped;
-        // a policy's refusal arrives as a `Rejection`.
         let classifier = RetryClassifier<any Error> { failure in
             guard let attempt = failure as? AttemptError else { return .stop }
             return attempt.decision(policy: policy, safeToRepeat: safeToRepeat, keyed: keyed)
@@ -640,14 +546,11 @@ public final class HTTPClient: Sendable {
         }
     }
 
-    /// What one run of the host's policies ended with: an outcome, or the
-    /// authenticator's request for the hop's replay.
     private enum Executed {
         case outcome(Outcome)
         case replay
     }
 
-    /// Reports a failure the caller will see, and passes it on.
     private func failed(_ outcome: Outcome, _ prepared: PreparedRequest, label: String) -> Outcome {
         if case .failed(let failure) = outcome {
             Ambient.record(Event("http.failed", level: .warning, label: label, fields: prepared.fields + [
@@ -658,15 +561,9 @@ public final class HTTPClient: Sendable {
         return outcome
     }
 
-    /// What a failed pipeline means for the caller. There is no `watcher` for
-    /// a call that defers: it has no retry to say why it stopped.
     private func finalOutcome(
         for error: PolicyError<AttemptError>, _ prepared: PreparedRequest, attempts: Int, watcher: RetryWatcher?, label: String
     ) -> Outcome {
-        // A cancelled caller is cancelled, and its deadline passing is a
-        // rejection, whatever the last attempt happened to fail with. (An
-        // attempt can see the cancellation before the task does: the
-        // attempt's own timer and the caller's deadline fire together.)
         var cancelled = Task.isCancelled
         if case .failed(.cancelled) = error { cancelled = true }
         if cancelled {
@@ -675,8 +572,6 @@ public final class HTTPClient: Sendable {
             }
             return .cancelled
         }
-        // `retry` rethrows the last error whatever stopped it; its events
-        // say what did.
         switch watcher?.stopReason {
         case .budgetExhausted?:
             return .failed(.rejected(Rejection(.budgetExhausted, label: label), attempts: attempts))
@@ -692,9 +587,6 @@ public final class HTTPClient: Sendable {
         case .failed(let attempt):
             switch attempt {
             case .status(let code, let excerpt, let retryAfter, _):
-                // `keyed` carries the in-progress reading, so an outer retry
-                // classifies the error as this client did (a conflict the
-                // policy takes as a refusal is not a wait to the outbox either).
                 let keyed = prepared.request.carriesIdempotencyKey
                     && (code != 409 || policy.keyedConflictIsInProgress)
                 return .failed(.status(code, excerpt: excerpt, retryAfter: retryAfter, keyed: keyed, attempts: attempts))
@@ -709,30 +601,11 @@ public final class HTTPClient: Sendable {
             case .authentication(.failed(let error)), .authentication(.refused(let error)):
                 return .failed(.authenticationFailed(error, attempts: attempts))
             case .authentication(.replay):
-                // `execute` turns a replay into another send before this;
-                // reached only by a replay the caller's cancellation overtook.
                 return .cancelled
             }
         }
     }
 
-    // MARK: One attempt
-
-    /// One request to the transport, bounded by the attempt timeout, with
-    /// its outcome classified. A call that `defers` to a `perform` has no
-    /// attempt timeout but one it asked for itself (the operation's timer
-    /// bounds the attempt), and no `retryOnResponse` (a response is a failure
-    /// only for the retry that asks again).
-    ///
-    /// A streamed call is over at the head: the attempt timeout bounds the
-    /// wait for it (and for the excerpt of an error response), never the
-    /// body, which a download that is progressing must be free to take as
-    /// long as it needs. The body that comes back is the client's hold on the
-    /// transport's (``GuardedBody``).
-    ///
-    /// The authenticator's `authenticate` runs first, before the attempt is
-    /// counted and before its timeout starts, and its headers go on this
-    /// attempt only; its `received` sees the response before anything else.
     private func attempt(
         _ prepared: PreparedRequest, hop: AuthenticationHop, label: String, log: AttemptLog, defers: Bool, mode: BodyMode
     ) async throws(AttemptError) -> Received {
@@ -786,14 +659,9 @@ public final class HTTPClient: Sendable {
             result = .failure(error)
         }
 
-        // A cancellation the attempt's own timer caused is a timeout. One the
-        // caller caused (cancelling, or its deadline passing) is not.
         if case .failure(.cancelled) = result, !Task.isCancelled, callerDeadline?.hasPassed != true {
             result = .failure(.timedOut)
         }
-        // The authenticator sees the response first: it may take the hop's
-        // replay, or refuse. A second replay in the hop is not honoured: the
-        // response is the answer, and the authenticator's (no reauthentication).
         if let authenticator, case .success(let received) = result {
             switch await authenticator.received(received.response, to: sent) {
             case .accept:
@@ -815,19 +683,11 @@ public final class HTTPClient: Sendable {
             if !streamed, response.body.count > limit {
                 result = .failure(.tooLarge(limit: limit))
             } else if Redirects.isRedirect(response) {
-                // Not the answer but the way to it: the host answered, and the
-                // client follows it (or refuses to) once this hop is over.
             } else if let body = received.stream {
-                // A streamed head that is wanted: the answer. The body is not
-                // here yet, so there is nothing for `retryOnResponse` to see.
                 received.stream = GuardedBody(
                     body, limit: limit, attempts: log.count, label: label, fields: prepared.fields).stream
                 result = .success(received)
             } else {
-                // The predicate sees every response that arrived whole, but a
-                // redirect. A success is only turned into a failure to ask
-                // again if it could be asked again: an unkeyed `POST` that was
-                // answered is answered.
                 let verdict = defers || streamed ? nil : (prepared.overrides.retryOnResponse ?? policy.retryOnResponse)?(response)
                 let asksAgain = prepared.safeToRepeat && verdict.map { $0 != .stop } == true
                 if !response.isSuccess || asksAgain {
@@ -866,12 +726,6 @@ public final class HTTPClient: Sendable {
         return try result.get()
     }
 
-    /// One exchange with the transport: the whole response for a buffered
-    /// call, and for a streamed one the head with its body unread. A redirect
-    /// has its body dropped unread (it is the way to the answer), and so
-    /// does the head of a failure but for as much of its body as an excerpt
-    /// holds; a status the caller said it would interpret (`accepted`)
-    /// comes back with its body, like a success.
     private static func exchange(
         _ request: HTTPRequest, over transport: any HTTPTransport, mode: BodyMode, limit: Int, excerptBytes: Int
     ) async throws(AttemptError) -> Received {
@@ -880,12 +734,6 @@ public final class HTTPClient: Sendable {
             case .buffered:
                 return Received(response: try await transport.send(request, maxResponseBytes: limit), stream: nil)
             case .streamed(_, let accepted):
-                // The transport is given no limit, because the limit is for the body the caller
-                // asked for, not for whatever answers: a `404` page larger than a small file's
-                // limit is a `404`, not "too large". The limit is applied below, to a body that
-                // is wanted (the declared length here, when a body will be transferred, and the
-                // bytes as they are read by `GuardedBody`); a failure's body is only ever read
-                // as far as its excerpt.
                 let streamed = try await transport.stream(request, maxResponseBytes: .max)
                 var head = HTTPResponse(status: streamed.status, headers: streamed.headers)
                 if Redirects.isRedirect(head) {
@@ -893,10 +741,6 @@ public final class HTTPClient: Sendable {
                     return Received(response: head, stream: nil)
                 }
                 if streamed.isSuccess || accepted.contains(streamed.status) {
-                    // A HEAD, 204 or 304 names the size a GET would have sent and
-                    // transfers no body (RFC 9110). Refusing that length drops the
-                    // headers the caller asked for. Bytes that arrive are counted
-                    // by GuardedBody.
                     if ResponseBody.willBeTransferred(method: request.method, status: streamed.status),
                         let declared = streamed.headers["Content-Length"].flatMap({ Int($0) }), declared > limit {
                         streamed.body.cancel()
@@ -912,10 +756,6 @@ public final class HTTPClient: Sendable {
         }
     }
 
-    // MARK: Preparation
-
-    /// The policies of the request's host, held in the table until the caller
-    /// releases them, so that a host is never forgotten mid-request.
     private func leaseHost(for prepared: PreparedRequest) -> HostState {
         let key = prepared.hostKey
         return hosts.withLock { table in
@@ -940,10 +780,6 @@ public final class HTTPClient: Sendable {
         return HostState(label: label, breaker: breaker, limiter: limiter, bulkhead: bulkhead)
     }
 
-    /// Resolves the request against the base URL, folds in the query, adds
-    /// the default headers (for the base URL's origin only, and only if
-    /// `clientHeaders` allows them: a redirect chain that has left that origin
-    /// does not) and the idempotency key.
     private func prepare(
         _ request: HTTPRequest, key: IdempotencyKey?, overrides: HTTPOverrides, clientHeaders: Bool = true
     ) throws(HTTPError) -> PreparedRequest {
@@ -998,6 +834,5 @@ public final class HTTPClient: Sendable {
 }
 
 extension PreparedRequest {
-    /// The label of this request's host, as `HTTPClient` names it.
     func hostLabel(_ clientLabel: String) -> String { "\(clientLabel) \(hostKey)" }
 }

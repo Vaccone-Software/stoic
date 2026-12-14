@@ -2,10 +2,6 @@
 import SwiftDiagnostics
 import Testing
 
-/// Every way `@Schema` and its attributes can be wrong, with the line it
-/// points at. A diagnostic is the product: each of these is a mistake that
-/// would otherwise be a trap, a failed suite or a puzzling compiler error
-/// somewhere in generated code.
 @Suite("@Schema: diagnostics about the declaration")
 struct DeclarationDiagnosticTests {
     @Test func onlyStructsAndEnumsHaveSchemas() {
@@ -306,9 +302,6 @@ struct PropertyDiagnosticTests {
     }
 
     @Test func lazyAndWrappedPropertiesAreRefusedNotMisread() {
-        // Each stores something other than its declared type, which the
-        // macro reads as written: a lazy one nothing until used, a wrapped
-        // one its wrapper. Ignored, either may stay.
         expand(
             """
             @Schema

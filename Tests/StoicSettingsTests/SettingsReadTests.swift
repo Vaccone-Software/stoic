@@ -6,9 +6,6 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// `SettingsStore.read` is the store's read of a file's bytes, with no file
-/// (design/32): for files of both formats it gives the value and the issues
-/// that `open` reports.
 @Suite("Settings store: reading bytes as open does")
 struct SettingsReadTests {
     static let path = "/d/prefs.json"
@@ -18,7 +15,6 @@ struct SettingsReadTests {
         .init(handEdited: HandEditedOptions(fileHeader: header))
     }
 
-    /// What `open` makes of `bytes`, placed as they are.
     static func opened(_ bytes: [UInt8], format: SettingsStore<Prefs>.Format, options: SettingsStore<Prefs>.Options) throws
         -> (value: Prefs, issues: [StoicSchema.Issue])
     {
@@ -58,7 +54,6 @@ struct SettingsReadTests {
     }
 
     @Test func anAppOwnedFileReadsThroughItsEnvelopeAsOpenReadsIt() throws {
-        // As the store wrote it: enveloped, with a checksum.
         let disk = try HandEditedTests.disk()
         let store = try SettingsStore.open(at: Self.path, schema: Prefs.schema, fileSystem: disk)
         try store.update { $0.speed = 1_234 }
@@ -66,13 +61,11 @@ struct SettingsReadTests {
         let read = SettingsStore<Prefs>.read(written, schema: Prefs.schema)
         #expect(read.value == Prefs(speed: 1_234))
         #expect(read.issues.isEmpty)
-        // A plain JSON file from before the store, migrated as open migrates it.
         let legacy = Array(#"{"version": 1, "scroll_speed": 700}"#.utf8)
         let opened = try Self.opened(legacy, format: .appOwned, options: .init())
         let plain = SettingsStore<Prefs>.read(legacy, schema: Prefs.schema)
         #expect(plain.value == opened.value)
         #expect(plain.issues == opened.issues)
-        // A torn envelope reads as nothing, never as defaults.
         let torn = SettingsStore<Prefs>.read(Array(written.dropLast()), schema: Prefs.schema)
         #expect(torn.value == nil)
         #expect(torn.issues.first?.code == .invalidFormat)

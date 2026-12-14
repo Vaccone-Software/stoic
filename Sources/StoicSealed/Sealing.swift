@@ -54,12 +54,9 @@ public enum Sealing {
     static let magic: [UInt8] = Array("SSL1".utf8)
     static let formatVersion: UInt8 = 1
     static let algorithmAES256GCM: UInt8 = 1
-    /// Magic, version, algorithm, key identifier: the authenticated header.
     static let headerSize = 4 + 1 + 1 + KeyID.byteCount
     static let nonceSize = 12
     static let tagSize = 16
-
-    // MARK: Sealing
 
     /// `plaintext` sealed under `key`, bound to `context`.
     ///
@@ -75,18 +72,14 @@ public enum Sealing {
         let associatedData = sealed + context.associatedData
         let box: AES.GCM.SealedBox
         do {
-            // No nonce is passed: swift-crypto draws a fresh random one.
             box = try AES.GCM.seal(plaintext, using: key.material, authenticating: associatedData)
         } catch {
             throw .encryptionFailed
         }
-        // Nonce, ciphertext and tag, in that order: the rest of the format.
         guard let combined = box.combined else { throw .encryptionFailed }
         sealed.append(contentsOf: combined)
         return sealed
     }
-
-    // MARK: Opening
 
     /// The plaintext of `sealed`, if it was sealed for `context` under a key
     /// the keyring holds.
@@ -117,12 +110,9 @@ public enum Sealing {
             let box = try AES.GCM.SealedBox(combined: sealed[headerSize...])
             return Array(try AES.GCM.open(box, using: key.material, authenticating: associatedData))
         } catch {
-            // The size was checked, so the cipher's refusal is authentication.
             throw .tampered
         }
     }
-
-    // MARK: Opening, as a verification
 
     /// ``open(_:context:keyring:)`` as a verification (design/28): the
     /// plaintext, proved to have been sealed for `context` under a key the
@@ -147,8 +137,6 @@ public enum Sealing {
         let plaintext = try decrypt(bytes, context: context, key: key)
         return decryptionMinter.verified(plaintext, AuthenticatedDecryption(key: id, purpose: context.purpose))
     }
-
-    // MARK: Looking without decrypting
 
     /// Whether `bytes` begin with the sealed-value magic. Nothing is
     /// authenticated: a value that passes may still be torn or altered, and
@@ -201,6 +189,5 @@ public struct AuthenticatedDecryption: ContentEvidence, Hashable {
     }
 }
 
-/// `Sealing.verify`'s authority, private to this file.
 private let decryptionMinter = Minter<AuthenticatedDecryption>(AuthenticatedDecryption.Mint())
 #endif

@@ -4,14 +4,12 @@ import StoicSchema
 import StoicTesting
 import Testing
 
-/// A type with a Codable conformance and no schema of its own.
 struct Geo: Codable, Sendable, Equatable {
     var lat: Double
     var lon: Double
     var label: String?
 }
 
-/// A Codable type that refuses to be written.
 struct Unwritable: Codable, Sendable, Equatable {
     var value = 1
 
@@ -22,13 +20,11 @@ struct Unwritable: Codable, Sendable, Equatable {
     }
 }
 
-/// A model whose Codable leaves can only ever be absent.
 struct Bag: Sendable, Equatable {
     var name = ""
     var spot: Geo?
 }
 
-/// A model holding a Codable payload beside an ordinary field.
 struct Place: Sendable, Equatable {
     var name: String
     var geo: Geo
@@ -88,7 +84,7 @@ struct CodableLeafTests {
     }
 
     @Test func theExportIsTheSchemaThatAcceptsAnything() {
-        #expect(schema.jsonSchema().object?.map(\.key) == ["$schema"])  // and nothing else: any JSON value
+        #expect(schema.jsonSchema().object?.map(\.key) == ["$schema"])
         let geo = Place.schema.jsonSchema().object?["properties"]?.object?["geo"]
         #expect(geo?.object?.map(\.key) == ["description"])
         let place = Place.schema.jsonSchema()
@@ -113,7 +109,6 @@ struct CodableLeafTests {
         #expect(report.isClean, "\(report)")
     }
 
-    // Row: SchemaSuite meets a Codable leaf that has no examples.
     @Test(.failureMode("design/06", "SchemaSuite meets a Codable leaf that has no examples"))
     func aSuiteOnALeafWithoutExamplesSaysSoInsteadOfPassingOrCrashing() {
         let bare = Schema.codable(Geo.self)

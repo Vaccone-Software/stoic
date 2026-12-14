@@ -126,7 +126,6 @@ public actor SimulatedSide<Key: Hashable & Comparable & Sendable, Value: Hashabl
         if let delay { try await Ambient.sleep(for: delay) }
     }
 
-    /// Consumes one use of the first scripted fault `matches` accepts.
     private func take(_ matches: (SideFault<Key>) -> Bool) -> Bool {
         guard let index = faults.firstIndex(where: { matches($0.fault) }) else { return false }
         consume(index)

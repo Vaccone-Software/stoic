@@ -1,10 +1,5 @@
 import StoicJSON
 
-// A minimal Decoder and Encoder over JSONValue, with no Foundation, to test the
-// Codable bridge against something that is not JSONDecoder. Deliberately strict:
-// a Bool is a boolean, a number is a number, an integer type takes only
-// integers that fit.
-
 struct ValueDecoder: Decoder {
     var value: JSONValue
     var codingPath: [any CodingKey] = []
@@ -205,8 +200,6 @@ struct ArrayIndexKey: CodingKey {
     init?(intValue: Int) { index = intValue }
 }
 
-// MARK: - Encoder
-
 final class EncodingBox {
     enum Content {
         case empty
@@ -258,14 +251,12 @@ struct ValueEncoder: Encoder {
     }
 }
 
-/// Encodes a value into a JSON tree.
 func encodeToValue<T: Encodable>(_ value: T, userInfo: [CodingUserInfoKey: Any] = [:]) throws -> JSONValue {
     let box = EncodingBox()
     try value.encode(to: ValueEncoder(box: box, userInfo: userInfo))
     return box.finish()
 }
 
-/// Decodes a value from a JSON tree.
 func decodeFromValue<T: Decodable>(_ type: T.Type, _ value: JSONValue, userInfo: [CodingUserInfoKey: Any] = [:]) throws -> T {
     try T(from: ValueDecoder(value: value, userInfo: userInfo))
 }

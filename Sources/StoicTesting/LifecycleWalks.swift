@@ -1,42 +1,5 @@
 public import Stoic
 
-/// Drives a lifecycle's definition with random walks of events and of time
-/// passing, through the record's own `applying(_:by:because:at:)`
-/// and `settling(at:)` on a virtual moment, checking an
-/// invariant over the state and the committed history after every step;
-/// shrinks the first failure to the shortest walk that still fails.
-///
-///     let violation = randomWalks(ParentWaiver.self, from: .awaitingAddress, by: .staff(admin),
-///                                 events: [.send(to: parent), .sign, .revoke]) { state, entries in
-///         let sends = entries.filter { $0.to == .sent && $0.entered }.count
-///         return entries.flatMap(\.effects).count == sends ? nil : "an email per visit to sent"
-///     }
-///     #expect(violation == nil, "\(violation!)")
-///
-/// Each step is an event from `events`, applied by `by` at the current
-/// moment (an event refused or ignored changes nothing), or time passing to
-/// the next moment a timeout falls due, whose timed entries are then
-/// committed. So a property of the path can be checked: "never signed after
-/// expired", "one email per visit to `sent`". A walk that meets
-/// `.invalid`, a timed chain cut at its cap, or a state's own timeout that
-/// does not move it, is a violation.
-///
-/// In the violation, a step of time passing appears as the timeout events
-/// it fired, and is shrunk like an event.
-///
-/// - Parameters:
-///   - lifecycle: The definition.
-///   - initial: The state every walk's record is created in.
-///   - by: Who sends the events.
-///   - events: The events a walk draws from.
-///   - walks: How many random walks to run.
-///   - length: The most steps in one walk.
-///   - seed: Decides every choice, so a failing seed replays the same walks.
-///   - invariant: Given the state as read now and every entry committed so
-///     far, a description of what is wrong, or `nil`.
-/// - Returns: The shortest violating walk found, or `nil`.
-/// One step of a lifecycle's random walk: an event (by its index), or time
-/// passing.
 private enum WalkStep {
     case event(Int)
     case wait
@@ -54,8 +17,6 @@ public func randomWalks<L: Lifecycle>(
 ) -> InvariantViolation<L.State, L.Event>? {
     precondition(!events.isEmpty, "random walks need at least one event")
     var generator = RandomSource.seeded(seed).generator()
-    // The test clock's wall clock starts here too: a walk's moments read
-    // like a test's.
     let start = Moment(sinceEpoch: .seconds(1_767_225_600))
     let key = IdempotencyKey(rawValue: "random-walk-\(seed)")
 
@@ -120,7 +81,6 @@ public func randomWalks<L: Lifecycle>(
         }
         let first = run(choices)
         guard var best = first.violation else { continue }
-        // Shrink: drop one step at a time while the walk still fails.
         var steps = first.steps
         var improved = true
         while improved {

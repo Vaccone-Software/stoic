@@ -53,7 +53,6 @@ struct UnverifiedClaimTests {
     }
 
     @Test func knownFalseNegativeAMethodReference() {
-        // design/28, Lint rules: a reference to the method is not a call.
         #expect(rules(in: "let escape = claim.unverified\nlet value = escape()\n").isEmpty)
     }
 }
@@ -123,8 +122,6 @@ struct EvidenceMintAccessTests {
     }
 
     @Test func knownFalseNegativesConformanceAndMintElsewhere() {
-        // design/28, Lint rules: the conformance in another extension, and a
-        // Mint declared outside the type, are not seen.
         let source = """
             struct Session { struct Mint {} }
             extension Session: PrincipalEvidence {}
@@ -178,8 +175,6 @@ struct DerivationIgnoresInputTests {
     }
 
     @Test func knownFalseNegativesReadingThenDiscardingAndANestedShorthand() {
-        // design/28, Lint rules: a closure that reads its parameter and
-        // returns something else, and a `$0` that is a nested closure's.
         let source = """
             let a = try request.deriving { request in _ = request; return forged }
             let b = try request.deriving { [1, 2].map { $0 * 2 } }

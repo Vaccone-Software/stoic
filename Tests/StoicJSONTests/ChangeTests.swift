@@ -2,7 +2,6 @@ import StoicJSON
 import StoicTesting
 import Testing
 
-/// A path written as its parts: strings are keys, integers are indexes.
 private struct Part: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral {
     let component: JSONPath.Component
     init(stringLiteral value: String) { component = .key(value) }
@@ -22,8 +21,6 @@ struct ChangeTests {
     private func changes(_ old: String, _ new: String) throws -> [JSONChange] {
         JSONChange.between(try json(old), try json(new))
     }
-
-    // MARK: Finding changes
 
     @Test func equalValuesHaveNoChanges() throws {
         #expect(try changes(#"{"a": [1, {"b": null}], "c": "x"}"#, #"{"c": "x", "a": [1, {"b": null}]}"#).isEmpty)
@@ -55,13 +52,9 @@ struct ChangeTests {
         #expect(fromObject == [JSONChange(path: p("a"), old: try json(#"{"b": 1}"#), new: .null)])
     }
 
-    /// A difference in an array is one change holding both arrays: matching
-    /// elements would be a guess, and a history that guessed wrong would undo
-    /// what the person never did.
     @Test(.failureMode("design/06", "two documents differ inside an array")) func arraysAreLeaves() throws {
         let found = try changes(#"{"hosts": ["a", "b", "c"], "n": 1}"#, #"{"hosts": ["a", "c"], "n": 1}"#)
         #expect(found == [JSONChange(path: p("hosts"), old: try json(#"["a", "b", "c"]"#), new: try json(#"["a", "c"]"#))])
-        // Objects inside arrays are not looked into either.
         let inside = try changes(#"{"l": [{"a": 1}]}"#, #"{"l": [{"a": 2}]}"#)
         #expect(inside.map(\.path) == [p("l")])
     }
@@ -83,8 +76,6 @@ struct ChangeTests {
         let new = JSONValue.object(JSONObject([.init(key: "e\u{301}", value: 1)]))
         #expect(JSONChange.between(old, new).count == 2)
     }
-
-    // MARK: Applying
 
     @Test func aChangeIsMadeAndItsInverseUnmakesIt() throws {
         let before = try json(#"{"a": {"b": 1}, "c": 2}"#)
@@ -163,10 +154,6 @@ struct ChangeTests {
         #expect(try before.applyingAll(fine) == (try json(#"{"a": 6, "b": 2}"#)))
     }
 
-    // MARK: Properties
-
-    /// A value like `value` with some of it changed, added or removed, so a
-    /// pair shares structure the way an edited document does.
     private func edited(_ value: JSONValue, _ generator: inout JSONGenerator) -> JSONValue {
         guard case .object(let object) = value, generator.chance(85) else {
             return generator.chance(50) ? value : generator.value(depth: 3)
@@ -182,7 +169,6 @@ struct ChangeTests {
     @Test("applying the changes between two values to the first gives the second", arguments: Array(1...400) as [UInt64])
     func applyingTheDiffGivesTheOtherValue(_ seed: UInt64) throws {
         var generator = JSONGenerator(seed: seed)
-        // An object at the root, so there is structure for the pair to share.
         var root = JSONObject()
         for _ in 0..<generator.int(1...6) { root[generator.string()] = generator.value(depth: 1) }
         let old = JSONValue.object(root)
@@ -190,9 +176,7 @@ struct ChangeTests {
             let found = JSONChange.between(old, new)
             #expect(found.isEmpty == (old == new), "seed \(seed)")
             #expect(try old.applyingAll(found) == new, "seed \(seed)")
-            // And back: the inverses, last first, restore the old value.
             #expect(try new.applyingAll(found.reversed().map(\.inverted)) == old, "seed \(seed)")
-            // Each change is a real difference at the deepest place.
             for change in found { #expect(change.old != change.new, "seed \(seed): \(change)") }
         }
     }

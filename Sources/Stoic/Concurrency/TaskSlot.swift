@@ -59,9 +59,6 @@ public final class TaskSlot<Success: Sendable, Failure: Error>: Sendable {
 
     private struct State {
         var generation: UInt64 = 0
-        // Every piece of work that has not finished, current or superseded.
-        // Kept until it ends, so exclusive work can wait for all of it and
-        // cancellation can reach all of it.
         var unfinished: [UInt64: Work] = [:]
     }
 
@@ -143,8 +140,6 @@ public final class TaskSlot<Success: Sendable, Failure: Error>: Sendable {
         }
     }
 
-    // MARK: Internals
-
     private func start<Owner: AnyObject>(
         exclusive: Bool,
         owner: Owner,
@@ -152,8 +147,6 @@ public final class TaskSlot<Success: Sendable, Failure: Error>: Sendable {
         operation: sending @escaping @isolated(any) () async throws(Failure) -> Success,
         deliver: sending @escaping (Owner, Result<Success, Failure>) -> Void
     ) {
-        // Supersede: everything already in the slot is cancelled, and is
-        // what exclusive work waits for.
         let (generation, superseded) = state.withLock { state -> (UInt64, [Work]) in
             state.generation += 1
             return (state.generation, state.unfinished.valuesInKeyOrder)
@@ -170,12 +163,7 @@ public final class TaskSlot<Success: Sendable, Failure: Error>: Sendable {
         let cause = CancellationCauseBox(parent: nil)
         let slot = OperationSlot(operation)
         let label = label
-        // The task waits on this gate until it is registered, so work that
-        // is superseded before registration never runs at all — and every
-        // task that does run is registered, so nothing escapes cancellation.
         let registered = OnceCell<Bool>()
-        // Neither the slot nor the owner is held by the work: a released
-        // owner releases its slot, and a released slot cancels the work.
         let task = TaskLedger.task(.slot, label: label) { [weak self, weak owner] in
             guard await registered.value else { return }
             if exclusive {
@@ -185,15 +173,11 @@ public final class TaskSlot<Success: Sendable, Failure: Error>: Sendable {
                     return
                 }
             }
-            // The work outlives the caller's `withTimeout`, so it must not
-            // inherit that deadline (it would run already expired); the same
-            // reset SingleFlight, StateMachine and Supervisor make.
             let result = await Deadline.$stored.withValue(nil) {
                 await CancellationCauseBox.$current.withValue(cause) {
                     await slot.runResult()
                 }
             }
-            // Between finishing and delivering: where newer work may arrive.
             await FaultPoint.hit("slot.deliver")
             TaskSlot.complete(isolation: isolation, slot: self, owner: owner, generation: generation, label: label,
                               result: result, deliver: deliver)
@@ -207,8 +191,6 @@ public final class TaskSlot<Success: Sendable, Failure: Error>: Sendable {
         registered.resolve(isCurrent)
     }
 
-    /// Delivers on the caller's actor. The check and the delivery happen
-    /// together, with no suspension in between, so no `run` can slip in.
     private static func complete<Owner: AnyObject>(
         isolation: isolated any Actor,
         slot: TaskSlot?,
@@ -220,7 +202,6 @@ public final class TaskSlot<Success: Sendable, Failure: Error>: Sendable {
     ) {
         guard let slot else { return }
         if slot.isCurrent(generation) {
-            // An owner that has gone has nothing to deliver to.
             if let owner { deliver(owner, result) }
         } else if !Task.isCancelled || result.isSuccess {
             Ambient.record(Event("slot.superseded_late", label: label))

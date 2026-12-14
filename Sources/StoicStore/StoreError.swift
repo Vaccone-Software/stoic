@@ -114,7 +114,6 @@ public struct StoreError: Error, Retryable, Sendable, CustomStringConvertible {
         case ENOTSUP: kind = .unsupported
         default: kind = .other
         }
-        // A rename cannot cross volumes, and the bare errno does not say so.
         let detail = code == EXDEV ? "the two paths are on different volumes" : nil
         self.init(kind: kind, operation: operation, path: path, errnoValue: code, detail: detail)
     }

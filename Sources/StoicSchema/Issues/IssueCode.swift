@@ -18,8 +18,6 @@ public struct IssueCode: RawRepresentable, Hashable, Sendable, CustomStringConve
         self.rawValue = rawValue
     }
 
-    // MARK: Shape
-
     /// The value is a different kind of JSON value than the schema wants:
     /// a string where a number belongs, `1.5` where an integer does.
     public static let typeMismatch = IssueCode(rawValue: "type_mismatch")
@@ -40,8 +38,6 @@ public struct IssueCode: RawRepresentable, Hashable, Sendable, CustomStringConve
     /// parameters, which the message ends with. Never an error: the value
     /// exists, and this says which of two it is.
     public static let repeatedKey = IssueCode(rawValue: "repeated_key")
-
-    // MARK: Constraints
 
     /// A number outside the bounds of a ``Constraint/range(_:)``, or an
     /// integer that does not fit its Swift type.
@@ -86,8 +82,6 @@ public struct IssueCode: RawRepresentable, Hashable, Sendable, CustomStringConve
     /// wrong with this value, when it can be said, in `message`.
     public static let invalidFormat = IssueCode(rawValue: "invalid_format")
 
-    // MARK: Wire tolerance
-
     /// A warning: a value that names no case of an enumeration that has a
     /// case for unknown values, which it was read as. A server that adds a
     /// case does not break an older client; the client is told.
@@ -101,8 +95,6 @@ public struct IssueCode: RawRepresentable, Hashable, Sendable, CustomStringConve
     /// left out. Its `key` and the first problem with it are in the
     /// parameters.
     public static let droppedEntry = IssueCode(rawValue: "dropped_entry")
-
-    // MARK: Versions
 
     /// A document of a version newer than the schema's, which the schema
     /// cannot read without losing what the newer release wrote. An error
@@ -121,8 +113,6 @@ public struct IssueCode: RawRepresentable, Hashable, Sendable, CustomStringConve
     /// A custom operation of a schema's normalization could not be applied to
     /// this document. The reason is in the `message` parameter.
     public static let normalizationFailed = IssueCode(rawValue: "normalization_failed")
-
-    // MARK: Input and declarations
 
     /// The input is not well-formed JSON. The parser's own code, message and
     /// location are in the parameters and the issue's source range.

@@ -29,8 +29,6 @@ struct SingleFlightTests {
         #expect(flight.flightCount == 0, "the key is cleared once the flight lands")
     }
 
-    /// The commit hook a cache stores through: a live flight commits once,
-    /// before any caller sees the outcome; an abandoned one never does.
     @Test(.timeLimit(.minutes(1))) func onlyALiveFlightCommits() async throws {
         let flight = SingleFlight<String, Int, Failure>(label: "commit")
         let committed = SendableBox<[Int]>([])
@@ -39,7 +37,7 @@ struct SingleFlightTests {
         let abandoned = Task {
             try await flight.run("k", operation: { () async throws(Failure) -> Int in
                 started.mutate { $0 = true }
-                await gate.wait()   // ignores cancellation
+                await gate.wait()
                 finished.mutate { $0 = true }
                 return 1
             }, commit: { result in committed.mutate { $0.append((try? result.get()) ?? -1) } })
@@ -57,15 +55,12 @@ struct SingleFlightTests {
         #expect(await holdsThroughout { committed.value == [2] }, "the abandoned flight finished and never committed")
     }
 
-    /// Holds a caller between asking for a flight and joining it, for a second
-    /// of the ambient clock.
     struct StallArrival: FaultPolicy {
         func action(at site: String) -> FaultAction {
             site == "singleflight.arriving" ? .delay(.seconds(1)) : .proceed
         }
     }
 
-    /// A caller of `flight` for `key` held on its way to the flight by `clock`.
     func stalledCaller(
         _ flight: SingleFlight<String, Int, Failure>, _ key: String, _ clock: TestClock, runs: SendableBox<Int>
     ) -> Task<Int, any Error> {
@@ -87,7 +82,7 @@ struct SingleFlightTests {
         FaultPoint.install()
         defer { FaultPoint.uninstall() }
         let caller = stalledCaller(flight, "k", clock, runs: runs)
-        await clock.waitForSleepers(count: 1)   // it has an id, and has not joined
+        await clock.waitForSleepers(count: 1)
         #expect(flight.flightCount == 0)
         caller.cancel()
         do {
@@ -199,7 +194,6 @@ struct SingleFlightTests {
         await cancelled.wait()
         _ = try? await only.value
         #expect(flight.flightCount == 0)
-        // A newcomer starts a fresh flight instead of joining the dying one.
         let fresh = try await flight.run(1) { "fresh" }
         #expect(fresh == "fresh")
     }
@@ -230,8 +224,6 @@ struct SingleFlightTests {
         #expect(try await patient.value == "done")
     }
 
-    /// A flight cancelled because its last caller left reads why that
-    /// caller left: its deadline passed.
     @Test func aFlightWhoseLastCallerRanOutOfTimeIsCancelledForTheDeadline() async throws {
         let clock = TestClock()
         let flight = SingleFlight<Int, String, any Error>(label: "cause.deadline")
@@ -251,18 +243,14 @@ struct SingleFlightTests {
                 }
             }
         }
-        // A caller that leaves before its flight launched starts no operation,
-        // so the deadline must not pass before the operation is running.
         #expect(await eventually { started.value })
-        await clock.waitForSleepers(count: 2)   // the caller's deadline and the flight's wait
+        await clock.waitForSleepers(count: 2)
         await clock.advance(by: .seconds(1))
         _ = try? await task.value
         #expect(await eventually { observed.value != nil })
         #expect(observed.value == .deadline)
     }
 
-    /// ...and, cancelled by an enclosing Stoic scope, the cause that scope
-    /// recorded, not "the user cancelled".
     @Test func aFlightWhoseLastCallerWasCancelledByAScopeReadsTheScopesCause() async throws {
         let flight = SingleFlight<Int, String, any Error>(label: "cause.scope")
         let observed = SendableBox<CancellationCause?>(nil)
@@ -285,8 +273,6 @@ struct SingleFlightTests {
         #expect(observed.value == .siblingFailed)
     }
 
-    /// With no Stoic scope behind the cancellation, the flight reads
-    /// `.userRequested`.
     @Test func aFlightWhoseLastCallerWasCancelledReadsUserRequested() async throws {
         let flight = SingleFlight<Int, String, any Error>(label: "cause.user")
         let observed = SendableBox<CancellationCause?>(nil)

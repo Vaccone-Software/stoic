@@ -58,18 +58,13 @@ public nonisolated(nonsending) func withTestAmbient<C: Clock<Duration>, R, Failu
 }
 
 extension WallClock {
-    /// A wall clock at ``TestClock/wallClockStart`` that moves as `clock`
-    /// does from now on.
     static func following(_ clock: AnyClock) -> WallClock {
         let origin = clock.now
         return WallClock { TestClock.wallClockStart + origin.duration(to: clock.now) }
     }
 }
 
-/// Passes every event to the test's recorder, and records a test issue for
-/// those that report a bug in the code under test.
 struct FailingOnBugs: Instrumentation {
-    /// Error-level events that only a mistake in the app's code produces.
     static let bugs: Set<EventName> = ["operation.key_unread", "operation.key_ambiguous", "operation.backend_conflict"]
 
     let events: RecordingInstrumentation

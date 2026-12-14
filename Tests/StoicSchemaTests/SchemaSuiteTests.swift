@@ -4,8 +4,6 @@ import Testing
 
 @testable import StoicSchema
 
-/// Every schema in the test target passes its own suite. This is the test the
-/// library recommends to its users, applied to the library's fixtures.
 @Suite("SchemaSuite on the fixtures")
 struct FixtureSuiteTests {
     private func clean<V: Sendable>(
@@ -58,7 +56,7 @@ struct SuiteReportTests {
         #expect(report.isClean)
         let messages = report.warnings.map(\.message)
         #expect(messages.contains("$.shortcuts has no doc"))
-        #expect(messages.contains("$.network.port has no doc") == false)  // documented
+        #expect(messages.contains("$.network.port has no doc") == false)
         #expect(!messages.contains("$.scrollSpeed has no doc"))
     }
 
@@ -97,9 +95,6 @@ struct SuiteReportTests {
     }
 }
 
-// MARK: - Schemas that are wrong on purpose
-
-/// A transform whose encode is not the inverse of its decode.
 private let brokenRoundTrip: Schema<Int> = .transform(
     base: .int(.range(0...100)), decode: { $0 * 2 }, encode: { $0 }, describe: "doubled", examples: [2, 4, 6])
 
@@ -109,12 +104,10 @@ struct BrokenSchemaTests {
         let report = SchemaSuite(brokenRoundTrip).report(seed: 1, cases: 20)
         #expect(report.tally[.roundTrip]?.failures == 20)
         #expect(report.failures[0].message.contains("changed"))
-        // The failing document is shrunk to the smallest example.
         #expect(report.failures[0].document != nil)
     }
 
     @Test func aCustomDecoderThatIgnoresTheConstraintsItAdvertises() {
-        // Says "1 to 3 characters" to the export and the generators, accepts anything.
         let lax: Schema<String> = .custom(
             describing: .string(constraints: [.length(1...3)]), description: "a short string", examples: ["a", "abc"],
             decode: { json, context in json.string ?? context.fail("is not a string") },
@@ -137,7 +130,6 @@ struct BrokenSchemaTests {
             description: "a pair",
             examples: [["a": 1, "b": 2]],
             decode: { json, context in
-                // Decodes the fields one after another and gives up at the first failure.
                 guard case .object(let object) = json else { return context.fail("is not an object") }
                 guard let a = object["a"].flatMap({ context.decode($0, as: Schema<Int>.int(.range(0...9)), at: .key("a")) })
                 else { return nil }
@@ -161,7 +153,6 @@ struct BrokenSchemaTests {
     }
 
     @Test func aTypoThatIsNotAnsweredWithTheRightKeyIsReported() {
-        // A decoder that reports unknown keys without suggestions.
         struct Box: Sendable, Equatable { var width = 1 }
         let inner = Schema.object(Box.self, default: Box(), unknownKeys: .reject) {
             Field("width", \.width, .int(.range(0...9)), doc: "w")
@@ -224,7 +215,6 @@ struct ExpectSchemaSuiteTests {
     }
 
     @Test func warningsCanBeMadeToFail() {
-        // Settings has a field with no doc comment.
         expectSchemaSuite(Settings.schema, seed: 1, cases: 5)
         withKnownIssue {
             expectSchemaSuite(Settings.schema, seed: 1, cases: 5, warningsFail: true)

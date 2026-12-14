@@ -47,18 +47,6 @@ public struct RecordedRun: Sendable {
     public let startTime: Int64?
 }
 
-// MARK: Format
-
-/// The on-disk layout.
-///
-///     header (32 bytes): "STOICFR1" | version u32 | capacity u32 | reserved
-///     data (capacity bytes): records, each 8-byte aligned:
-///         length u32 | crc32c u32 | sequence u64 | payload (length bytes)
-///
-/// The checksum covers sequence, length and payload, so a record torn by a
-/// crash, or old bytes the writer has partly overwritten, never parse.
-/// Records are found by scanning every aligned offset, which needs no index
-/// that a crash could leave inconsistent with the data.
 enum FlightFormat {
     static let magic: [UInt8] = Array("STOICFR1".utf8)
     static let version: UInt32 = 1
@@ -102,7 +90,6 @@ enum FlightFormat {
         (size + alignment - 1) / alignment * alignment
     }
 
-    /// A whole record, header and padding included.
     static func encode(sequence: UInt64, payload: [UInt8]) -> [UInt8] {
         var bytes: [UInt8] = []
         bytes.reserveCapacity(aligned(recordHeaderSize + payload.count))
@@ -140,7 +127,6 @@ enum FlightFormat {
             let value: String
             switch field.value {
             case .error(let type, let description):
-                // The type is public; the description can carry user data.
                 value = isPublic || recordPrivate ? "\(type): \(description)" : "\(type): <private>"
             default:
                 value = isPublic || recordPrivate ? field.value.description : "<private>"
@@ -156,7 +142,6 @@ enum FlightFormat {
         return bytes
     }
 
-    /// Every intact record in `data`, in sequence order.
     static func scan(_ data: [UInt8]) -> [Record] {
         var records: [Record] = []
         var offset = 0
@@ -203,7 +188,6 @@ enum FlightFormat {
         }
     }
 
-    /// The most recent run in `records` (sequence order).
     static func lastRun(_ records: [Record]) -> RecordedRun? {
         guard !records.isEmpty else { return nil }
         let startIndex = records.lastIndex { $0.kind == .runStarted }
@@ -217,8 +201,6 @@ enum FlightFormat {
     }
 }
 
-// MARK: Bytes
-
 extension [UInt8] {
     mutating func appendLittleEndian<T: FixedWidthInteger>(_ value: T) {
         var value = value.littleEndian
@@ -228,13 +210,10 @@ extension [UInt8] {
         }
     }
 
-    /// A length-prefixed string, cut at `maxString` bytes on a character
-    /// boundary so a long value cannot crowd out the rest of the record.
     mutating func appendString(_ string: String) {
         var utf8 = Array(string.utf8)
         if utf8.count > FlightFormat.maxString {
             var cut = FlightFormat.maxString
-            // Back up past continuation bytes to the start of a scalar.
             while cut > 0, utf8[cut] & 0b1100_0000 == 0b1000_0000 { cut -= 1 }
             utf8 = Array(utf8[..<cut])
         }

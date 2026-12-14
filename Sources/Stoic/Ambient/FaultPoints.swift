@@ -27,13 +27,9 @@ public enum FaultAction: Sendable, Hashable {
     case delay(Duration)
 }
 
-/// The fault points compiled into Stoic's primitives.
 package enum FaultPoint {
-    /// How many contexts have a policy installed. While zero, a fault point
-    /// is one load: nothing reads the task-local.
     private static let installed = Atomic<Int>(0)
 
-    /// Counts a context that installs a policy; call ``uninstall()`` after.
     package static func install() {
         installed.wrappingAdd(1, ordering: .relaxed)
     }
@@ -42,7 +38,6 @@ package enum FaultPoint {
         installed.wrappingSubtract(1, ordering: .relaxed)
     }
 
-    /// A fault point named `site`.
     package static func hit(_ site: String) async {
         guard installed.load(ordering: .relaxed) > 0, let policy = Ambient.current.faultPolicy else { return }
         switch policy.action(at: site) {
@@ -51,8 +46,6 @@ package enum FaultPoint {
         case .yield(let count):
             for _ in 0..<max(0, count) { await Task.yield() }
         case .delay(let duration):
-            // A fault point never fails the work it is in: a cancelled
-            // delay simply ends early.
             do {
                 try await Ambient.sleep(for: duration)
             } catch {
@@ -62,12 +55,6 @@ package enum FaultPoint {
     }
 }
 
-/// Work a primitive has handed to something a simulation does not drive —
-/// `abandoningAfter`'s operation on a Dispatch queue — and is waiting for.
-/// A simulation does not move virtual time while any of its own is
-/// outstanding: otherwise a timer would fire "before" work that, in real
-/// time, was already almost done. Counted per ledger tag, so one run's
-/// outside work never holds up another's.
 package enum ExternalWork {
     private static let outstanding = Mutex<[UInt64: Int]>([:])
 

@@ -1,9 +1,6 @@
 #if STOIC_ATTESTATION
 internal import Foundation
 
-/// A bare item of the Structured Fields subset (RFC 8941) the App Attest
-/// headers use: integers, strings, tokens, byte sequences and booleans. No
-/// decimals, dates or display strings.
 enum SFItem: Sendable, Equatable {
     case integer(Int64)
     case string(String)
@@ -16,7 +13,6 @@ enum SFItem: Sendable, Equatable {
     var bytes: [UInt8]? { if case .bytes(let value) = self { value } else { nil } }
 }
 
-/// Parameters, in the order written, each key once.
 struct SFParameters: Sendable, Equatable {
     struct Entry: Sendable, Equatable {
         let key: String
@@ -29,7 +25,6 @@ struct SFParameters: Sendable, Equatable {
     subscript(key: String) -> SFItem? { entries.first { $0.key == key }?.value }
 }
 
-/// A dictionary member's value: an item or an inner list, with parameters.
 enum SFMember: Sendable, Equatable {
     case item(SFItem, SFParameters)
     case innerList([SFListItem], SFParameters)
@@ -40,7 +35,6 @@ struct SFListItem: Sendable, Equatable {
     let parameters: SFParameters
 }
 
-/// A dictionary, in the order written, each key once.
 struct SFDictionary: Sendable, Equatable {
     struct Entry: Sendable, Equatable {
         let key: String
@@ -52,12 +46,6 @@ struct SFDictionary: Sendable, Equatable {
     subscript(key: String) -> SFMember? { entries.first { $0.key == key }?.member }
 }
 
-/// Parses the Structured Fields subset strictly (design/29, Building it):
-/// header values over ``maxBytes`` are refused, and so is every form that
-/// could give one value two readings. A duplicate dictionary key or
-/// parameter, which RFC 8941 resolves by keeping the last, is refused here;
-/// so is a byte sequence whose base64 is not canonical, and anything after
-/// the value. It is total: no input traps.
 struct SFParser {
     static let maxBytes = 16 * 1024
     static let maxMembers = 16
@@ -70,7 +58,6 @@ struct SFParser {
         bytes = Array(text.utf8)
     }
 
-    /// `text` as a dictionary.
     static func dictionary(_ text: String) throws(SFFailure) -> SFDictionary {
         guard text.utf8.count <= maxBytes else { throw SFFailure("a header over \(maxBytes) bytes") }
         var parser = SFParser(text)
@@ -81,7 +68,6 @@ struct SFParser {
         return dictionary
     }
 
-    /// `text` as one item with its parameters.
     static func item(_ text: String) throws(SFFailure) -> (SFItem, SFParameters) {
         guard text.utf8.count <= maxBytes else { throw SFFailure("a header over \(maxBytes) bytes") }
         var parser = SFParser(text)
@@ -111,7 +97,7 @@ struct SFParser {
             let key = try self.key()
             guard seen.insert(key).inserted else { throw SFFailure("a duplicate dictionary key") }
             let member: SFMember
-            if current == 0x3D {  // "="
+            if current == 0x3D {
                 offset += 1
                 member = current == 0x28 ? try innerList() : .item(try bareItem(), try parameters())
             } else {
@@ -130,12 +116,12 @@ struct SFParser {
     }
 
     private mutating func innerList() throws(SFFailure) -> SFMember {
-        offset += 1  // "("
+        offset += 1
         var items: [SFListItem] = []
         while true {
             skipSpaces()
             guard let byte = current else { throw SFFailure("an inner list that is not closed") }
-            if byte == 0x29 {  // ")"
+            if byte == 0x29 {
                 offset += 1
                 return .innerList(items, try parameters())
             }
@@ -148,7 +134,7 @@ struct SFParser {
     private mutating func parameters() throws(SFFailure) -> SFParameters {
         var parameters = SFParameters()
         var seen: Set<String> = []
-        while current == 0x3B {  // ";"
+        while current == 0x3B {
             offset += 1
             skipSpaces()
             let key = try self.key()
@@ -166,7 +152,6 @@ struct SFParser {
         return parameters
     }
 
-    /// `lcalpha / "*"` then `lcalpha / DIGIT / "_" / "-" / "." / "*"`.
     private mutating func key() throws(SFFailure) -> String {
         guard let first = current, Self.isLowercase(first) || first == 0x2A else { throw SFFailure("a key that does not start with a lower-case letter") }
         let start = offset
@@ -206,12 +191,12 @@ struct SFParser {
     }
 
     private mutating func string() throws(SFFailure) -> SFItem {
-        offset += 1  // the opening quote
+        offset += 1
         var output: [UInt8] = []
         while let byte = current {
             offset += 1
             switch byte {
-            case 0x5C:  // a backslash escapes only a quote or a backslash
+            case 0x5C:
                 guard let next = current, next == 0x22 || next == 0x5C else { throw SFFailure("an escape other than \\\" or \\\\") }
                 output.append(next)
                 offset += 1
@@ -227,7 +212,7 @@ struct SFParser {
     }
 
     private mutating func byteSequence() throws(SFFailure) -> SFItem {
-        offset += 1  // ":"
+        offset += 1
         let start = offset
         while let byte = current, byte != 0x3A {
             guard Self.isBase64(byte) else { throw SFFailure("a byte sequence with a character outside base64") }
@@ -241,7 +226,7 @@ struct SFParser {
     }
 
     private mutating func boolean() throws(SFFailure) -> SFItem {
-        offset += 1  // "?"
+        offset += 1
         guard let byte = current, byte == 0x30 || byte == 0x31 else { throw SFFailure("a boolean that is not ?0 or ?1") }
         offset += 1
         return .boolean(byte == 0x31)
@@ -261,24 +246,18 @@ struct SFParser {
         (byte >= 0x41 && byte <= 0x5A) || isLowercase(byte) || isDigit(byte) || byte == 0x2B || byte == 0x2F || byte == 0x3D
     }
 
-    /// RFC 9110's tchar, and ":" and "/".
     private static func isTokenCharacter(_ byte: UInt8) -> Bool {
         (byte >= 0x41 && byte <= 0x5A) || isLowercase(byte) || isDigit(byte)
             || "!#$%&'*+-.^_`|~:/".utf8.contains(byte)
     }
 }
 
-/// Why a header value is not of the subset.
 struct SFFailure: Error, Sendable, Equatable {
     let reason: String
     init(_ reason: String) { self.reason = reason }
 }
 
-/// Standard base64 with padding, in its one canonical form.
 enum Base64 {
-    /// The bytes `text` encodes, if it is exactly how they encode: no
-    /// whitespace, padding where it belongs, and unused bits zero. Anything
-    /// else is `nil`, so one value has one spelling.
     static func canonical(_ text: String) -> [UInt8]? {
         guard let data = Data(base64Encoded: text), data.base64EncodedString() == text else { return nil }
         return Array(data)

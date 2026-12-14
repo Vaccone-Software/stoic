@@ -22,14 +22,10 @@ struct WallClockTests {
         #expect(read == start)
     }
 
-    /// A person sets the clock back an hour: moments jump, and nothing
-    /// measured on the monotonic clock does.
     @Test(.failureMode("design/26", "a test jumps the wall clock alone"))
     func jumpingTheWallClockMovesMomentsAndNotDeadlinesOrSleeps() async throws {
         let clock = TestClock()
         let woke = SendableBox(false)
-        // Fixed before the task starts, so the sleep ends at +60 s whenever
-        // the task first runs.
         let wake = clock.erased.now.advanced(by: .seconds(60))
         let task = Task {
             try await withTestAmbient(clock: clock) {
@@ -59,12 +55,9 @@ struct WallClockTests {
         #expect(clock.wallClockNow == TestClock.wallClockStart + .seconds(86_460), "time passing moves the jumped clock on")
     }
 
-    /// The clock is set back an hour while a thirty-second timeout waits: it
-    /// still fires thirty seconds in, because it is on the continuous clock.
     @Test(.failureMode("design/26", "the wall clock jumps backwards during a timeout"))
     func aWallClockJumpBackwardsDuringATimeoutDoesNotMoveIt() async throws {
         let clock = TestClock()
-        // Both timers' instants are fixed here, before the task starts.
         let deadline = Deadline(clock.erased.now.advanced(by: .seconds(30)), clock: clock.erased)
         let workEnds = clock.erased.now.advanced(by: .seconds(3600))
         let task = Task {

@@ -39,7 +39,7 @@ struct FlightRecorderTests {
             let recorder = try Self.open(disk)
             #expect(recorder.previousRun == nil)
             recorder.record(Self.event(1))
-            recorder.record(Self.event(2, level: .debug))   // below the minimum: not kept
+            recorder.record(Self.event(2, level: .debug))
             recorder.record(Self.event(3, level: .error))
         }
         let next = try Self.open(disk)
@@ -139,7 +139,6 @@ struct FlightRecorderTests {
             let recorder = try Self.open(disk, capacity: 8192)
             for number in 1...20 { recorder.record(Self.event(number)) }
         }
-        // Scribble over the middle of the data: some records lose bytes.
         let file = try disk.open(Self.path, mode: .readWrite)
         var random = SimulatedFileSystem.SplitMix(seed: 7)
         try disk.write(file, (0..<700).map { _ in UInt8(truncatingIfNeeded: random.next()) }, at: 32 + 600)
@@ -154,7 +153,7 @@ struct FlightRecorderTests {
 
     @Test func longValuesAreCutOnACharacterBoundary() throws {
         let disk = try Self.disk()
-        let long = String(repeating: "é", count: 200) + "🙂"   // 2-byte scalars: the cut falls mid-scalar
+        let long = String(repeating: "é", count: 200) + "🙂"
         do {
             let recorder = try Self.open(disk, recordPrivateValues: true)
             recorder.record(Event("test.long", fields: [.init("text", .string(long))]))
@@ -174,7 +173,7 @@ struct FlightRecorderTests {
             return
         }
         #expect(error.kind == .diskFull)
-        recorder.record(Self.event(2))   // ignored, and does not trap
+        recorder.record(Self.event(2))
     }
 
     @Test func aFailedSyncStopsTheRecorderToo() throws {
@@ -231,12 +230,10 @@ struct FlightRecorderTests {
     }
 
     @Test func aProcessCrashLosesNothingWritten() throws {
-        // A process crash keeps the page cache: every completed write is
-        // there for the next launch, synced or not.
         let disk = try Self.disk()
         let recorder = try Self.open(disk)
         for number in 1...50 { recorder.record(Self.event(number)) }
-        let next = try Self.open(disk)   // the old recorder never closed: it "crashed"
+        let next = try Self.open(disk)
         #expect(next.previousRun?.events.count == 50)
         _ = recorder
     }

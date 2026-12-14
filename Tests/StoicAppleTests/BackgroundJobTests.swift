@@ -6,8 +6,6 @@ import Testing
 
 struct WorkFailed: Error {}
 
-/// A task the system expires the moment the job completes it: the time taken
-/// back just after the job said the task was over.
 final class ExpiringOnCompletion: BackgroundTaskHandle {
     let identifier = BackgroundJobTests.id
     private let handler = SendableBox<(@Sendable () -> Void)?>(nil)
@@ -45,7 +43,6 @@ struct BackgroundJobTests {
         let submittedBeforeWork = SendableBox(-1)
         let job = Self.job(scheduler) { submittedBeforeWork.mutate { $0 = scheduler.requests.count } }
         let task = FakeBackgroundTask(identifier: Self.id)
-        // The next run is asked for 900 s from the ambient wall clock's now.
         let report = await withAmbient({ $0.wallClock = .fixed(Self.epoch) }) { await job.run(task) }
         #expect(task.completions == [true])
         #expect(report.reportedSuccess && !report.expired)
@@ -86,7 +83,7 @@ struct BackgroundJobTests {
         await started.wait()
         #expect(task.hasExpirationHandler)
         task.expire()
-        #expect(task.completions == [false])   // at once, before the work has unwound
+        #expect(task.completions == [false])
         let report = await run.value
         #expect(cause.value == .systemExpiring)
         #expect(report.expired && !report.reportedSuccess)
@@ -100,7 +97,7 @@ struct BackgroundJobTests {
         let release = Gate()
         let job = Self.job(scheduler) {
             started.open()
-            await release.wait()   // ignores cancellation, then returns normally
+            await release.wait()
         }
         let task = FakeBackgroundTask(identifier: Self.id)
         let run = Task { await job.run(task) }
@@ -171,7 +168,7 @@ struct BackgroundJobTests {
             }
             let task = FakeBackgroundTask(identifier: Self.id)
             let run = Task { await job.run(task) }
-            await clock.waitForSleepers(count: 2)   // the work, and its budget
+            await clock.waitForSleepers(count: 2)
             await clock.advance(by: .seconds(20))
             let report = await run.value
             #expect(cause.value == .deadline)
@@ -219,9 +216,6 @@ struct BackgroundJobTests {
 
     @Test(.failureMode("design/21", "the system expires the task before the launch handler returns"))
     func theExpirationHandlerIsInstalledBeforeLaunchReturns() async throws {
-        // `SystemBackgroundTaskScheduler` is compiled out on macOS, and
-        // wherever BackgroundTasks is absent. `launch` is the synchronous
-        // hand-off the scheduler makes, so this runs on every platform.
         let scheduler = FakeBackgroundScheduler()
         let ran = SendableBox(false)
         let (reports, continuation) = AsyncStream.makeStream(of: BackgroundRunReport.self)

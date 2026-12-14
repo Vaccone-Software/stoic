@@ -1,44 +1,5 @@
-// The package graph, checked. Stoic is a framework of separately adoptable
-// libraries (DESIGN.md, Architecture), and that only holds while the graph
-// between them is the one written down here:
-//
-//   1. Every library's dependencies on the package's other targets are ones
-//      the layering below allows. A new edge is an architecture change, made
-//      here in the same diff, where a reviewer sees it.
-//   2. A target imports only targets it declares as dependencies. SwiftPM
-//      lets a target import a module some other target happened to build
-//      first, so an undeclared import passes in this package's build and
-//      fails in an app that adopts the library alone.
-//   3. A target declares only dependencies it imports, so adopting a
-//      library never builds one it does not use.
-//
-//   swift package dump-package > graph.json
-//   swift scripts/package-graph.swift graph.json
-//
-// scripts/check.sh runs it.
-
 import Foundation
 
-/// What each library may depend on, among the package's own targets. The
-/// layers: the core and the JSON layer stand alone; schemas sit on JSON;
-/// persistence, observability, test support and Foundation's error table
-/// sit on the core; settings, HTTP and sealed storage compose those (sealed
-/// storage is persistence plus swift-crypto, behind its trait); the Apple
-/// libraries sit on the core and the Foundation table, and nothing portable
-/// ever depends on one of them. Downloads compose HTTP's streaming and the
-/// store's atomic placement. Sealed storage does not know `StoicApple`, and
-/// `StoicApple` does not know sealing: `StoicSealedKeychain` is the one place
-/// they meet (design/24), a library of its own because it is the only code that
-/// needs both, so an app that adopts either alone builds neither the other nor
-/// what the other brings (swift-crypto, with its trait). XPC services sit on
-/// the core alone: a service's executable imports `StoicXPC` and nothing
-/// that brings the Keychain or background tasks (design/25). Time sits on the
-/// core, whose `Moment` it extends, and on schemas, for its text forms'
-/// leaves (design/26). App Attest on the device meets StoicApple's key and
-/// StoicHTTP's client in `StoicAttestedHTTP`, the one place they meet, as
-/// sealing and the Keychain do in `StoicSealedKeychain` (design/29). The
-/// server's verifier, `StoicAttestation`, sits on the core alone (and on
-/// swift-crypto and swift-certificates, behind its trait).
 let layering: [String: Set<String>] = [
     "Stoic": [],
     "StoicJSON": [],
@@ -69,8 +30,6 @@ let layering: [String: Set<String>] = [
     "StoicLint": ["stoic-lint"],
 ]
 
-/// Dependencies a target needs without importing them: a macro's compiler
-/// plugin, and the tool a build plugin runs.
 let notImported: Set<String> = ["StoicMacrosPlugin", "stoic-lint"]
 
 struct Target {
@@ -89,8 +48,6 @@ func loadTargets(_ path: String) throws -> [Target] {
         guard let name = target["name"] as? String, let type = target["type"] as? String else { return nil }
         var dependencies: Set<String> = []
         for dependency in target["dependencies"] as? [[String: Any]] ?? [] {
-            // Only dependencies on this package's targets: `byName` and
-            // `target`. Products of other packages are not part of the graph.
             for key in ["byName", "target"] {
                 if let entry = dependency[key] as? [Any], let name = entry.first as? String {
                     dependencies.insert(name)
@@ -106,10 +63,6 @@ struct GraphError: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
-/// The modules a Swift file imports, whatever the access level or kind:
-/// `import X`, `public import X`, `@preconcurrency internal import X`,
-/// `import struct X.Y`. Imports under `#if` count: a conditional import is
-/// still a dependency on the platforms where it is compiled.
 func imports(in text: String) -> Set<String> {
     var modules: Set<String> = []
     let modifiers: Set<String> = ["public", "package", "internal", "private", "fileprivate", "@_exported", "@testable"]
@@ -151,7 +104,6 @@ let targets = try loadTargets(graphPath)
 let names = Set(targets.map(\.name))
 let byName = Dictionary(uniqueKeysWithValues: targets.map { ($0.name, $0) })
 
-/// Every target `name` depends on, directly or not, itself included.
 func closure(_ name: String) -> Set<String> {
     var seen: Set<String> = []
     var pending = [name]
@@ -165,7 +117,6 @@ func closure(_ name: String) -> Set<String> {
 for target in targets.sorted(by: { $0.name < $1.name }) {
     let declared = target.dependencies.intersection(names)
 
-    // 1. The layering. Test targets may depend on whatever they test.
     if target.type != "test" {
         if let allowed = layering[target.name] {
             for edge in declared.subtracting(allowed).sorted() {
@@ -180,7 +131,6 @@ for target in targets.sorted(by: { $0.name < $1.name }) {
         }
     }
 
-    // Plugins are not Swift modules that import their dependencies.
     guard target.type != "plugin" else { continue }
 
     var imported: Set<String> = []
@@ -196,8 +146,6 @@ for target in targets.sorted(by: { $0.name < $1.name }) {
         }
     }
 
-    // 2. Every import declared, directly: a module reached through another
-    // dependency is lost the day that dependency stops needing it.
     for module in imported.subtracting(declared).sorted() {
         let file = importers[module] ?? target.name
         if let via = declared.sorted().first(where: { closure($0).contains(module) }) {
@@ -210,7 +158,6 @@ for target in targets.sorted(by: { $0.name < $1.name }) {
             )
         }
     }
-    // 3. Every declaration imported.
     for module in declared.subtracting(imported).subtracting(notImported).sorted() {
         problems.append(
             "\(target.name) declares a dependency on \(module) but never imports it, so adopting \(target.name) builds a library it does not use. Remove the dependency."

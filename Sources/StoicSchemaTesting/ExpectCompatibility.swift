@@ -69,9 +69,6 @@ public func expectCompatibility<Value: Sendable>(
         recording: ProcessInfo.processInfo.environment["STOIC_RECORD_COMPATIBILITY"], sourceLocation: sourceLocation)
 }
 
-/// ``expectCompatibility(_:format:samples:options:reading:reader:olderReadersMayRefuse:oldestSupported:verify:warningsFail:directory:filePath:sourceLocation:)``
-/// with the fixtures' folder and the release to record given, not read from
-/// the test file's place and the environment: what its own tests drive.
 func compatibility<Value: Sendable>(
     _ schema: Schema<Value>, format: String, samples: [(String, Value)], options: DecodeOptions,
     reading: (@Sendable ([UInt8]) -> Decoded<Value>)?, reader: JSONValue?, olderReadersMayRefuse: [String: String],
@@ -195,7 +192,6 @@ private func read(_ url: URL) throws(CompatibilityLoadError) -> [UInt8] {
     }
 }
 
-/// The recording run: writes what is not there, refuses what differs.
 private func record<Value: Sendable>(
     _ text: String, schema: Schema<Value>, format: String, samples: [(String, Value)], reader: JSONValue, root: String,
     sourceLocation: Testing.SourceLocation
@@ -239,7 +235,6 @@ private func record<Value: Sendable>(
     return CompatibilityReport(format: format, findings: refused, read: 0, offered: 0)
 }
 
-/// Pretty text and a final newline: the bytes a recording writes.
 private func pretty(_ value: JSONValue) -> [UInt8] {
     value.encoded(style: .pretty(indent: 2)) + [0x0A]
 }

@@ -1,30 +1,11 @@
 internal import StoicJSON
 
 extension Versioning {
-    /// What reading the version of an object decided.
     struct Gate {
-        /// The object to decode: migrated, and with the version key removed
-        /// unless the document is newer than the schema and preserved.
         var object: JSONObject
-        /// Whether any step was applied, so positions in the original text
-        /// no longer describe the object.
         var migrated: Bool
     }
 
-    /// Reads an object's version and, if it is older than the schema's,
-    /// migrates it step by step. Records the issues; returns `nil` exactly
-    /// when it recorded an error.
-    ///
-    /// The version key is reserved: it is removed from the object here (the
-    /// object's fields never see it, so a schema that rejects unknown keys
-    /// does not reject it) and written back by the encoder.
-    ///
-    /// - Parameter preservesUnknown: Whether the object keeps keys it does
-    ///   not declare. A document newer than the schema is then read as if
-    ///   it were current, its extra keys (the newer version number among
-    ///   them) kept for the next write, because refusing it would make an
-    ///   old release the end of a file's life, and rewriting it would
-    ///   destroy what the new release put there.
     func gate(_ object: JSONObject, preservesUnknown: Bool, state: inout DecodeState) -> Gate? {
         var version = oldest
         if let value = object[key] {
@@ -38,8 +19,6 @@ extension Versioning {
                 state.typeMismatch(expected: "a positive integer", found: value)
                 return nil
             }
-            // Read as an `Int` field is: `2.0` is refused under `.strict`
-            // and accepted with a warning under `.lenient`.
             if !number.isInteger {
                 guard state.isLenient else {
                     state.typeMismatch(expected: "a positive integer", found: value, hints: [String(found)])
@@ -123,8 +102,6 @@ extension Versioning {
         return Gate(object: result, migrated: migrated)
     }
 
-    /// The object as written: the version first, unless the object already
-    /// carries a newer one (a document from a newer release, preserved).
     func stamp(_ members: JSONObject) -> JSONObject {
         if case .number(let kept)? = members[key], let newer = kept.integralInt64, newer > Int64(current) {
             return members

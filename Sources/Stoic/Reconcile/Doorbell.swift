@@ -1,11 +1,5 @@
 internal import Synchronization
 
-/// Wakes one waiting loop early: a reconciler's run loop sleeps until its
-/// next due instant, and a trigger rings it so it looks again.
-///
-/// A ring with nobody waiting is kept, so the next wait returns at once:
-/// a trigger that arrives while the loop is busy is never lost. It has one
-/// waiter at a time; a second concurrent wait is a precondition failure.
 final class Doorbell: Sendable {
     private enum Bell {
         case quiet
@@ -27,9 +21,6 @@ final class Doorbell: Sendable {
         waiter?.resume()
     }
 
-    /// Returns when the bell is rung (or was, since the last wait), or at
-    /// `instant` on `clock`, whichever comes first. `nil` waits for the bell
-    /// alone.
     func wait(until instant: AnyClock.Instant?, clock: AnyClock) async throws(CancellationError) {
         let rang = state.withLock { state -> Bool in
             guard case .rung = state else { return false }
@@ -52,7 +43,6 @@ final class Doorbell: Sendable {
         if Task.isCancelled { throw CancellationError() }
     }
 
-    /// Suspends until rung; returns at once when cancelled.
     private func rung() async {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -82,8 +72,6 @@ final class Doorbell: Sendable {
     }
 }
 
-/// How far a reconciler has got, for its tests: passes ended and times its
-/// loop went to sleep, each awaitable without a real-time wait.
 final class ReconcilerProgress: Sendable {
     enum Mark: Sendable { case passes, sleeps }
 
@@ -116,7 +104,6 @@ final class ReconcilerProgress: Sendable {
         for continuation in ready { continuation.resume() }
     }
 
-    /// Returns once `count` of `mark` have happened since the reconciler was made.
     func wait(for mark: Mark, count: Int) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let now = state.withLock { state -> Bool in

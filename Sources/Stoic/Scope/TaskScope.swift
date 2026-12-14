@@ -106,20 +106,12 @@ public nonisolated(nonsending) func withTaskScope<R: Sendable>(
     let bodyResult = await withTaskCancellationHandler {
         await bodyTask.value
     } onCancel: {
-        // The caller was cancelled: by an enclosing Stoic scope, which
-        // recorded why before it cancelled, or by someone else.
         let cause = CancellationCauseBox.outsideCause(seenBy: tasks.cause.parent)
         tasks.cause.record(cause)
         bodyTask.cancel()
         tasks.cancelForks(cause: cause)
     }
 
-    // The body has ended: no new forks; stop and await the running ones.
-    // Waiting for forks is the first stage of the exit, charged to the same
-    // budget as the finalizers after it, so the whole exit has one bound.
-    // Not to the enclosing deadline: a fork that runs out of time is
-    // abandoned, still running, and a passed deadline would turn a
-    // cooperative stop into an abandonment after a quarter of a second.
     let clock = Ambient.current.clock
     let exitStart = clock.now
     await tasks.close(within: resources.allowance(wanting: forkTimeout, since: exitStart, clock: clock, enclosing: nil))
@@ -143,19 +135,13 @@ public nonisolated(nonsending) func withTaskScope<R: Sendable>(
     return try bodyResult.get()
 }
 
-/// The child tasks of a task scope.
 final class TaskScopeState: Sendable {
     let label: String?
     let cause = CancellationCauseBox()
 
-    /// Where the body task is, for a fork that fails and must cancel it.
     private enum Body {
-        /// The body task has not been handed over yet.
         case pending
-        /// A fork failed before the body task was handed over: the body is
-        /// cancelled the moment it arrives, or it would run on, uncancelled.
         case cancelOnArrival
-        /// The body task is here; this cancels it.
         case arrived(cancel: @Sendable () -> Void)
     }
 
@@ -170,7 +156,6 @@ final class TaskScopeState: Sendable {
 
     private let state = Mutex(State())
 
-    /// Counts the forks abandoned at close, for the scope's finalizers.
     private let watch: AbandonmentWatch?
 
     init(label: String?, watch: AbandonmentWatch? = nil) {
@@ -182,7 +167,6 @@ final class TaskScopeState: Sendable {
         state.withLock { $0.failures }
     }
 
-    /// How many forks the scope is holding on to: those still running.
     var trackedForkCount: Int {
         state.withLock { $0.forks.count }
     }
@@ -193,27 +177,17 @@ final class TaskScopeState: Sendable {
             if case .cancelOnArrival = state.body { return true }
             return false
         }
-        // A fork failed (and recorded `siblingFailed`) in the window between
-        // the body task starting and this call.
         if cancelNow { task.cancel() }
     }
 
-    /// Starts `work` as a fork, unless the scope has closed. Returns whether
-    /// it started; a refused fork is reported as `scope.fork_after_exit`
-    /// unless `reportingRefusal` is off, for a caller that handles the
-    /// refusal itself.
     @discardableResult
     func fork(label: String, reportingRefusal: Bool = true, _ work: @escaping @Sendable () async throws -> Void) -> Bool {
-        // A closed scope never starts the work: not even to cancel it at once.
         let open = state.withLock { !$0.closed }
         guard open else {
             if reportingRefusal { rejectFork(label: label) }
             return false
         }
         let forkCause = CancellationCauseBox(parent: cause)
-        // The task waits at this gate until it is registered, so a fork that
-        // loses the race with `close()` never runs a line of its work. The
-        // gate hands it its registration, `nil` if it lost.
         let registered = OnceCell<UInt64?>()
         let task = TaskLedger.task(.fork, label: label) {
             guard let id = await registered.value else { return }
@@ -226,9 +200,6 @@ final class TaskScopeState: Sendable {
             } catch {
                 self.failed(error, label: label)
             }
-            // Finished, and its failure (if any) recorded: the scope has
-            // nothing left to cancel or await, so it lets go of the task. A
-            // long-lived scope that forks per event stays the same size.
             self.finished(id)
         }
         let id = state.withLock { state -> UInt64? in
@@ -253,8 +224,6 @@ final class TaskScopeState: Sendable {
         }
     }
 
-    /// Forked after the body ended (from work the body left behind): a scope
-    /// never adopts work it cannot wait for.
     private func rejectFork(label: String) {
         Ambient.record(Event("scope.fork_after_exit", level: .error, label: self.label, fields: [
             .init("fork", .string(label), privacy: .public),
@@ -262,7 +231,6 @@ final class TaskScopeState: Sendable {
     }
 
     private func failed(_ error: any Error, label: String) {
-        // A fork cancelled by the scope itself is not a failure.
         let scopeCancelled = cause.cause != nil
         if containsCancellation(error), scopeCancelled { return }
         let (isFirst, bodyCancel) = state.withLock { state -> (Bool, (@Sendable () -> Void)?) in
@@ -272,17 +240,12 @@ final class TaskScopeState: Sendable {
             case .arrived(let cancel):
                 return (true, cancel)
             case .pending:
-                // The body may not exist yet; if so, `setBody` cancels it.
                 state.body = .cancelOnArrival
                 return (true, nil)
             case .cancelOnArrival:
-                // Unreachable: only the first failure gets here, and only a
-                // failure sets this.
                 return (true, nil)
             }
         }
-        // Before the body can be cancelled (here or in `setBody`), so it
-        // always sees why.
         if isFirst { cause.record(.siblingFailed) }
         Ambient.record(Event("scope.child_failed", level: .error, label: self.label, fields: [
             .init("fork", .string(label), privacy: .public),
@@ -300,9 +263,6 @@ final class TaskScopeState: Sendable {
         for fork in forks { fork.cancel() }
     }
 
-    /// Refuses new forks, cancels the running ones, and waits for them — up
-    /// to `limit`; any still running then are abandoned.
-    /// A fork that is not in the table any more has finished its work.
     func close(within limit: Duration = .seconds(5), clock: AnyClock? = nil) async {
         let forks = state.withLock { state -> [Task<Void, Never>] in
             state.closed = true
@@ -319,8 +279,6 @@ final class TaskScopeState: Sendable {
         abandonRunningForks(allowed: limit, clock: clock)
     }
 
-    /// Accounts for the forks that outlived their time: listed until they
-    /// end, counted against the scope, reported, and not waited for.
     private func abandonRunningForks(allowed: Duration, clock: AnyClock) {
         let running = state.withLock { state in
             state.forks.keys.sorted().compactMap { id in

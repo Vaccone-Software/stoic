@@ -1,18 +1,3 @@
-/// The checksum envelope around an atomically written file.
-///
-///     offset  size  field
-///          0     4  magic "STAF"
-///          4     1  version (1)
-///          5     3  reserved, zero
-///          8     8  payload length, little-endian
-///         16     4  CRC-32C of bytes 4..<16 followed by the payload, little-endian
-///         20     n  payload
-///
-/// The checksum covers the length too, so a flipped bit in the header is as
-/// visible as one in the payload. The file must be exactly `20 + length`
-/// bytes: a file that is longer than its envelope says, or shorter, is
-/// corrupt, never "mostly fine". An empty file is corrupt, not an empty
-/// payload — that is what a rename that outran its data looks like.
 enum Envelope {
     static let headerSize = 20
     static let magic: [UInt8] = [0x53, 0x54, 0x41, 0x46]
@@ -78,15 +63,11 @@ func readLittleEndian<T: FixedWidthInteger>(_ bytes: [UInt8], at offset: Int) ->
     return value
 }
 
-/// The payload of an enveloped file, for the libraries of this package that
-/// read a file's bytes without a file (StoicSettings' `read`).
 package enum EnvelopedFile {
-    /// Whether `bytes` begin with the envelope's magic.
     package static func isEnveloped(_ bytes: [UInt8]) -> Bool {
         bytes.starts(with: Envelope.magic)
     }
 
-    /// The payload, or `nil` with why the envelope is not intact.
     package static func payload(of bytes: [UInt8]) -> (payload: [UInt8]?, problem: String?) {
         switch Envelope.open(bytes) {
         case .success(let payload): (payload, nil)

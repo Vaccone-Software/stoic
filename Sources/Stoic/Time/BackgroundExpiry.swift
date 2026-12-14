@@ -25,23 +25,17 @@ public final class ExpiringWork: Sendable {
 
     private struct Run {
         let cause: CancellationCauseBox
-        /// Cancels the run's task; `nil` until the task is started.
         var cancel: (@Sendable () -> Void)?
     }
 
     private let state = Mutex(State())
 
-    /// Called by a run between starting its task and making it cancellable
-    /// by expiry, the window an ``expire()`` may land in; for tests.
     private let afterStarting: (@Sendable () async -> Void)?
 
     public init() {
         afterStarting = nil
     }
 
-    /// For tests: `afterStarting` runs inside every run after its work's
-    /// task is started and before that task can be cancelled by ``expire()``,
-    /// so a test can expire in exactly that window.
     package init(afterStarting: @escaping @Sendable () async -> Void) {
         self.afterStarting = afterStarting
     }
@@ -67,16 +61,7 @@ public final class ExpiringWork: Sendable {
         label: String? = nil,
         _ work: @escaping @Sendable () async throws -> R
     ) async throws -> R {
-        // Its own cause per run: one run's expiry or cancellation must not
-        // be read as another's. Nested in the caller's, so a caller's
-        // recorded cause is what the work sees when the caller is cancelled.
         let cause = CancellationCauseBox(parent: CancellationCauseBox.current)
-        // Admitted before the work exists. An expiry before this refuses the
-        // run, and the work never starts; one after it is this run's, and
-        // reaches the work as a cancellation. Either way the outcome is
-        // decided before the work can be observed: work that started is
-        // never reported as cancelled when it returned or threw its own
-        // error.
         let id = state.withLock { state -> UInt64? in
             if state.expired { return nil }
             defer { state.nextID += 1 }
@@ -100,13 +85,9 @@ public final class ExpiringWork: Sendable {
             return state.expired
         }
         if expiredMeanwhile {
-            // `expire()` found this run before its task could be cancelled:
-            // cancel it here, with the cause first, so the work never sees
-            // a cancellation without its reason.
             cause.record(.systemExpiring)
             task.cancel()
         }
-        // Awaiting a task's value does not pass cancellation on: say so.
         return try await withTaskCancellationHandler {
             try await task.value
         } onCancel: {
@@ -114,20 +95,6 @@ public final class ExpiringWork: Sendable {
         }
     }
 
-    /// Runs `work` only when the host granted time.
-    ///
-    /// A refusal — UIKit's `beginBackgroundTask` returning `.invalid` — must
-    /// not run `work`. Nothing is keeping the process awake, and
-    /// `backgroundTimeRemaining` of 0 is not a deadline either, so a flush
-    /// would be suspended or killed mid-write and look as if it finished.
-    /// Throws ``BackgroundTimeRefused`` instead, without running anything:
-    /// not a cancellation, so the caller's task is untouched and nothing
-    /// reads it as one.
-    ///
-    /// - Parameter granted: Whether the host granted time. When `false`,
-    ///   `limit` is ignored.
-    /// - Throws: ``BackgroundTimeRefused`` when `granted` is `false`;
-    ///   otherwise what ``run(within:label:_:)`` throws.
     package func runIfGranted<R: Sendable>(
         _ granted: Bool,
         within limit: Duration? = nil,
@@ -148,8 +115,6 @@ public final class ExpiringWork: Sendable {
         }
         for run in runs {
             run.cause.record(.systemExpiring)
-            // A run whose task is not yet cancellable cancels itself when it
-            // sees `expired`.
             run.cancel?()
         }
     }

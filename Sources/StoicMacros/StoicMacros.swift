@@ -1,10 +1,6 @@
 #if STOIC_MACROS
 public import StoicSchema
 
-// The macros of Layer 4 (design/06). Each is a declaration here and an
-// implementation in StoicMacrosPlugin, the compiler plugin that SwiftPM
-// builds for the host.
-
 /// Writes a type's schema from its declaration.
 ///
 /// On a struct whose properties all have defaults it declares
@@ -128,13 +124,6 @@ public macro DataFormat(_ format: DataFormat) = #externalMacro(module: "StoicMac
 @attached(extension, conformances: Refinement, ClampableRefinement)
 public macro Refined<Base: Sendable>(_ base: Base.Type, _ constraints: Constraint...) =
     #externalMacro(module: "StoicMacrosPlugin", type: "RefinedMacro")
-
-// MARK: Constraints
-//
-// Each is the `Constraint` of the same name, written beside the property it
-// is about. They apply to the innermost value (the `Int` of `[Int]?`),
-// except `@Count` and `@Unique`, which are about the outermost array or
-// dictionary.
 
 /// A number within `bounds`: `@Range(200...4000)`.
 @attached(peer)

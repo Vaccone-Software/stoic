@@ -2,7 +2,6 @@ import StoicJSON
 import StoicTesting
 import Testing
 
-/// A path written as its parts: strings are keys, integers are indexes.
 private struct Part: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral {
     let component: JSONPath.Component
     init(stringLiteral value: String) { component = .key(value) }
@@ -17,11 +16,8 @@ private func json(_ text: String) throws -> JSONValue {
     try #require(parse(text).value)
 }
 
-/// Reading and writing a value at a path, and reading a dotted address into one.
 @Suite("JSON paths: set, remove and dotted addresses")
 struct PathOperationTests {
-    // MARK: Setting
-
     @Test(.failureMode("design/06", "a value is set at a path whose objects are not there"))
     func settingMakesTheObjectsOnTheWay() throws {
         let result = try JSONValue.object([:]).setting("x", at: p("web", "routes", "github.com"))
@@ -54,7 +50,6 @@ struct PathOperationTests {
             let error = #expect(throws: JSONPathError.self) { try start.setting(1, at: path) }
             #expect(error == .blocked(path: blocker, found: found), "\(path)")
         }
-        // An index into an object is blocked as well.
         let error = #expect(throws: JSONPathError.self) { try start.setting(1, at: p(0)) }
         #expect(error == .blocked(path: .root, found: start))
     }
@@ -67,8 +62,6 @@ struct PathOperationTests {
         let deeper = #expect(throws: JSONPathError.self) { try start.setting("b", at: p("hosts", 4, "n")) }
         #expect(deeper == .arrayElement(path: p("hosts", 4)))
     }
-
-    // MARK: Removing
 
     @Test func removingTakesOutTheMemberAndNothingElse() throws {
         let start = try json(#"{"a": {"b": 1, "c": 2}, "d": 3}"#)
@@ -90,7 +83,6 @@ struct PathOperationTests {
         let start = try json(#"{"web": {"routes": {"a.com": 1}}, "other": {}, "keep": {"x": 1}}"#)
         #expect(try start.removing(at: p("web", "routes", "a.com"), pruning: true) == (try json(#"{"other": {}, "keep": {"x": 1}}"#)))
         #expect(try start.removing(at: p("web", "routes", "a.com")) == (try json(#"{"web": {"routes": {}}, "other": {}, "keep": {"x": 1}}"#)))
-        // Pruning stops at the first object that still holds something, and never takes an object that was already empty.
         let two = try json(#"{"web": {"routes": {"a.com": 1}, "links": 2}, "other": {}}"#)
         #expect(try two.removing(at: p("web", "routes", "a.com"), pruning: true) == (try json(#"{"web": {"links": 2}, "other": {}}"#)))
         #expect(try JSONValue.object(["a": .object([:])]).removing(at: p("a"), pruning: true) == .object([:]))
@@ -110,7 +102,6 @@ struct PathOperationTests {
         #expect(element == .arrayElement(path: p("hosts", 0)))
         let root = #expect(throws: JSONPathError.self) { try start.removing(at: .root) }
         #expect(root == .root)
-        // What is not there is not an element: removing it is the no-op it is anywhere else.
         #expect(try start.removing(at: p("hosts", 5)) == start)
     }
 
@@ -126,10 +117,6 @@ struct PathOperationTests {
         #expect(JSONPathError.root.description.contains("whole document"))
     }
 
-    // MARK: Dotted addresses
-
-    /// What an app with a table of routes keyed by hostname, a table of links
-    /// whose values are objects, and ordinary sections declares.
     static let shape: JSONPath.Shape = .fields([
         "scroll": .fields(["speed": .value, "smooth": .value]),
         "web": .fields([
@@ -144,7 +131,6 @@ struct PathOperationTests {
     func aFreeKeyKeepsItsDots() throws {
         #expect(JSONPath(address: "web.routes.github.com", shape: Self.shape) == p("web", "routes", "github.com"))
         #expect(JSONPath(address: "web.routes.a.b.c.d", shape: Self.shape) == p("web", "routes", "a.b.c.d"))
-        // The key is the fewest segments that leave a remainder the shape reads.
         #expect(JSONPath(address: "web.links.my.site.url", shape: Self.shape) == p("web", "links", "my.site", "url"))
         #expect(JSONPath(address: "web.links.github.com", shape: Self.shape) == p("web", "links", "github.com"))
         #expect(JSONPath(address: "web.links.title.title", shape: Self.shape) == p("web", "links", "title", "title"))
@@ -183,7 +169,6 @@ struct PathOperationTests {
     }
 
     @Test func aShapeThatContainsItselfIsReadAsFarAsTheAddressGoes() {
-        // A tree: each node has a `children` table keyed by name, whose values are nodes.
         @Sendable func node() -> JSONPath.Shape {
             .fields(["children": .freeKeys(.deferred(node)), "label": .value])
         }

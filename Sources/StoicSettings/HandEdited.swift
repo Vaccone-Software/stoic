@@ -157,8 +157,6 @@ public struct HandEditedOptions: Sendable, Hashable {
         /// order, then everything else as ``canonical`` has it.
         public static func canonical(order: KeyOrder) -> Layout { .ordered(order) }
 
-        /// The order ``canonical``'s writes are arranged by; `nil` for
-        /// ``sourceOrder``, which arranges nothing.
         var arrangement: KeyOrder? {
             switch self {
             case .canonical: KeyOrder()
@@ -206,7 +204,6 @@ public struct KeyOrder: Sendable, Hashable {
         self.nested = nested
     }
 
-    /// The keys listed for the object at `path`.
     func keys(at path: [String]) -> [String] {
         path.isEmpty ? root : nested[path] ?? []
     }

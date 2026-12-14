@@ -13,7 +13,6 @@ private struct Envelope: Codable, Equatable {
     var networks: [SchemaCoded<Network>]
 }
 
-/// A hand-written conformance using the container helpers.
 private struct Handwritten: Codable, Equatable {
     var title: String
     var network: Network
@@ -30,7 +29,6 @@ private struct Handwritten: Codable, Equatable {
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         title = try container.decode(String.self, forKey: .title)
-        // This fixture keeps no warnings; saying so is the point of the parameter.
         network = try container.decodeSchema(Network.self, forKey: .network) { _ in }
         shape = try container.decodeSchemaIfPresent(Shape.self, forKey: .shape) { _ in }
     }
@@ -81,8 +79,6 @@ struct JSONTreeCodingTests {
             let document = JSONValue.number(number)
             let read = try decodeFromValue(JSONTreeBox.self, document).value
             #expect(read == document, "\(number)")
-            // Reading through Decodable asks for an integer first, so the sign of a
-            // negative zero is the one thing lost: -0 is equal to 0, and is read as 0.
             if number.lexeme != "-0" { #expect(read.number?.lexeme == number.lexeme) }
         }
     }
@@ -93,7 +89,6 @@ struct JSONTreeCodingTests {
     }
 }
 
-/// The carrier the tests use to get a bare JSONValue through Codable.
 private struct JSONTreeBox: Codable {
     var value: JSONValue
     init(_ value: JSONValue) { self.value = value }
@@ -146,7 +141,6 @@ struct SchemaCodedTests {
             Issue.record("expected an error")
         } catch let DecodingError.dataCorrupted(context) {
             #expect(context.codingPath.map(\.stringValue) == ["networks", "Index 1"])
-            // The first bad element stops the surrounding Codable code, as Codable does.
             #expect(context.debugDescription.contains("$.networks[1].port"))
         }
     }
@@ -216,7 +210,7 @@ struct SchemaCodedTests {
         } catch let DecodingError.dataCorrupted(context) {
             #expect(context.codingPath.map(\.stringValue) == ["shape"])
             #expect(context.debugDescription.contains("$.shape.type"))
-            #expect(context.debugDescription.contains("did you mean") == false)  // "hexagon" is far from every tag
+            #expect(context.debugDescription.contains("did you mean") == false)
         } catch {
             Issue.record("\(error)")
         }

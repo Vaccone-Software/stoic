@@ -3,17 +3,12 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// A backend's breaker: what it counts, and what an open one does to a call
-/// at each urgency (design/22, Breaker).
 @Suite("Operation breakers")
 struct OperationBreakerTests {
-    /// The breaker of `backend` in the running test's registry.
     static func breaker(_ backend: Backend) -> CircuitBreaker? {
         Ambient.current.backends.existing(backend)?.breaker
     }
 
-    /// Opens `operation`'s backend breaker the honest way: twenty failed
-    /// attempts (ten interactive calls of two attempts each).
     static func trip(_ operation: Backend.Operation) async {
         for _ in 0..<10 {
             _ = await withUrgency(.interactive) { await performing(operation, Script([.fail(Transient())])) }
@@ -55,11 +50,9 @@ struct OperationBreakerTests {
         }
         let (result, retryAfter, opened, retries) = run.value
         #expect(result.success == 1)
-        // One attempt, after the open period, jittered up to a tenth later.
         let started = try #require(script.calls.first?.at) - opened
         #expect(started >= retryAfter)
         #expect(started <= retryAfter + retryAfter * 0.1)
-        // The waits were no attempts, and no retries paid for with a token.
         #expect(script.count == 1)
         #expect(retries == 0)
     }
@@ -69,7 +62,7 @@ struct OperationBreakerTests {
         let fetch = backend.readOnly("fetch")
         let script = Script([.succeed])
         let run = try await simulated { context in
-            _ = await performing(fetch, Script([.succeed]))   // creates the state
+            _ = await performing(fetch, Script([.succeed]))
             Self.breaker(backend)!.forceOpen()
             let start = context.clock.now.offset
             let result = await withUrgency(.background) { await performing(fetch, script) }
@@ -78,8 +71,6 @@ struct OperationBreakerTests {
         let error = try #require(run.value.0.error)
         #expect(error.stopName == "circuit_open")
         #expect(error.attempts == 0)
-        // A forced-open breaker has no retryAfter: each wait is bounded by
-        // the half-open timeout (60 s), three times.
         #expect(run.value.1 == .seconds(180))
         #expect(script.count == 0)
     }
@@ -109,7 +100,6 @@ struct OperationBreakerTests {
             try? await Ambient.sleep(for: retryAfter)
             return await withTaskGroup(of: Void.self) { group in
                 group.addTask {
-                    // The probe: slow, then healthy.
                     _ = await withUrgency(.interactive) { await performing(fetch, Script([.after(.seconds(2), .succeed)])) }
                 }
                 try? await Ambient.sleep(for: .seconds(1))
@@ -120,7 +110,6 @@ struct OperationBreakerTests {
             }
         }
         #expect(run.value.0.success == 1)
-        // It ran the moment the probe closed the breaker.
         #expect(waiter.calls.first?.at == run.value.1 + .seconds(1))
     }
 
@@ -184,10 +173,8 @@ struct OperationBreakerTests {
         let backend = Backend.remote("breaker.timeouts")
         let fetch = backend.readOnly("fetch")
         let run = try await simulated { _ in
-            // Two attempts, each cut by its own 4 s timeout: two failures.
             _ = await withUrgency(.interactive) { await performing(fetch, Script([.hang])) }
             let afterTimeouts = Self.breaker(backend)!.snapshot
-            // Cut by the caller's deadline (1 s) before its timeout: nothing.
             _ = await withUrgency(.interactive) {
                 await withDeadline(.after(.seconds(1))) { await performing(fetch, Script([.hang])) }
             }
@@ -230,8 +217,6 @@ struct OperationBreakerTests {
     }
 }
 
-/// A failure the calling side decided: an XPC peer ending the run its
-/// request was on (design/25). Transient, and reached the backend.
 struct EndedByCaller: Error, Retryable, CallerDecidedFailure, Equatable {
     var retryDecision: RetryDecision { .retry }
     var isCallerDecided: Bool { true }

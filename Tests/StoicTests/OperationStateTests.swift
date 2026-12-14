@@ -3,13 +3,8 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// What a backend remembers: its retry budget, the registry that holds its
-/// state, and how an `OperationError` classifies for a layer that missed the
-/// settled mark (design/22, Budget, State and Errors).
 @Suite("Operation state")
 struct OperationStateTests {
-    // MARK: Budget
-
     @Test func theBudgetIsTheBackendsNamedBudgetAndWorkNobodyWaitsForSparesItsReserve() async throws {
         let backend = Backend.remote("state.budget")
         let fetch = backend.readOnly("fetch")
@@ -17,7 +12,6 @@ struct OperationStateTests {
             let ambient = Ambient.current
             let state = ambient.backends.enter(backend, ambient: ambient)
             defer { state.leave() }
-            // Five of the reserve's ten tokens, spent by whoever shares it.
             for _ in 0..<5 { _ = state.budget.withdraw(clock: ambient.clock) }
             let shared = RetryBudget.named(backend.name).available() ?? 0
             let sync = Script([.fail(Transient())])
@@ -27,9 +21,7 @@ struct OperationStateTests {
             return (shared, background, sync.count, tap, person.count)
         }
         let (shared, background, syncAttempts, tap, tapAttempts) = run.value
-        // The hand-written `retry(budget: .named(...))` sees the same tokens.
         #expect(abs(shared - 5) < 0.0001)
-        // The last half of the reserve is kept for a person's retry.
         let refused = try #require(background.error)
         #expect(refused.stopName == "budget_exhausted")
         #expect(syncAttempts == 1)
@@ -38,8 +30,6 @@ struct OperationStateTests {
         #expect(tapAttempts == 2)
     }
 
-    // MARK: The registry
-
     @Test func theRegistryForgetsTheLeastRecentlyUsedIdleBackend() async {
         await withTestAmbient(clock: TestClock()) {
             let ambient = Ambient.current
@@ -47,7 +37,6 @@ struct OperationStateTests {
             let backends = (0...BackendRegistry.limit).map { Backend.remote("state.lru.\($0)") }
             for backend in backends.dropLast() { registry.enter(backend, ambient: ambient).leave() }
             #expect(registry.count == BackendRegistry.limit)
-            // Using the first again makes the second the least recently used.
             registry.enter(backends[0], ambient: ambient).leave()
             registry.enter(backends[BackendRegistry.limit], ambient: ambient).leave()
             #expect(registry.count == BackendRegistry.limit)
@@ -71,13 +60,10 @@ struct OperationStateTests {
             #expect(reported.first?.level == .warning)
             #expect(reported.first?.number("backends") == BackendRegistry.limit + 1)
             entered.forEach { $0.leave() }
-            // Idle again, the next new backend makes room by forgetting one.
             registry.enter(Backend.remote("state.busy.last"), ambient: ambient).leave()
             #expect(registry.count == BackendRegistry.limit + 2)
         }
     }
-
-    // MARK: Errors
 
     @Test func anOperationErrorSaysStopUnlessNothingReachedTheBackend() {
         func error(

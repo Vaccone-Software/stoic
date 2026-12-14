@@ -2,8 +2,6 @@ import StoicJSON
 import StoicTesting
 import Testing
 
-/// Where an error is reported matters as much as what it is: these assert
-/// code, line, column, byte offset and path together.
 struct Located: Sendable, CustomTestStringConvertible {
     var name: String
     var bytes: [UInt8]

@@ -6,8 +6,6 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// A settings store whose value is the whole document, as an app that
-/// validates its file itself keeps it (`Schema.json()`).
 @Suite("Settings store: a JSON value")
 struct JSONValueStoreTests {
     static let path = HandEditedTests.path
@@ -37,7 +35,6 @@ struct JSONValueStoreTests {
     @Test(.failureMode("design/18", "an issue is found in a hand-edited file"))
     func positionsAreStillTheTextsWithTheHeaderLeftOut() throws {
         let disk = try HandEditedTests.disk()
-        // The header takes two lines before the version; the wrong value is on line 5 and the issue says so.
         try HandEditedTests.place(
             "{\n  \"$schema\": \"x\",\n  \"banner\": \"1\",\n  \"version\": 2,\n  \"speed\": 1.5,\n  \"lode\": \"alpha\"\n}\n", on: disk)
         let settings = try SettingsStore.open(

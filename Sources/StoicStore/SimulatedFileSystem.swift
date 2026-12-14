@@ -59,8 +59,6 @@ public final class SimulatedFileSystem: FileSystem {
 
     public var newFileMode: UInt16 { state.withLock { $0.newFileMode } }
 
-    // MARK: Inspecting
-
     /// One durability-relevant call, in order.
     public enum Operation: Sendable, Hashable, CustomStringConvertible {
         case create(path: String)
@@ -142,8 +140,6 @@ public final class SimulatedFileSystem: FileSystem {
         }
     }
 
-    // MARK: Crashing
-
     /// Makes everything so far durable and starts a fresh log: the setup of a
     /// test ends here, and the operation under test begins.
     public func settle() {
@@ -204,8 +200,6 @@ public final class SimulatedFileSystem: FileSystem {
         return fork
     }
 
-    // MARK: Faults
-
     /// What a scripted fault applies to.
     public enum FaultTarget: Sendable, Hashable {
         case open, read, write, truncate, fullSync, syncDirectory, rename, exchange, remove
@@ -232,16 +226,11 @@ public final class SimulatedFileSystem: FileSystem {
         state.withLock { $0.faults.removeAll() }
     }
 
-    // MARK: Watching
-
     private struct Watchers {
         var next = 0
         var entries: [Int: (paths: Set<String>, handler: @Sendable () -> Void)] = [:]
     }
 
-    /// Runs `body` on the state and then, with no lock held, tells the
-    /// watchers of every file it changed (`State.touched`): a handler may read
-    /// the file system, and must find the change made.
     private func changing<R>(_ body: (inout State) throws(StoreError) -> R) throws(StoreError) -> R {
         defer { announce() }
         return try state.withLock { (state) throws(StoreError) in try body(&state) }
@@ -277,8 +266,6 @@ public final class SimulatedFileSystem: FileSystem {
         }
         return FileWatch { [weak self] in self?.watchers.withLock { _ = $0.entries.removeValue(forKey: id) } }
     }
-
-    // MARK: FileSystem
 
     public func open(_ path: String, mode: OpenMode) throws(StoreError) -> OpenFile {
         try changing { (state) throws(StoreError) in try state.open(path, mode: mode) }
@@ -394,17 +381,12 @@ public final class SimulatedFileSystem: FileSystem {
     }
 }
 
-// MARK: - State
-
 extension SimulatedFileSystem {
     struct Inode: Sendable {
         var durable: [UInt8] = []
         var current: [UInt8] = []
         var pending: [Pending] = []
         var name: String
-        /// The permission bits. Modelled as durable the moment they are set:
-        /// the store only sets them on a file it is about to rename into
-        /// place, so what a crash could do to a pending `chmod` never matters.
         var mode: UInt16
     }
 
@@ -446,10 +428,6 @@ extension SimulatedFileSystem {
             }
         }
 
-        /// Applies this operation to a name table. A rename is bound to its
-        /// inode, not to the name it came from: the entry for the new name
-        /// appears whether or not the entry for the old name ever became
-        /// durable, which is the harsher of the two readings.
         func apply(to names: inout [String: Int]) {
             switch self {
             case .create(let path, let inode): names[path] = inode
@@ -457,7 +435,6 @@ extension SimulatedFileSystem {
                 if names[from] == inode { names[from] = nil }
                 names[to] = inode
             case .exchange(let first, let second, let firstInode, let secondInode):
-                // One atomic step: each name now leads to the other's inode.
                 names[first] = secondInode
                 names[second] = firstInode
             case .remove(let path): names[path] = nil
@@ -465,7 +442,6 @@ extension SimulatedFileSystem {
             }
         }
 
-        /// Applies this operation to a set of directories.
         func apply(to directories: inout Set<String>) {
             if case .makeDirectory(let path) = self { directories.insert(path) }
         }
@@ -484,12 +460,9 @@ extension SimulatedFileSystem {
         var durableNames: [String: Int] = [:]
         var pendingDirOps: [DirectoryOperation] = []
         var directories: Set<String> = []
-        /// The directories that would survive a crash that kept nothing pending.
         var durableDirectories: Set<String> = []
         var links: [String: String] = [:]
         var descriptors: [Int32: Int] = [:]
-        /// The open file (descriptor) holding each inode's advisory lock.
-        /// Closing the file drops it; a crash starts with none, as a reboot does.
         var locks: [Int: Int32] = [:]
         var nextInode = 1
         var nextDescriptor: Int32 = 3
@@ -497,8 +470,6 @@ extension SimulatedFileSystem {
         var checkpoints: [Checkpoint] = []
         var history: [State] = []
         var faults: [Fault] = []
-        /// The files the call in progress changed, for the watchers (see
-        /// `SimulatedFileSystem.changing`); emptied after each call.
         var touched: [String] = []
         let capacity: Int?
         let recordsHistory: Bool
@@ -511,7 +482,6 @@ extension SimulatedFileSystem {
             if recordsHistory { history = [withoutHistory()] }
         }
 
-        /// A state restored from a crash image's files.
         init(restoring files: [String: [UInt8]], modes: [String: UInt16] = [:], links: [String: String], directories: Set<String>, like other: State) {
             self.links = links
             capacity = other.capacity
@@ -559,7 +529,6 @@ extension SimulatedFileSystem {
             history = recordsHistory ? [withoutHistory()] : []
         }
 
-        /// The files that would exist if nothing pending survived.
         func durableModes() -> [String: UInt16] {
             durableNames.mapValues { inodes[$0]!.mode }
         }
@@ -568,8 +537,6 @@ extension SimulatedFileSystem {
             durableNames.mapValues { inodes[$0]!.durable }
         }
 
-        /// `directories` without any whose parent did not survive: a
-        /// directory whose own name survived inside a lost one is lost too.
         static func surviving(_ directories: Set<String>) -> Set<String> {
             var kept: Set<String> = []
             for directory in directories.sorted(by: { $0.count < $1.count }) {
@@ -579,7 +546,6 @@ extension SimulatedFileSystem {
             return kept
         }
 
-        /// The files whose directory is among `directories`.
         static func files<V>(_ files: [String: V], in directories: Set<String>) -> [String: V] {
             files.filter { path, _ in
                 let parent = StorePath.directory(of: path)
@@ -607,8 +573,6 @@ extension SimulatedFileSystem {
             throw StoreError(errno: faults[index].errno, operation: "\(target)", path: path)
         }
 
-        /// `path` with a symbolic link as its last component replaced by what
-        /// it points to, repeatedly: what `open` and `access` do.
         func followingLinks(_ path: String) throws(StoreError) -> String {
             var current = path
             for _ in 0..<40 {
@@ -625,8 +589,6 @@ extension SimulatedFileSystem {
 
         mutating func open(_ requested: String, mode: OpenMode) throws(StoreError) -> OpenFile {
             try checkFault(.open, path: requested)
-            // O_EXCL refuses a symbolic link as the final component; every
-            // other mode follows it.
             if mode == .createExclusive, links[requested] != nil { throw StoreError(errno: EEXIST_, operation: "open", path: requested) }
             let path = try followingLinks(requested)
             guard parentExists(path) else { throw StoreError(errno: ENOENT_, operation: "open", path: path) }
@@ -698,13 +660,9 @@ extension SimulatedFileSystem {
             do throws(StoreError) {
                 try checkFault(.fullSync, path: inodes[ino]!.name)
             } catch {
-                // The kernel may have marked the dirty pages clean: readers
-                // still see the writes, but they will never reach the disk.
                 inodes[ino]!.pending = []
                 throw error
             }
-            // What was pending, not what readers see: writes an earlier failed
-            // sync dropped are not made durable by this one.
             inodes[ino]!.durable = inodes[ino]!.pending.reduce(inodes[ino]!.durable) { $1.applied(to: $0) }
             inodes[ino]!.pending = []
             record(.fullSync(path: inodes[ino]!.name))
@@ -736,14 +694,12 @@ extension SimulatedFileSystem {
             try checkFault(.rename, path: source)
             guard parentExists(destination) else { throw StoreError(errno: ENOENT_, operation: "rename", path: destination) }
             if live[source] == nil, let link = links[source] {
-                // A rename moves the link itself, never what it points to.
                 links[source] = nil
                 links[destination] = link
                 live[destination] = nil
                 return
             }
             guard let ino = live[source] else { throw StoreError(errno: ENOENT_, operation: "rename", path: source) }
-            // Renaming over a symbolic link replaces the link, not its target.
             links[destination] = nil
             live[source] = nil
             live[destination] = ino
@@ -754,7 +710,6 @@ extension SimulatedFileSystem {
 
         mutating func exchange(_ first: String, _ second: String) throws(StoreError) {
             try checkFault(.exchange, path: first)
-            // Only files are modelled, so only files can be swapped.
             guard let firstInode = live[first], let secondInode = live[second] else {
                 throw StoreError(errno: ENOENT_, operation: "renamex_np", path: live[first] == nil ? first : second)
             }
@@ -793,7 +748,6 @@ internal import Darwin
 internal import Glibc
 #endif
 
-// errno values under names that do not shadow anything inside `State`.
 private let ENOENT_ = ENOENT
 private let EEXIST_ = EEXIST
 private let EBADF_ = EBADF

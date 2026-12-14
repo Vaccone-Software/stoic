@@ -3,11 +3,8 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// One layer retries: `perform` inside retries, retries inside `perform`,
-/// and `perform` inside `perform` (design/22, One layer retries).
 @Suite("Operation nesting")
 struct OperationNestingTests {
-    /// Counts calls.
     final class Counter: Sendable {
         private let count = Mutex(0)
         @discardableResult func next() -> Int { count.withLock { $0 += 1; return $0 } }
@@ -47,13 +44,12 @@ struct OperationNestingTests {
             return context.events.events(named: "retry.stopped").map { $0.text("reason") }
         }
         #expect(outer.value == 1)
-        #expect(script.count == 2)   // the interactive schedule, once
+        #expect(script.count == 2)
         #expect(run.value == ["inner_settled"])
     }
 
     @Test(.failureMode("design/02", "a declared operation inside the attempt settled it"))
     func theSettledMarkPassesThroughACollapsedLayer() async throws {
-        // retry → retry (collapses) → perform: the outermost must not repeat.
         let fetch = Backend.remote("nesting.through").readOnly("fetch")
         let script = Script([.fail(Transient())])
         let outer = Counter()
@@ -85,11 +81,9 @@ struct OperationNestingTests {
                 do throws(OperationError<any Error>) {
                     _ = try await hedge(.idempotent, after: .milliseconds(100), maxAttempts: 5, budget: .unlimited) { _ throws(OperationError<any Error>) -> Int in
                         if viaHedge.next() > 1 {
-                            // Later copies are slow and fail.
                             try? await Ambient.sleep(for: .seconds(1))
                             throw OperationError(stop: .cancelled, outcome: .notExecuted, last: nil, attempts: 0, safety: .readOnly, idempotencyKey: nil)
                         }
-                        // The first copy gives up at 150 ms and settles its attempt.
                         return try await send.perform { attempt throws(any Error) in
                             try await Script([.after(.milliseconds(150), .fail(Permanent()))]).call(attempt)
                         }
@@ -98,7 +92,6 @@ struct OperationNestingTests {
             }
         }
         #expect(viaStage.value == 1)
-        // The second copy started at 100 ms; none after the first settled.
         #expect(viaHedge.value == 2)
     }
 
@@ -145,15 +138,13 @@ struct OperationNestingTests {
             await withUrgency(.userInitiated) {
                 try? await page.perform { _ throws(OperationError<any Error>) -> Int in
                     outer.next()
-                    // With one slot, waiting for a slot of its own would wait
-                    // for this very call.
                     return try await item.perform { attempt throws(any Error) in try await inner.call(attempt) }
                 }
             }
         }
-        #expect(run.value == 1)     // the inner call's first and only attempt
+        #expect(run.value == 1)
         #expect(outer.value == 3)
-        #expect(inner.count == 3)   // one attempt per outer attempt
+        #expect(inner.count == 3)
     }
 
     @Test func overlappingInnerPerformsTakeTheirOwnSlots() async throws {
@@ -183,7 +174,7 @@ struct OperationNestingTests {
                 try await index.perform { attempt throws(any Error) in try await Script([.succeed]).call(attempt) }
             }
         }
-        #expect(run.value == 1)   // no deadlock on the one-writer lane
+        #expect(run.value == 1)
     }
 
     @Test(.failureMode("design/22", "a plain retry runs inside perform's operation"))
@@ -206,7 +197,7 @@ struct OperationNestingTests {
             }
         }
         #expect(attempts.value == 3)
-        #expect(inner.value == 3)   // one per perform attempt
+        #expect(inner.value == 3)
     }
 
     @Test(.failureMode("design/22", "an OperationError is caught by a retry that missed the settled mark"))
@@ -216,7 +207,6 @@ struct OperationNestingTests {
         let unexecuted = Counter()
         _ = try await simulated { _ in
             await withUrgency(.interactive) {
-                // Performed in a task of its own: no enclosing attempt to settle.
                 let failed = await withTaskGroup(of: OperationError<any Error>?.self) { group in
                     group.addTask { await Self.detachedFromAttempts { await performing(fetch, Script([.fail(Transient())])).error } }
                     return await group.next()!!
@@ -241,7 +231,6 @@ struct OperationNestingTests {
         #expect(unexecuted.value == 3)
     }
 
-    /// Runs `body` with no attempt in force, as a task started elsewhere would.
     static func detachedFromAttempts<R>(_ body: () async -> R) async -> R {
         await RetryContext.$active.withValue(nil) { await body() }
     }
@@ -255,7 +244,7 @@ struct OperationNestingTests {
             return (result, context.events.events(named: "operation.urgency_capped").first)
         }
         #expect(reindex.policy(at: .interactive) == reindex.policy(at: .utility))
-        #expect(run.value.0.error?.attempts == 4)   // the utility schedule, not the interactive one
+        #expect(run.value.0.error?.attempts == 4)
         #expect(run.value.1?.text("urgency") == "interactive")
         #expect(run.value.1?.text("ceiling") == "utility")
     }

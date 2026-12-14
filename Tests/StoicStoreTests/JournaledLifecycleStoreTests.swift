@@ -10,10 +10,8 @@ import Darwin
 import Glibc
 #endif
 
-/// design/27 on a device: `JournaledLifecycleStore` on a simulated disk.
 @Suite("Lifecycle store on a device")
 struct JournaledLifecycleStoreTests {
-    /// Inserts a draft notice under `id` and sends it at the store's now.
     func sentNotice(_ store: NoticeStore, _ id: String = "n1", key: String = "notice-key-0123456789abcd") async throws {
         #expect(try await store.insert(.make(.draft, by: "p", key: key), as: id))
         try await store.apply(.send, to: id, by: "p", because: "sent by a test")
@@ -47,14 +45,11 @@ struct JournaledLifecycleStoreTests {
         }
     }
 
-    // MARK: Undecodable records
-
     @Test(.failureMode("design/27", "a stored record holds a state this build does not know"))
     func aRecordANewerBuildWroteIsKeptIntact() async throws {
         let disk = try lifecycleDisk()
         let events = RecordingInstrumentation()
         try await withTestAmbient(clock: TestClock(), events: events) {
-            // The newer build archives one notice and leaves another.
             let newer = try await JournaledLifecycleStore<NoticeV2, String>.openTest(disk, threshold: 1)
             _ = try await newer.insert(.make(.done, by: "p", key: "archived-key-0123456789ab"), as: "old")
             try await newer.apply(.finish, to: "old", by: "p", because: "archived")
@@ -62,7 +57,6 @@ struct JournaledLifecycleStoreTests {
             try await newer.close()
             let before = disk.files
 
-            // The older build opens the store, works on the other record, compacts.
             let older = try await NoticeStore.openTest(disk, threshold: 1)
             #expect(older.openReport.undecodable == ["old"])
             await #expect(throws: StoreError.self) { try await older.load("old") }
@@ -75,7 +69,6 @@ struct JournaledLifecycleStoreTests {
             try await older.close()
             #expect(disk.files != before)
 
-            // Back on the newer build: the record is as it wrote it.
             let again = try await JournaledLifecycleStore<NoticeV2, String>.openTest(disk)
             let record = try #require(try await again.load("old"))
             #expect(record.written.state == .archived && record.version == 2)
@@ -87,8 +80,6 @@ struct JournaledLifecycleStoreTests {
         #expect(undecodable.level == .error)
     }
 
-    // MARK: Hand-off
-
     @Test(.failureMode("design/27", "an effect's enqueue fails after the commit"))
     func aFailedHandOffLeavesTheCommitAndIsRetried() async throws {
         let disk = try lifecycleDisk()
@@ -96,12 +87,10 @@ struct JournaledLifecycleStoreTests {
         try await withTestAmbient(clock: TestClock(), events: events) {
             let store = try await NoticeStore.openTest(disk)
             #expect(try await store.insert(.make(.draft, by: "p", key: "notice-key-0123456789abcd"), as: "n1"))
-            // The journal's write succeeds; the outbox's, the next one, fails.
             disk.inject(ENOSPC, on: .write, skipping: 1)
             let record = try await store.apply(.send, to: "n1", by: "p", because: "sent")
             #expect(record.written.state == .sent, "the commit stands")
             #expect(try await store.load("n1")?.revision == 2)
-            // The next delivery hands it over first.
             #expect(try await delivered(store) == ["n1 mail(\"sent\")"])
             try await store.close()
         }
@@ -134,7 +123,6 @@ struct JournaledLifecycleStoreTests {
             let store = try await NoticeStore.openTest(disk)
             try await sentNotice(store)
             #expect(try await delivered(store) == ["n1 mail(\"sent\")"])
-            // No append since: the journal's durable mark is still before the commit.
             disk = afterCrash(disk)
             let reopened = try await NoticeStore.openTest(disk)
             #expect(reopened.openReport.handOffsResumed == 1, "handed over again")
@@ -143,12 +131,6 @@ struct JournaledLifecycleStoreTests {
         }
     }
 
-    /// The bound, made small: the outbox remembers two keys. Three effects
-    /// wait in the outbox; a fourth commit's effect is delivered ahead of them
-    /// (a run that continues past failures); the three then settle, and push
-    /// it out of the window; the process dies before any append carries the
-    /// hand-off mark past its commit. Recovery hands it over again, and it is
-    /// delivered again, under its key.
     @Test(.failureMode("design/27", "a hand-off keeps failing while a backlog of more than 4 096 entries settles out of order"))
     func pastTheBoundAnEffectMayBeDeliveredAgainUnderItsKey() async throws {
         var disk = try lifecycleDisk()
@@ -172,8 +154,6 @@ struct JournaledLifecycleStoreTests {
         }
     }
 
-    // MARK: Failures of the journal
-
     @Test(.failureMode("design/27", "the journal append of a commit fails"))
     func aFailedAppendChangesNothing() async throws {
         let disk = try lifecycleDisk()
@@ -185,7 +165,6 @@ struct JournaledLifecycleStoreTests {
             #expect(try await store.load("n1")?.revision == 1)
             #expect(try await store.history(of: "n1").isEmpty)
             #expect(try await delivered(store).isEmpty, "nothing is enqueued")
-            // It works afterwards.
             try await store.apply(.send, to: "n1", by: "p", because: "sent")
             #expect(try await delivered(store) == ["n1 mail(\"sent\")"])
             try await store.close()
@@ -235,8 +214,6 @@ struct JournaledLifecycleStoreTests {
         }
     }
 
-    // MARK: Settling, purging, compacting
-
     @Test(.failureMode("design/27", "`settleDue` finds several records due"))
     func settleDueCommitsEveryDueRecordInOneBatch() async throws {
         let disk = try lifecycleDisk()
@@ -250,7 +227,6 @@ struct JournaledLifecycleStoreTests {
             clock.jumpWallClock(by: .seconds(61))
             let before = disk.operationCount
             #expect(try await store.settleDue() == 3)
-            // One append: the three commits share one write and one sync of the journal.
             let journal = disk.operations.dropFirst(before).filter { operation in
                 switch operation {
                 case .write(let path, _, _), .fullSync(let path): path == "/d/notices"
@@ -315,7 +291,6 @@ struct JournaledLifecycleStoreTests {
         let events = RecordingInstrumentation()
         try await withTestAmbient(clock: TestClock(), events: events) {
             var store = try await NoticeStore.openTest(disk, threshold: 1)
-            // The snapshot is written to a temporary file and renamed into place.
             disk.inject(EIO, on: .rename, count: 100)
             #expect(try await store.insert(.make(.draft, by: "p", key: "notice-key-0123456789abcd"), as: "n1"))
             disk.clearFaults()
@@ -329,8 +304,6 @@ struct JournaledLifecycleStoreTests {
         #expect(failed.level == .warning && failed["operation"]?.description == "compact")
     }
 
-    // MARK: The device's clock belongs to its owner
-
     @Test(.failureMode("design/27", "a device's clock is set back while its store is open"))
     func aClockSetBackCannotUnexpireAStateThroughAnOpenStore() async throws {
         let disk = try lifecycleDisk()
@@ -341,7 +314,6 @@ struct JournaledLifecycleStoreTests {
             try await sentNotice(store)
             clock.jumpWallClock(by: .seconds(120))
             #expect(try await store.read("n1")?.state == .lapsed)
-            // The person sets the clock back an hour.
             clock.jumpWallClock(by: .seconds(-3_600))
             #expect(try await store.read("n1")?.state == .lapsed, "still lapsed: the store reads at its latest moment")
             #expect(await store.moment(for: .now) == wallStart + .seconds(120))
@@ -364,13 +336,11 @@ struct JournaledLifecycleStoreTests {
             var store = try await NoticeStore.openTest(disk)
             try await sentNotice(store)
             clock.jumpWallClock(by: .seconds(120))
-            // A read moves the moment; close makes it durable.
             #expect(try await store.read("n1")?.state == .lapsed)
             try await store.close()
             clock.jumpWallClock(by: .seconds(-3_600))
             store = try await NoticeStore.openTest(disk)
             #expect(try await store.read("n1")?.state == .lapsed)
-            // And an append makes it durable even without a close.
             clock.jumpWallClock(by: .seconds(3_600 + 300))
             #expect(try await store.insert(.make(.draft, by: "p", key: "draft-key-0123456789abcd"), as: "d"))
             try await store.apply(.send, to: "d", by: "p", because: "sent")
@@ -382,9 +352,6 @@ struct JournaledLifecycleStoreTests {
         }
     }
 
-    /// The stated limit: a read moves the moment in memory only, so a crash
-    /// before any append loses it, and a clock set back across that relaunch
-    /// can un-do a projected expiry. `settleDue` at launch makes it a fact.
     @Test(.failureMode("design/27", "a device's clock is set back across a relaunch with no append since the last read"))
     func aProjectedExpiryCanBeUndoneAcrossACrashUntilItIsSettled() async throws {
         var disk = try lifecycleDisk()
@@ -394,11 +361,10 @@ struct JournaledLifecycleStoreTests {
             try await sentNotice(store)
             clock.jumpWallClock(by: .seconds(120))
             #expect(try await store.read("n1")?.state == .lapsed)
-            disk = afterCrash(disk)   // no append, no close: the moment read is lost
+            disk = afterCrash(disk)
             clock.jumpWallClock(by: .seconds(-90))
             store = try await NoticeStore.openTest(disk)
             #expect(try await store.read("n1")?.state == .sent, "the limit: projected, uncommitted, un-done")
-            // Settled once, the expiry is a fact the clock cannot undo.
             clock.jumpWallClock(by: .seconds(90))
             #expect(try await store.settleDue() == 1)
             disk = afterCrash(disk)

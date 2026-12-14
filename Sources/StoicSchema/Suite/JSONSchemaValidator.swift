@@ -41,11 +41,9 @@ public struct JSONSchemaValidator: Sendable {
         }
         if let excluded = schema["not"], accepts(instance, against: excluded) { return false }
         if let branches = schema["oneOf"]?.array {
-            // Exactly one branch: the discriminator makes that decidable.
             guard branches.filter({ accepts(instance, against: $0) }).count == 1 else { return false }
         }
         if let type = schema["type"]?.string, !matches(type: type, instance) { return false }
-        // A list of types (an object that may also be `null`) admits an instance any of them admits.
         if let types = schema["type"]?.array, !types.contains(where: { $0.string.map { matches(type: $0, instance) } ?? false }) {
             return false
         }
@@ -79,7 +77,6 @@ public struct JSONSchemaValidator: Sendable {
         case ("number", .number):
             return true
         case ("integer", .number(let number)):
-            // Draft 2020-12: any number with a zero fractional part.
             return number.hasIntegralValue
         default:
             return false

@@ -7,12 +7,10 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// What the callback of a download is told, and when: on the virtual clock.
 @Suite("Download progress", .timeLimit(.minutes(1)))
 struct ProgressTests {
     typealias Report = (at: Duration, progress: DownloadProgress)
 
-    /// The reports a download made, with the virtual time of each.
     final class Reports: Sendable {
         private let state = Mutex<[Report]>([])
 
@@ -30,7 +28,6 @@ struct ProgressTests {
     func progressIsThrottledOnTheAmbientClockAndEveryPhaseIsReported() async throws {
         try await withHarness(policy: .testing(progressInterval: .milliseconds(500))) { h in
             let data = fileBytes(10_000)
-            // Twenty chunks, 100 ms apart: two seconds of virtual time.
             h.transport.on(.get("/model.bin"), respond: [.serving(Resource(data, etag: "\"v1\""), chunkSize: 500, chunkDelay: .milliseconds(100))])
             let reports = Reports()
             let task = h.start(try download(data), progress: reports.callback(on: h.clock))

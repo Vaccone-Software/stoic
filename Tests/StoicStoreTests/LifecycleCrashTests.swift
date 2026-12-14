@@ -3,14 +3,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// design/27, amendment 3: `JournaledLifecycleStore`'s commit, hand-off,
-/// recovery, `settleDue`'s batch, compaction, purge and the outbox's
-/// remembered keys, crashed at every file operation, in every way the
-/// simulated disk allows (design/15's `exploreCrashes`).
-///
-/// Serialized: the exploration is many thousand recoveries, and run on every
-/// core at once it starves the suites that measure time (the outbox's
-/// opening speed) running beside it.
 @Suite("Lifecycle store crash consistency", .serialized)
 struct LifecycleCrashTests {
     static let path = "/d/notices"
@@ -25,10 +17,6 @@ struct LifecycleCrashTests {
             compactionThreshold: threshold, journalOptions: Journal.Options(), defect: defect)
     }
 
-    /// Two notices: inserted, sent, delivered, lapsed by `settleDue` in one
-    /// batch, the first finished and purged, the rest delivered. Each step
-    /// that returned is a checkpoint; each acknowledgement that returned is
-    /// `acked:<key>`.
     static func run(_ disk: SimulatedFileSystem, threshold: Int, defect: NoticeStore.Defect?) async throws {
         let clock = TestClock()
         try await withTestAmbient(clock: clock) {
@@ -55,8 +43,6 @@ struct LifecycleCrashTests {
         }
     }
 
-    /// Delivers what is pending; once the run returns, every key it
-    /// delivered has a durable acknowledgement.
     static func deliver(_ store: NoticeStore, _ disk: SimulatedFileSystem) async throws {
         let report = try await withTestAmbient(clock: ImmediateClock()) {
             try await store.deliverEffects { _ in .delivered }
@@ -64,11 +50,6 @@ struct LifecycleCrashTests {
         for key in report.delivered { disk.checkpoint("acked:\(key)") }
     }
 
-    /// What must hold after any crash: the store opens; every record's
-    /// history verifies; a step that returned survived; every effect in a
-    /// recovered history is pending or settled in the outbox; nothing is
-    /// pending that no surviving commit owes; and no acknowledged effect is
-    /// pending again.
     static func invariant(threshold: Int, defect: NoticeStore.Defect?) -> (SimulatedFileSystem, CrashContext) async throws -> String? {
         { disk, context in
             try await withTestAmbient(clock: TestClock()) {
@@ -122,7 +103,6 @@ struct LifecycleCrashTests {
             let key = IdempotencyKey(rawValue: String(checkpoint.label.dropFirst("acked:".count)))
             if pending.contains(where: { $0.key == key }) { return "\(key) was acknowledged and is pending again" }
         }
-        // The recovered store works: it delivers, takes a commit, and closes.
         _ = try await store.deliverEffects { _ in .delivered }
         _ = try await store.insert(.make(.draft, by: "p", key: "after-key-0123456789abcde"), as: "after")
         try await store.apply(.send, to: "after", by: "p", because: "after recovery")
@@ -146,13 +126,8 @@ struct LifecycleCrashTests {
         #expect(report.crashPoints >= 30)
     }
 
-    /// Recovery writes too: it hands over what the last run owed the
-    /// outbox, and may compact. A crash during it, at every one of its own
-    /// file operations, must leave what a crash before it would. A short run
-    /// keeps this affordable: one notice, sent, its effect owed.
     @Test(.failureMode("design/27", "the process dies during recovery at open"))
     func aCrashDuringRecoveryLeavesWhatACrashBeforeItWould() async throws {
-        // Compacting at every chance: recovery's hand-off and its compaction.
         let threshold = 1
         let report = try await exploreCrashes(
             "lifecycle store recovery threshold=\(threshold)",
@@ -169,8 +144,6 @@ struct LifecycleCrashTests {
         #expect(report.recoveryImages > 0, "recovery was crashed too")
     }
 
-    // MARK: The harness must catch these
-
     @Test func aStoreThatEnqueuesBeforeItAppendsFails() async throws {
         let report = try await Self.explore(.enqueueBeforeAppend)
         #expect(report.violations.contains { $0.message.contains("no surviving commit") || $0.message.contains("has no commit") })
@@ -183,16 +156,12 @@ struct LifecycleCrashTests {
 
     @Test func anOutboxThatForgetsSettledKeysFails() async throws {
         let report = try await Self.explore(.forgetSettled)
-        // Caught first as a delivered effect the outbox no longer knows, and
-        // where it was handed over again, as one acknowledged and pending.
         #expect(report.violations.contains { $0.message.contains("neither pending nor settled") })
         #expect(report.violations.allSatisfy {
             $0.message.contains("neither pending nor settled") || $0.message.contains("acknowledged and is pending again")
         })
     }
 
-    /// One notice, inserted and sent; then, if `deliver`, its effect
-    /// delivered with no append after: enough to show each defect.
     static func short(_ disk: SimulatedFileSystem, threshold: Int, defect: NoticeStore.Defect?, deliver: Bool) async throws {
         try await withTestAmbient(clock: TestClock()) {
             let store = try await Self.open(disk, threshold: threshold, defect: defect)

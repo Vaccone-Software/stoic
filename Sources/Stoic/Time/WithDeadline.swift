@@ -37,17 +37,6 @@ public nonisolated(nonsending) func withDeadline<R: Sendable, Failure: Error>(
         .result.get()
 }
 
-/// The engine of ``withDeadline(_:tolerance:label:fileID:line:operation:)``,
-/// reporting whether the deadline expired as well as the outcome, for
-/// primitives (such as a retry's per-attempt timeout) that treat an expired
-/// attempt differently from a failed one.
-///
-/// `enforced` runs a timer even for a deadline that does not narrow the one
-/// in force: for a deadline nothing else enforces (`perform`'s default,
-/// installed as ``Deadline/current`` without a scope of its own), or an
-/// attempt shielded from the cancellation that would enforce it. Its expiry
-/// is reported when it narrows, or when `reportsEnforcedExpiry` says no
-/// scope of its own will.
 nonisolated(nonsending) func runWithDeadline<R: Sendable, Failure: Error>(
     _ deadline: Deadline,
     tolerance: Duration?,
@@ -58,12 +47,6 @@ nonisolated(nonsending) func runWithDeadline<R: Sendable, Failure: Error>(
     reportsEnforcedExpiry: Bool = false,
     @_inheritActorContext operation: sending @escaping @isolated(any) () async throws(Failure) -> R
 ) async -> DeadlineOutcome<R, Failure> {
-    // A deadline that cannot narrow the one in force is a no-op: the
-    // enclosing scope's timer cancels the operation, and that scope reports
-    // the expiry under its own label. A second timer here would only add a
-    // task group, a sleeper and a duplicate `deadline.expired` naming the
-    // wrong scope, and tell a retry its attempt timed out when the whole
-    // call ran out of time.
     let inherited = Deadline.current
     let narrows = inherited.map { deadline.isEarlier(than: $0) } ?? true
     if !narrows, !enforced, let inherited, !inherited.hasPassed {
@@ -76,13 +59,9 @@ nonisolated(nonsending) func runWithDeadline<R: Sendable, Failure: Error>(
 
     let effective = deadline.narrowedByCurrent
     let started = effective.clock.now
-    // Read once: a deadline that passes between two reads must not count as
-    // passed on entry without the operation having been cancelled for it.
     let passedOnEntry = effective.hasPassed
     let cause = CancellationCauseBox()
     let slot = OperationSlot(operation)
-    // Whether the operation's one child task does an attempt's work: a
-    // `perform` inside it is in the attempt's task, not a child of it.
     let carrying = RetryContext.active != nil
 
     let outcome: DeadlineOutcome<R, Failure> = await Deadline.$stored.withValue(effective) {
@@ -98,13 +77,6 @@ nonisolated(nonsending) func runWithDeadline<R: Sendable, Failure: Error>(
                 }
                 group.addTask {
                     do {
-                        // On a continuous clock the timer sleeps on it
-                        // directly: a task's stack is allocated in slabs, and
-                        // the erasure's two async frames between the timer's
-                        // closure and `Task`'s sleep push that sleep over a
-                        // slab boundary, which costs a slab allocation or
-                        // more, every call, and more when the cancel lands
-                        // while the sleep is being set up.
                         if let native = effective.clock.continuousInstant(for: effective.instant) {
                             try await ContinuousClock().sleep(until: native, tolerance: tolerance)
                         } else {
@@ -139,9 +111,6 @@ nonisolated(nonsending) func runWithDeadline<R: Sendable, Failure: Error>(
             }
     }
 
-    // Entered after an enclosing deadline had passed: the operation ran
-    // cancelled, as on entry to any passed deadline, but the expiry is the
-    // enclosing scope's to report.
     guard narrows || enforced && reportsEnforcedExpiry else {
         return DeadlineOutcome(result: outcome.result, expired: enforced && outcome.expired)
     }
@@ -190,12 +159,6 @@ struct DeadlineOutcome<R: Sendable, Failure: Error>: Sendable {
     let expired: Bool
 }
 
-/// Hands a `sending` operation to exactly one child task.
-///
-/// A `sending` closure cannot be captured by a task group's body and then
-/// sent again to `addTask`: the compiler cannot prove the body does not keep
-/// using it. Moving it into a mutex first makes the transfer explicit — the
-/// child takes it out, once, and nothing else can reach it.
 final class OperationSlot<R: Sendable, Failure: Error>: Sendable {
     typealias Operation = @isolated(any) () async throws(Failure) -> R
 
@@ -205,12 +168,6 @@ final class OperationSlot<R: Sendable, Failure: Error>: Sendable {
         self.operation = Mutex(operation)
     }
 
-    /// Runs the operation, which must not have run before.
-    ///
-    /// `carrying` says the child does an attempt's work (see
-    /// `runWithDeadline`); the carried path stays in a function of its own,
-    /// because a larger frame here costs the child task a second slab, an
-    /// allocation on every call.
     fileprivate func run(carrying: Bool) async -> DeadlineChild<R, Failure> {
         if !carrying { return .finished(await runResult()) }
         return .finished(await runCarried())
@@ -222,7 +179,6 @@ final class OperationSlot<R: Sendable, Failure: Error>: Sendable {
         return await RetryContext.$active.withValue(attempt.carried()) { await runResult() }
     }
 
-    /// Runs the operation and captures its outcome as a value.
     func runResult() async -> Result<R, Failure> {
         let taken = operation.withLock { $0.take() }
         guard let taken else {

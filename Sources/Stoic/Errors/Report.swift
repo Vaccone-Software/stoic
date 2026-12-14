@@ -135,8 +135,6 @@ public struct Report: Error, CustomStringConvertible, CustomDebugStringConvertib
             lines.append(lines.isEmpty ? text : indent + "╰─ " + text)
             if lines.count > 1 { indent += "   " }
         }
-        // An error's description is private by default (``Event/Value/error(_:)``):
-        // it may carry a path, a URL or a name the frames' metadata took care to hide.
         let rootLine = "\(String(reflecting: type(of: root))): \(includePrivate ? "\(root)" : "<private>")"
         lines.append(lines.isEmpty ? rootLine : indent + "╰─ " + rootLine)
         if includePrivate {
@@ -263,11 +261,6 @@ extension Error {
     }
 }
 
-/// The first `E` in `error` or the wrappers around it, depth first, outermost
-/// first, a concurrent failure's children in their order.
-///
-/// A loop over a stack of errors still to look at, not a recursion (see
-/// `containsDefect`): the next one looked at is the stack's last.
 func firstError<E: Error>(of type: E.Type, in error: any Error) -> E? {
     var pending: [any Error] = [error]
     while let current = pending.popLast() {
@@ -284,7 +277,6 @@ func firstError<E: Error>(of type: E.Type, in error: any Error) -> E? {
             }
         }
         if let concurrent = current as? any PrimaryFailureCarrying {
-            // Reversed, so the first child is looked at first.
             pending.append(contentsOf: concurrent.allFailures.reversed())
             continue
         }

@@ -13,7 +13,6 @@ internal import Stoic
 public struct PlainTime: Sendable, Hashable, Comparable {
     static let nanosecondsPerDay: Int64 = 86_400_000_000_000
 
-    /// Nanoseconds since midnight, below a day.
     let nanosecondOfDay: Int64
 
     /// `hour`:`minute`:`second` and `nanosecond`, or ``TimeError/invalid(_:)``
@@ -30,7 +29,6 @@ public struct PlainTime: Sendable, Hashable, Comparable {
         nanosecondOfDay = (Int64(hour) * 3600 + Int64(minute) * 60 + Int64(second)) * 1_000_000_000 + Int64(nanosecond)
     }
 
-    /// The time `nanoseconds` after midnight, below a day.
     init(nanosecondOfDay nanoseconds: Int64) {
         nanosecondOfDay = nanoseconds
     }
@@ -64,7 +62,6 @@ extension PlainTime: CustomStringConvertible {
         return text
     }
 
-    /// `ss` and the fraction, if any: what RFC 3339 writes after the minutes.
     var secondsText: String {
         TimeTextWriter.padded(second, 2) + TimeTextWriter.fraction(attoseconds: Int64(nanosecond) * 1_000_000_000)
     }
@@ -95,7 +92,6 @@ extension PlainTime: CustomStringConvertible {
         }
     }
 
-    /// The time a scanner read, already checked.
     init(_ time: (hour: Int, minute: Int, second: Int, attoseconds: Int64)) {
         nanosecondOfDay = (Int64(time.hour) * 3600 + Int64(time.minute) * 60 + Int64(time.second)) * 1_000_000_000
             + time.attoseconds / 1_000_000_000
@@ -134,15 +130,10 @@ public struct PlainDateTime: Sendable, Hashable, Comparable {
         (lhs.date, lhs.time.nanosecondOfDay) < (rhs.date, rhs.time.nanosecondOfDay)
     }
 
-    /// The local date and time read as if it were UTC: the instant a zone
-    /// with offset zero would give it. Zone arithmetic subtracts an offset
-    /// from it.
     var asIfUTC: Duration {
         .seconds(Int64(date.daysSinceEpoch) * 86_400) + .nanoseconds(time.nanosecondOfDay)
     }
 
-    /// The local date and time whose ``asIfUTC`` is `duration`, to the
-    /// nanosecond below it, or ``TimeError/outOfRange(_:)``.
     init(asIfUTC duration: Duration) throws(TimeError) {
         let (nanoseconds, _) = floorDivision(duration.attoseconds, by: 1_000_000_000)
         let (days, nanosecondOfDay) = floorDivision(nanoseconds, by: Int128(PlainTime.nanosecondsPerDay))

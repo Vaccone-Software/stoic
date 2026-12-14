@@ -203,11 +203,8 @@ public struct RemovalGuard: Sendable, Hashable, CustomStringConvertible {
     /// anyone needs.
     public static let unguarded = RemovalGuard(rule: .unguarded)
 
-    /// Whether the guard holds nothing.
     var isUnguarded: Bool { rule == .unguarded }
 
-    /// How many removals a pass over `derived` keys may make; `nil` when any
-    /// number may.
     func limit(derived: Int) -> Int? {
         switch rule {
         case .unguarded: nil

@@ -2,18 +2,11 @@
 import StoicTesting
 import Testing
 
-/// A deliberately wrong atomic write, so the harness can be shown to fail.
-/// Raw bytes, no envelope and no previous generation: the weakest correct
-/// form, so every defect has to be caught by the crash model alone.
 enum BrokenAtomicWrite {
     case correct
-    /// Forgets to flush the temporary file's data before renaming it.
     case skipFullSync
-    /// Forgets to sync the directory, so the rename may be lost.
     case skipDirectorySync
-    /// Overwrites the file where it stands.
     case writeInPlace
-    /// Renames first, flushes after: the name can outrun the data.
     case renameBeforeFullSync
 
     func write(_ bytes: [UInt8], to path: String, on disk: SimulatedFileSystem) throws {
@@ -41,8 +34,6 @@ enum BrokenAtomicWrite {
     }
 }
 
-/// The invariant of an atomic write over `old`: recovery finds exactly the
-/// old bytes or exactly the new, and once the write has returned, the new.
 func atomicWriteInvariant(
     path: String,
     old: [UInt8]?,
@@ -67,7 +58,6 @@ func atomicWriteInvariant(
         guard found == old || found == new else {
             return "recovery found \(describe(found)): neither the old (\(describe(old))) nor the new (\(describe(new)))"
         }
-        // Reading must not change the answer.
         if try read(image) != found { return "a second read returned a different answer" }
         return nil
     }
@@ -123,7 +113,6 @@ struct AtomicFileCrashTests {
                 if let failure = try atomicWriteInvariant(path: Self.path, old: old, new: new, read: read)(disk, context) {
                     return failure
                 }
-                // A recovered store must be writable again.
                 try file.write(Self.old, to: Self.path)
                 guard try file.read(Self.path)?.bytes == Self.old else { return "a write after recovery was not read back" }
                 return nil
@@ -158,8 +147,6 @@ struct AtomicFileCrashTests {
         #expect(report.violations.isEmpty, "\(report.violations.prefix(3).map(\.description).joined(separator: "\n"))")
     }
 
-    /// A private file must never look more open than it was, at any crash
-    /// point: not the replacement, not the previous generation.
     @Test(arguments: [true, false])
     func aReplacementIsNeverMoreOpenThanTheFileItReplaces(existing: Bool) async throws {
         let options = AtomicFile.Options(keepPrevious: true, newFileMode: 0o600)
@@ -190,9 +177,6 @@ struct AtomicFileCrashTests {
         #expect(report.violations.isEmpty, "\(report.violations.prefix(3).map(\.description).joined(separator: "\n"))")
     }
 
-    /// Through a link, the link stays and the target is old or new at every
-    /// crash point; once the write returns it is new. Syncing the wrong
-    /// directory (the link's) would show here as a lost acknowledged write.
     @Test(arguments: [true, false])
     func aWriteThroughALinkIsAtomicAndKeepsTheLink(keepPrevious: Bool) async throws {
         let options = AtomicFile.Options(keepPrevious: keepPrevious)
@@ -224,8 +208,6 @@ struct AtomicFileCrashTests {
         #expect(report.images > report.crashPoints)
     }
 
-    // MARK: The harness must be able to fail
-
     static func exploreBroken(_ defect: BrokenAtomicWrite) async throws -> CrashReport {
         try await exploreCrashes(
             "broken write: \(defect)",
@@ -256,8 +238,6 @@ struct AtomicFileCrashTests {
     }
 
     @Test func theEnvelopeAloneDoesNotRescueAMissingFullSync() async throws {
-        // Torn data is *detected* (and the previous generation returned), but
-        // the write was acknowledged and then lost: still a violation.
         let options = AtomicFile.Options(keepPrevious: true)
         let report = try await exploreCrashes(
             "enveloped write without fullSync",

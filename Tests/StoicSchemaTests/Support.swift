@@ -2,12 +2,8 @@ import StoicJSON
 import StoicSchema
 import Testing
 
-/// Swift Testing has an `Issue` of its own; inside this target the bare name
-/// would be ambiguous, so tests say which one they mean.
 typealias SchemaIssue = StoicSchema.Issue
 
-/// A small deterministic generator (SplitMix64), so a failing property test
-/// names a seed that reproduces it on any machine.
 struct SeededGenerator: RandomNumberGenerator {
     private var state: UInt64
 
@@ -24,8 +20,6 @@ struct SeededGenerator: RandomNumberGenerator {
     }
 }
 
-/// Parses JSON text for a test, failing the test (not crashing it) when the
-/// text is malformed.
 func json(_ text: String) -> JSONValue {
     do throws(JSONParseError) {
         return try JSONValue(parsing: text)
@@ -36,8 +30,6 @@ func json(_ text: String) -> JSONValue {
 }
 
 extension Collection where Element == SchemaIssue {
-    /// `(path, code)` pairs, for asserting exactly which problems were found
-    /// and where without restating their prose.
     var locations: [String] {
         map { "\($0.path) \($0.code)" }
     }
@@ -45,12 +37,10 @@ extension Collection where Element == SchemaIssue {
     var errorCount: Int { filter { $0.severity == .error }.count }
 }
 
-/// A path of object keys, `at("network", "port")` for `$.network.port`.
 func at(_ keys: String...) -> JSONPath {
     JSONPath(keys.map { .key($0) })
 }
 
-/// Records a test failure without a return value, so it can end a `guard`.
 func fail(_ message: String, sourceLocation: Testing.SourceLocation = #_sourceLocation) {
     Testing.Issue.record(Comment(rawValue: message), sourceLocation: sourceLocation)
 }

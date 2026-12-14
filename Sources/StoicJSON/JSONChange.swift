@@ -62,8 +62,6 @@ public struct JSONChange: Sendable, Hashable, CustomStringConvertible {
         }
     }
 
-    // MARK: Finding changes
-
     /// The changes that turn `old` into `new`: empty when they are equal.
     ///
     /// Applying them to `old`, in order, gives `new` (``JSONValue/applying(_:overwriting:)``).
@@ -78,8 +76,6 @@ public struct JSONChange: Sendable, Hashable, CustomStringConvertible {
             if old != new { changes.append(JSONChange(path: path, old: old, new: new)) }
             return
         }
-        // Objects ignore the order of their members, so the order of the
-        // changes must not depend on it either.
         var keys = before.keys
         keys.append(contentsOf: after.keys.filter { !before.contains(key: $0) })
         keys.sort { $0.utf16.lexicographicallyPrecedes($1.utf16) }
@@ -93,8 +89,6 @@ public struct JSONChange: Sendable, Hashable, CustomStringConvertible {
             }
         }
     }
-
-    // MARK: Failing to apply
 
     /// Why a change could not be applied.
     public enum ApplyError: Error, Sendable, Hashable, CustomStringConvertible {
@@ -153,17 +147,14 @@ extension JSONValue {
     }
 }
 
-/// Walks a change's path down a value and makes it where the path ends.
 private struct JSONChangeApplier {
     let change: JSONChange
     let overwriting: Bool
 
-    /// `value` with the change made at `rest` below it; `at` is where `value` is.
     func apply(
         to value: JSONValue, from rest: ArraySlice<JSONPath.Component>, at path: JSONPath
     ) throws(JSONChange.ApplyError) -> JSONValue {
         guard let component = rest.first else {
-            // The path ends here: `value` is what the change replaces.
             guard let new = change.new else { throw .removesRoot }
             try check(value, at: path)
             return new
@@ -185,8 +176,6 @@ private struct JSONChangeApplier {
         case .index(let index):
             step = path.appending(index: index)
             guard case .array(var elements) = value, elements.indices.contains(index) else {
-                // Past the end of an array, a change that would put an element
-                // there is the one an array cannot take.
                 if case .array = value, isLast, change.old == nil { throw .arrayElement(path: step) }
                 throw .blocked(path: step)
             }
@@ -201,13 +190,9 @@ private struct JSONChangeApplier {
         }
     }
 
-    /// The value the path goes on through, or a fresh object if `overwriting`
-    /// is making the way; `nil` when there is nothing to remove from.
     private func descendant(_ child: JSONValue?, at step: JSONPath) throws(JSONChange.ApplyError) -> JSONValue? {
         if let child { return child }
         guard overwriting else { throw .blocked(path: step) }
-        // Removing what is not there changes nothing, and must not leave an
-        // empty object where there was none.
         return change.new == nil ? nil : .object(JSONObject())
     }
 

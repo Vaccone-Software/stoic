@@ -2,10 +2,6 @@
 import Foundation
 import PackageDescription
 
-// A runnable tour of Stoic: `swift run` in this directory.
-
-// A path dependency's identity is its directory's name: "stoic" in a usual
-// checkout, something else in a worktree or a CI mount.
 let stoic = URL(fileURLWithPath: Context.packageDirectory).deletingLastPathComponent().deletingLastPathComponent()
     .lastPathComponent.lowercased()
 let package = Package(

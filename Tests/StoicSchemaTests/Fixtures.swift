@@ -11,7 +11,6 @@ enum ZoomRule: ClampableRefinement {
 }
 typealias Zoom = Refined<ZoomRule>
 
-/// A nested configuration object.
 struct Network: Sendable, Equatable {
     var hosts: [String] = ["localhost"]
     var port: Port = Port(clamping: 8080)
@@ -28,8 +27,6 @@ struct Network: Sendable, Equatable {
     }
 }
 
-/// A realistic configuration type: a bit of everything the declaration
-/// supports.
 struct Settings: Sendable, Equatable {
     var scrollSpeed: Double = 1200
     var theme: Theme = .system

@@ -9,7 +9,6 @@ import Testing
 
 typealias LodeChange = SettingsChange<LodePrefs>
 
-/// Reads `count` changes from a stream (or all of them, if it ends first), on a task of its own.
 func collect<V: Sendable & Equatable>(_ stream: AsyncStream<SettingsChange<V>>, count: Int) -> Task<[SettingsChange<V>], Never> {
     Task {
         var all: [SettingsChange<V>] = []
@@ -22,11 +21,6 @@ func collect<V: Sendable & Equatable>(_ stream: AsyncStream<SettingsChange<V>>, 
     }
 }
 
-/// What a store tells an app that wants to know why its value changed, and what it was.
-///
-/// A test that says "and nothing else" ends with a *sentinel*: one more update, whose
-/// change must be the next one the stream holds, so anything that was announced
-/// before it and should not have been is in the way.
 @Suite("Settings store: changes with their cause")
 struct SettingsChangeTests {
     static let path = HandEditedTests.path
@@ -35,7 +29,6 @@ struct SettingsChangeTests {
         try HandEditedTests.open(disk, options: options)
     }
 
-    /// The change the sentinel update makes from `value`.
     static func sentinel(after value: LodePrefs) -> LodeChange {
         var next = value
         next.lode = "sentinel"
@@ -52,7 +45,6 @@ struct SettingsChangeTests {
         let settings = try Self.open(disk)
         var changes = settings.changes().makeAsyncIterator()
         try settings.update { $0.speed = 900 }
-        // Announced by the time the update has returned: this does not wait.
         let change = await changes.next()
         #expect(change == LodeChange(old: LodePrefs(), new: LodePrefs(speed: 900), cause: .update))
     }
@@ -63,10 +55,10 @@ struct SettingsChangeTests {
         try HandEditedTests.place(#"{"version": 2, "speed": 700}"#, on: disk)
         let settings = try Self.open(disk)
         let collector = collect(settings.changes(), count: 1)
-        try settings.update { $0.speed = 700 }                   // the value it has
-        try settings.reload()                                     // the file as the store last saw it
+        try settings.update { $0.speed = 700 }
+        try settings.reload()
         try HandEditedTests.place(#"{"version": 2, "speed": 700, "extra": 1}"#, on: disk)
-        try settings.reload()                                     // the file changed; the value did not (an issue did)
+        try settings.reload()
         #expect(!settings.issues.isEmpty)
         try Self.makeSentinel(settings)
         #expect(await gathered(collector) == [Self.sentinel(after: LodePrefs(speed: 700))])
@@ -94,7 +86,7 @@ struct SettingsChangeTests {
         try HandEditedTests.place(#"{"version": 2, "speed": 700}"#, on: disk)
         let settings = try Self.open(disk)
         let collector = collect(settings.changes(), count: 2)
-        try HandEditedTests.place(#"{"version": 2, "speed": 700, "lode": "tool"}"#, on: disk)   // the tool, a moment ago
+        try HandEditedTests.place(#"{"version": 2, "speed": 700, "lode": "tool"}"#, on: disk)
         try settings.update { $0.hosts = ["app"] }
         let tool = LodePrefs(lode: "tool", speed: 700)
         #expect(await gathered(collector) == [
@@ -116,8 +108,8 @@ struct SettingsChangeTests {
             let baseline = disk.readCount
             await clock.waitForSleepers(count: 1)
             await clock.advance(by: .milliseconds(300))
-            while disk.readCount == baseline { await Task.yield() }   // the watcher's reload ran, and read the file
-            try settings.reload()                                      // serialised after it: it is over
+            while disk.readCount == baseline { await Task.yield() }
+            try settings.reload()
             try Self.makeSentinel(settings)
             watch.stop()
             #expect(await gathered(collector) == [
@@ -151,7 +143,7 @@ struct SettingsChangeTests {
         let settings = try Self.open(disk)
         let collector = collect(settings.changes(), count: 2)
         try HandEditedTests.place(HandEditedTests.garbage, on: disk)
-        try settings.reload()   // broken: the last good value stays, and no change
+        try settings.reload()
         try settings.replaceUnusableFile(with: LodePrefs(lode: "fresh"))
         try Self.makeSentinel(settings)
         #expect(await gathered(collector) == [
@@ -171,8 +163,6 @@ struct SettingsChangeTests {
 
     @Test(.failureMode("design/18", "the value of a store changes"), .timeLimit(.minutes(1)))
     func changesAreInTheOrderTheyWereCommittedAndEachOldIsThePreviousNew() async throws {
-        // App-owned, so that the threads contend for the store's own serialisation and not for a file lock
-        // that a blocking wait would poll in real time.
         let disk = try HandEditedTests.disk()
         let settings = try SettingsStore.open(at: "/d/prefs.json", schema: Prefs.schema, fileSystem: disk)
         let collector = collect(settings.changes(buffering: 1000), count: 120)
@@ -210,7 +200,6 @@ struct SettingsChangeTests {
         let events = RecordingInstrumentation()
         let settings = try Self.open(disk)
         let stream = settings.changes(buffering: 2)
-        // Nobody reads while five updates are made.
         try await withAmbient({ $0.instrumentation = events }) {
             for speed in 701...705 { try settings.update { $0.speed = speed } }
         }
@@ -247,7 +236,7 @@ struct SettingsChangeTests {
         let settings = try SettingsStore.open(at: "/d/prefs.json", schema: Prefs.schema, fileSystem: disk)
         let collector = collect(settings.changes(), count: 2)
         try settings.update { $0.speed = 900 }
-        try settings.reload()   // the file as the store wrote it: the same value, no change
+        try settings.reload()
         try settings.update { $0.speed = 1000 }
         #expect(await gathered(collector) == [
             SettingsChange(old: Prefs(), new: Prefs(speed: 900), cause: .update),

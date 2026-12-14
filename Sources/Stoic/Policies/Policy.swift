@@ -14,12 +14,6 @@ public protocol Policy: Sendable {
 }
 
 extension Rejection {
-    /// The rejection for a task that was already cancelled when a policy
-    /// would have started work, or `nil`.
-    ///
-    /// Shared by every policy so that "cancelled before it began" and
-    /// "deadline already passed" mean the same thing everywhere: the
-    /// operation never ran and nothing was consumed.
     static func refusedBeforeStart(label: String) -> Rejection? {
         if Task.isCancelled {
             return Rejection(CancellationCause.current == .deadline ? .deadlineExceeded : .cancelled, label: label)
@@ -30,9 +24,6 @@ extension Rejection {
         return nil
     }
 
-    /// `self`, as `.deadlineExceeded` when the enclosing deadline is what
-    /// cancelled the task: a wait that ends because the deadline cancelled
-    /// it ran out of time; it was not abandoned by its caller.
     func attributingDeadline() -> Rejection {
         guard reason == .cancelled, CancellationCause.current == .deadline else { return self }
         return Rejection(.deadlineExceeded, label: label, retryAfter: retryAfter)
@@ -40,21 +31,6 @@ extension Rejection {
 }
 
 extension Error {
-    /// This error with every wrapper removed: the operation's own error, or
-    /// the ``Rejection`` that a policy raised.
-    ///
-    /// The wrappers are the ones Stoic adds on the way out: ``PolicyError``
-    /// layers (a stage inside a pipeline sees its inner stages' errors
-    /// wrapped), a ``Report`` (`withContext` adds one), and a
-    /// ``ConcurrentFailure`` (its primary failure stands for it). An
-    /// ``OperationError`` is looked through only when nothing reached the
-    /// backend, or when it made one attempt for an enclosing `perform` on the
-    /// same backend; otherwise it stands for itself, so its own decision
-    /// (stop: the operation already retried) is what a classifier sees. Everything
-    /// that classifies an error — a breaker's `recordWhen`, a `Retrying`
-    /// stage's classifier, the standard retry classifier — looks at this, so
-    /// a policy decides the same way alone, in a pipeline, or around code
-    /// that adds context.
     var unwrappedForClassification: any Error {
         var current: any Error = self
         while true {

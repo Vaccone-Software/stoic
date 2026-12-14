@@ -3,14 +3,10 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// `Reconciler.settling(_:due:query:)` over any lifecycle store (design/27,
-/// design/30, Jobs that converge by themselves).
 @Suite("Reconciler settling")
 struct ReconcilerSettlingTests {
     static let due = Backend.remote("test.lifecycle-db").readOnly("due")
 
-    /// The ids whose records are due by `now`: the app's query on `dueAt`,
-    /// written over a store a test fills.
     static func query<L: Lifecycle>(
         _ store: InMemoryLifecycleStore<L, String>, ids: [String], repeating: Bool = false
     ) -> @Sendable (Moment, Int, Attempt) async throws -> [String] {
@@ -19,7 +15,6 @@ struct ReconcilerSettlingTests {
             for id in ids {
                 if let record = await store.load(id), let at = record.written.dueAt, at <= now { due.append(id) }
             }
-            // A server's query whose join returns a row twice.
             return Array((repeating ? due + due : due).prefix(limit))
         }
     }
@@ -58,7 +53,6 @@ struct ReconcilerSettlingTests {
             #expect(reconciler.status.phase == .stuck(differences: 1))
             #expect(events.count("reconciler.stuck") == 1)
             #expect(events.events(named: "reconciler.stuck").first?["reason"]?.description == "refused", "the words stay out of the event")
-            // Waiting its backoff: not settled again, still stuck, nothing new.
             let waiting = try await reconciler.pass()
             #expect(waiting.waiting == 1)
             #expect(waiting.applied == 0)

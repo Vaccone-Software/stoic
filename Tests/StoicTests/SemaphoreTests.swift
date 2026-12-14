@@ -6,9 +6,6 @@ import Testing
 struct SemaphoreTests {
     enum Failure: Error, Equatable { case boom }
 
-    /// A policy's error type cannot be `CancellationError`, so the caller's
-    /// cancellation is `.rejected(.cancelled)`; `isCancellation` is how a
-    /// caller asks the question `error is CancellationError` asks elsewhere.
     @Test func aCancelledWaiterIsCancellationByTheLibrarysConvention() async throws {
         let semaphore = AsyncSemaphore(permits: 1, label: "convention")
         let held = TestGate()
@@ -69,15 +66,12 @@ struct SemaphoreTests {
         #expect(order.values == ["0", "1", "2", "3", "4"])
     }
 
-    /// Holds a waiter between deciding to wait and queueing, for a second of
-    /// the ambient clock.
     struct StallArrival: FaultPolicy {
         func action(at site: String) -> FaultAction {
             site == "semaphore.arriving" ? .delay(.seconds(1)) : .proceed
         }
     }
 
-    /// A task that asks for a permit while `clock` holds it on its way to the queue.
     func stalledWaiter(_ semaphore: AsyncSemaphore, _ clock: TestClock, _ body: @escaping @Sendable () -> Void) -> Task<Void, any Error> {
         Task {
             try await withAmbient({ $0.clock = clock.erased; $0.faultPolicy = StallArrival() }) { () async throws(PolicyError<Never>) in
@@ -97,11 +91,11 @@ struct SemaphoreTests {
         FaultPoint.install()
         defer { FaultPoint.uninstall() }
         let first = stalledWaiter(semaphore, clock) { order.append("first") }
-        await clock.waitForSleepers(count: 1)   // it found no permit, and is not queued yet
+        await clock.waitForSleepers(count: 1)
         gate.open()
         try await holder.value
         let second = Task { try await semaphore.withPermit { order.append("second") } }
-        #expect(await eventually { semaphore.waiterCount == 1 })   // queued behind the first, though a permit is free
+        #expect(await eventually { semaphore.waiterCount == 1 })
         #expect(order.values.isEmpty, "previously the newcomer took the free permit")
         await clock.advance(by: .seconds(1))
         try await first.value
@@ -125,15 +119,13 @@ struct SemaphoreTests {
         #expect(await eventually { semaphore.waiterCount == 1 })
         gate.open()
         try await holder.value
-        first.cancel()   // the permit it was owed goes to the next in line
+        first.cancel()
         try await second.value
         await #expect(throws: PolicyError<Never>.self) { try await first.value }
         #expect(semaphore.availablePermits == 1)
         #expect(semaphore.waiterCount == 0)
     }
 
-    /// A waiter on its way to the queue is waiting, for the queue's bound; one
-    /// that has left is not, and neither is one that was refused.
     @Test(.stoic(seed: 106), .timeLimit(.minutes(1)))
     func aWaiterOnItsWayCountsAgainstTheQueueLimitUntilItLeaves() async throws {
         let semaphore = AsyncSemaphore(permits: 1, label: "limit")
@@ -149,7 +141,7 @@ struct SemaphoreTests {
                 try await semaphore.withPermit(queueing: queueing) { _ = Issue.record("a cancelled waiter must not run") }
             }
         }
-        await clock.waitForSleepers(count: 1)   // it found no permit, and is not queued yet
+        await clock.waitForSleepers(count: 1)
         #expect(semaphore.waiterCount == 0)
 
         let refused = await Task { try await semaphore.withPermit(queueing: queueing) { _ = Issue.record("a refused caller must not run") } }.result
@@ -167,7 +159,6 @@ struct SemaphoreTests {
         }
         #expect(leavingError.rejection?.reason == .cancelled)
 
-        // Gone, it holds no place: the next waiter queues instead of being refused.
         let third = Task { try await semaphore.withPermit(queueing: queueing) {} }
         #expect(await eventually { semaphore.waiterCount == 1 })
         gate.open()
@@ -177,8 +168,6 @@ struct SemaphoreTests {
         #expect(semaphore.waiterCount == 0)
     }
 
-    /// A waiter whose deadline passed before it reached the queue never
-    /// queues: the permit kept for it goes to the waiter behind.
     @Test(.stoic(seed: 107), .timeLimit(.minutes(1)))
     func aWaiterWhoseDeadlinePassesOnItsWayToTheQueueLetsTheOthersThrough() async throws {
         let semaphore = AsyncSemaphore(permits: 1, label: "late")
@@ -195,7 +184,7 @@ struct SemaphoreTests {
                 }
             }
         }
-        await clock.waitForSleepers(count: 2)   // the timeout's timer, and the waiter held on its way
+        await clock.waitForSleepers(count: 2)
         let second = Task { try await semaphore.withPermit {} }
         #expect(await eventually { semaphore.waiterCount == 1 })
         gate.open()
@@ -246,7 +235,7 @@ struct SemaphoreTests {
                 }
             }
         }
-        await clock.waitForSleepers(count: 2)   // the timeout's timer and the waiter's
+        await clock.waitForSleepers(count: 2)
         await clock.advance(by: .seconds(5))
         do {
             try await waiter.value
@@ -279,9 +268,6 @@ struct SemaphoreTests {
         #expect(events.names == ["semaphore.reentrant"])
     }
 
-    /// Work Stoic starts as a task of its own (a slot's work, a flight, a
-    /// fork) is not waited for as a child is, so its permit is contention.
-    /// A hand-written `Task {}` copies the task-local and is still reported.
     @Test func aTaskStoicStartsDoesNotInheritItsCreatorsPermits() async throws {
         let events = RecordingInstrumentation()
         let semaphore = AsyncSemaphore(permits: 2, label: "unstructured")
@@ -302,8 +288,6 @@ struct SemaphoreTests {
     }
 
     @Test func randomCancellationsNeverLeakPermits() async throws {
-        // Model check: many waiters, a random third cancelled at random
-        // moments. At the end every permit is back and nobody is queued.
         let semaphore = AsyncSemaphore(permits: 2, label: "model")
         var generator = RandomSource.seeded(11).generator()
         var tasks: [Task<Void, any Error>] = []

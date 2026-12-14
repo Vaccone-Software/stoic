@@ -7,8 +7,6 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// What a typed schema over a file a person edits can say about its history and
-/// its forgiveness: a section written as `null`, keys that were renamed or retired.
 struct Gestures: Sendable, Equatable {
     var speed = 1000.0
     var smooth = true
@@ -29,7 +27,6 @@ struct FilePrefs: Sendable, Equatable {
     }
 }
 
-/// A file whose keys were renamed over the releases, and one that is no more.
 struct RenamedPrefs: Sendable, Equatable {
     var searcher = "none"
     var theme = "light"
@@ -41,7 +38,6 @@ struct RenamedPrefs: Sendable, Equatable {
     .normalizing(.rename("hyper", to: "searcher"), retired: ["old-flag"])
 }
 
-/// Sections declared in an order that is not alphabetical, nested two deep.
 struct Ordered: Sendable, Equatable {
     struct Web: Sendable, Equatable {
         struct Routes: Sendable, Equatable {
@@ -70,7 +66,6 @@ struct Ordered: Sendable, Equatable {
     }
 }
 
-/// A table a person fills in by hand, whose bad entries the schema drops.
 struct Excluded: Sendable, Equatable {
     var theme = "light"
     var excludeApps: [String: Bool] = [:]
@@ -101,7 +96,6 @@ struct FileSchemaTests {
         #expect(settings.value == FilePrefs(theme: "dark"))
         #expect(settings.issues.isEmpty)
         try settings.update { $0.theme = "light" }
-        // The section is not a value: the write omits it, and with the header is all the file holds.
         #expect(HandEditedTests.text(disk, at: Self.path) == "{\n  \"$schema\": \"prefs-schema.json\"\n}\n")
     }
 
@@ -117,9 +111,8 @@ struct FileSchemaTests {
         try HandEditedTests.place(#"{"hyper": "ripgrep", "old-flag": true, "theme": "dark", "stray": 1}"#, on: disk, at: Self.path)
         let settings = try Self.openRenamed(disk)
         #expect(settings.value == RenamedPrefs(searcher: "ripgrep", theme: "dark"))
-        // The file's keys are not unknown: one was renamed, one retired. Only `stray` is.
         #expect(settings.issues.map { "\($0.path) \($0.code)" } == ["$.stray unknown_key"])
-        #expect(HandEditedTests.text(disk, at: Self.path)?.contains("hyper") == true)  // nothing is written on load
+        #expect(HandEditedTests.text(disk, at: Self.path)?.contains("hyper") == true)
         try settings.update { $0.theme = "light" }
         #expect(HandEditedTests.text(disk, at: Self.path) == """
         {
@@ -163,7 +156,6 @@ struct FileSchemaTests {
         #expect(properties["map"] == ["type": "object"])
         #expect(properties.map(\.key) == header.keys)
 
-        // The file the store writes, whose header the schema does not describe, is valid against the closed document.
         var options = JSONSchemaOptions(draft: .draft07, closesObjects: true)
         options.extraRootProperties = (["$schema": "prefs-schema.json"] as SettingsFileHeader).jsonSchemaProperties
         let validator = JSONSchemaValidator(FilePrefs.schema.jsonSchema(options: options))
@@ -196,7 +188,6 @@ struct FileSchemaTests {
             $0.web.routes.zone = 6
             $0.web.timeout = 5
         }
-        // Declaration order at every depth, not alphabetical: zeta, web (timeout, routes (zone, base)), alpha.
         #expect(HandEditedTests.text(disk, at: Self.path) == """
         {
           "$schema": "s.json",
@@ -212,7 +203,6 @@ struct FileSchemaTests {
         }
 
         """)
-        // A section that goes back to its defaults is omitted whole, and an app-given order still leaves the rest in declaration order.
         let ordered = try Self.openOrdered(disk, layout: .canonical(order: KeyOrder(root: ["alpha"], nested: [["web"]: ["routes"]])))
         try ordered.update { $0.zeta = 0 }
         #expect(HandEditedTests.text(disk, at: Self.path) == """
@@ -247,7 +237,6 @@ struct FileSchemaTests {
         #expect(settings.value.excludeApps == ["com.a": true, "com.c": true])
         #expect(settings.issues.map { "\($0.path) \($0.code)" } == ["$[\"exclude-apps\"][\"com.b\"] dropped_entry"])
         try settings.update { $0.theme = "light" }
-        // Canonical layout orders a table's entries alphabetically: the bad one is where it sorts.
         #expect(HandEditedTests.text(disk, at: Self.path) == """
         {
           "$schema": "s.json",
@@ -259,7 +248,6 @@ struct FileSchemaTests {
         }
 
         """)
-        // And stays through the next write, and a reload.
         try settings.update { $0.theme = "dark" }
         #expect(HandEditedTests.text(disk, at: Self.path)?.contains(#""com.b": "yes""#) == true)
         let reopened = try Self.openExcluded(disk)
@@ -273,7 +261,6 @@ struct FileSchemaTests {
         try settings.update { $0.theme = "dark" }
         let text = try #require(HandEditedTests.text(disk, at: Self.path))
         let order = ["com.a", "com.b", "com.z"].compactMap { text.range(of: "\"\($0)\"")?.lowerBound }
-        // The encoder writes the kept entries sorted (a, z); the bad one follows its predecessor in the file (z).
         #expect(order.count == 3)
         #expect(text.range(of: "\"com.z\"")!.lowerBound < text.range(of: "\"com.b\"")!.lowerBound)
     }
@@ -302,7 +289,6 @@ struct FileSchemaTests {
             try settings.update(edit)
             #expect(HandEditedTests.text(disk, at: Self.path) == "{\n  \"$schema\": \"s.json\",\n  \"theme\": \"dark\"\n}\n")
         }
-        // Removing one entry of several is an edit of the table, not the table's removal.
         let disk = try HandEditedTests.disk()
         try HandEditedTests.place(Self.excluded, on: disk, at: Self.path)
         let settings = try Self.openExcluded(disk)

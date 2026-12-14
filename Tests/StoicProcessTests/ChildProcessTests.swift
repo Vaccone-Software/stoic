@@ -5,8 +5,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// Real processes on real time: `/bin/sh`, `sleep`, `cat`. Each waits at
-/// most seconds, and every child a test starts is stopped by the end of it.
 @Suite("ChildProcess", .timeLimit(.minutes(1)))
 struct ChildProcessTests {
     let environment = ["PATH": "/usr/bin:/bin", "LANG": "C"]
@@ -15,7 +13,6 @@ struct ChildProcessTests {
         Command("/bin/sh", ["-c", script], environment: environment, input: input, errors: errors)
     }
 
-    /// True once `condition` holds, polling for up to `limit`.
     func eventually(within limit: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
         let clock = ContinuousClock()
         let end = clock.now.advanced(by: limit)
@@ -30,8 +27,6 @@ struct ChildProcessTests {
         var lines = process.output!.lines().makeAsyncIterator()
         return await lines.next()
     }
-
-    // MARK: Starting
 
     @Test(.stoic(seed: 1), .failureMode("design/33", "the program cannot be started"))
     func aMissingProgramThrows() throws {
@@ -54,12 +49,9 @@ struct ChildProcessTests {
         #expect(result.outputText == "ONLY=this\n")
     }
 
-    // MARK: Output
-
     @Test(.stoic(seed: 4), .failureMode("design/33", "the child exits before its last output is read"))
     func everyLineArrivesBeforeTheExit() async throws {
         let process = try ChildProcess.start(shell("i=0; while [ $i -lt 2000 ]; do echo line$i; i=$((i+1)); done; exit 3"))
-        // Let it finish and be reaped before anything is read.
         #expect(try await process.waitForExit() == .exited(3))
         var lines: [String] = []
         for await line in process.output!.lines() { lines.append(line) }
@@ -70,7 +62,6 @@ struct ChildProcessTests {
     @Test(.stoic(seed: 5), .failureMode("design/33", "the child writes faster than its output is read"))
     func nothingIsReadAheadOfTheReader() async throws {
         let process = try ChildProcess.start(shell("yes | head -c 2000000"))
-        // Unread, the child fills the pipe and waits: it is still running.
         try await Task.sleep(for: .milliseconds(300))
         #expect(process.isRunning)
         var total = 0
@@ -92,8 +83,6 @@ struct ChildProcessTests {
         var lines: [String] = []
         for await line in process.output!.lines() { lines.append(line) }
         #expect(lines == ["started"])
-        // Well short of the background program's thirty seconds, with room
-        // for a machine busy with the rest of the suite.
         #expect(start.duration(to: clock.now) < .seconds(10))
         #expect(StoicTest.events.events(named: "process.output_cut").count == 1)
         await process.stop(grace: .milliseconds(300))
@@ -136,8 +125,6 @@ struct ChildProcessTests {
         #expect(result.errors.isEmpty)
     }
 
-    // MARK: Input
-
     @Test(.stoic(seed: 11), .failureMode("design/33", "many sends are made one after another"))
     func sendsAreWrittenInOrder() async throws {
         let process = try ChildProcess.start(Command("/bin/cat", environment: environment, input: .pipe))
@@ -177,7 +164,7 @@ struct ChildProcessTests {
         let process = try ChildProcess.start(Command("/usr/bin/true", environment: environment, input: .pipe))
         _ = try await process.waitForExit()
         #expect(throws: ProcessError.inputClosed) { try process.input!.send("late\n") }
-        await process.input!.flush()   // returns: nothing will be written
+        await process.input!.flush()
     }
 
     @Test(.stoic(seed: 22), .failureMode("design/33", "the child is reaped before its last write is counted"))
@@ -191,8 +178,6 @@ struct ChildProcessTests {
                 Command("/usr/bin/head", ["-c", "5"], environment: environment, input: .pipe, output: .discard))
             let input = try #require(process.input)
             try await withTaskExecutorPreference(executor) { () async throws in try input.send("hello") }
-            // The writer has put the bytes in the pipe and waits before
-            // counting them; the child reads them, exits and is reaped.
             await clock.waitForSleepers(count: 1)
             #expect(try await process.waitForExit().succeeded)
             await clock.advance(by: .seconds(1))
@@ -201,8 +186,6 @@ struct ChildProcessTests {
             #expect(throws: ProcessError.inputClosed) { try input.send("late") }
         }
     }
-
-    // MARK: Stopping
 
     @Test(.stoic(seed: 14), .failureMode("design/33", "the child ignores SIGTERM"))
     func aChildThatIgnoresTermIsKilled() async throws {
@@ -260,8 +243,6 @@ struct ChildProcessTests {
         #expect(StoicTest.events.events(named: "process.abandoned").count == 1)
     }
 
-    // MARK: Run
-
     @Test(.stoic(seed: 19), .failureMode("design/33", "a run passes its deadline"))
     func aRunPastItsDeadlineSaysSoWithItsOutput() async throws {
         let result = try await ChildProcess.run(shell("echo before; sleep 30"), timeout: .seconds(2))
@@ -298,14 +279,11 @@ struct ChildProcessTests {
     }
 }
 
-/// Holds the input's writer for a second of virtual time between writing
-/// its bytes and counting them.
 struct HoldAfterWriting: FaultPolicy {
     func action(at site: String) -> FaultAction {
         site == "process.input_written" ? .delay(.seconds(1)) : .proceed
     }
 }
 
-/// Perl's `setsid` makes a process that leaves its parent's group.
 func perlIsInstalled() -> Bool { unsafe access("/usr/bin/perl", X_OK) == 0 }
 #endif

@@ -4,8 +4,6 @@ import Testing
 
 @Suite("Foundation")
 struct FoundationTests {
-    // MARK: AnyClock
-
     @Test func erasingWellKnownClocksSharesThem() {
         #expect(AnyClock(ContinuousClock()).isSameClock(as: .continuous))
         #expect(AnyClock(SuspendingClock()).isSameClock(as: .suspending))
@@ -40,20 +38,11 @@ struct FoundationTests {
         #expect(test.sleeperCount == 0)
     }
 
-    /// The century clamp has a lower half: an instant further in the past
-    /// than the underlying clock can represent returns at once instead of
-    /// trapping in the clock's conversion to seconds. Run in process, not as
-    /// an exit test (whose child aborts under Address Sanitizer whatever it
-    /// does): a regression traps, which fails the run loudly enough.
     @Test(.timeLimit(.minutes(1))) func sleepingUntilAnInstantFarInThePastReturnsAtOnce() async throws {
         try await AnyClock.continuous.sleep(until: AnyClock.Instant(offset: .minimum))
         try await AnyClock.suspending.sleep(until: AnyClock.Instant(offset: .minimum))
     }
 
-    /// The deadline's timer sleeps on the continuous clock directly, past the
-    /// erasure, so it gets the erasure's clamps too: an instant far in the past
-    /// or the future must name an instant the clock can represent, and only a
-    /// continuous clock has one.
     @Test func theContinuousInstantIsClampedAndOnlyContinuousClocksHaveOne() throws {
         let clock = AnyClock.continuous
         let now = ContinuousClock.now
@@ -66,8 +55,6 @@ struct FoundationTests {
         #expect(TestClock().erased.continuousInstant(for: AnyClock.Instant(offset: .zero)) == nil)
     }
 
-    // MARK: Saturating arithmetic
-
     @Test func durationArithmeticSaturates() {
         #expect(Duration.maximum.saturatingAdding(.seconds(1)) == .maximum)
         #expect(Duration.minimum.saturatingSubtracting(.seconds(1)) == .minimum)
@@ -77,8 +64,6 @@ struct FoundationTests {
         #expect(Duration.seconds(2).saturatingMultiplied(by: 1.5) == .seconds(3))
         #expect(AnyClock.Instant(offset: .maximum).advanced(by: .seconds(1)).offset == .maximum)
     }
-
-    // MARK: RandomSource
 
     @Test func aSeedReproducesTheSameStream() {
         var a = RandomSource.seeded(42).generator(discriminator: 1, fileID: "A/a.swift", line: 10)
@@ -101,15 +86,10 @@ struct FoundationTests {
     }
 
     @Test func aSeededStreamIsKnownAcrossReleases() {
-        // Pinned: a seed printed by a failing test today must reproduce the
-        // same run after any future release. Changing this value is a
-        // breaking change to every recorded seed.
         var generator = RandomSource.seeded(0).generator(discriminator: 0, fileID: "Stoic/Pinned.swift", line: 1)
         #expect(generator.next() == 10_777_668_820_459_565_016)
         #expect(generator.next() == 2_987_859_354_929_134_145)
     }
-
-    // MARK: Ambient
 
     @Test func withAmbientScopesTheChangeToTheOperation() async {
         let clock = TestClock().erased
@@ -145,8 +125,6 @@ struct FoundationTests {
         #expect(state.value == 1)
     }
 
-    // MARK: Instrumentation
-
     @Test func eventFieldsDefaultToSafePrivacy() {
         let event = Event("test.event", fields: [
             .init("attempt", .int(2)),
@@ -165,8 +143,6 @@ struct FoundationTests {
         }
         #expect(events.names == ["a", "b"])
     }
-
-    // MARK: TestClock
 
     @Test func testClockWakesSleepersInDeadlineOrder() async throws {
         let clock = TestClock()
@@ -205,7 +181,6 @@ struct FoundationTests {
     }
 }
 
-/// A thread-safe append-only log for tests.
 final class OrderLog: Sendable {
     private let storage = SendableBox<[String]>([])
     func append(_ value: String) { storage.mutate { $0.append(value) } }
@@ -224,7 +199,6 @@ struct ArithmeticEdgeTests {
     }
 
     @Test func enormousTimeoutsWaitInsteadOfTrapping() async throws {
-        // Previously "Overflow in +" inside the underlying clock.
         let value = try await withTimeout(Duration(attoseconds: .max)) { () throws(CancellationError) -> Int in 7 }
         #expect(value == 7)
         let other = try await withTimeout(.seconds(Int64.max)) { () throws(CancellationError) -> Int in 8 }
@@ -261,7 +235,7 @@ struct TestClockReviewTests {
             let waiter = Task { await clock.waitForSleepers(count: 1) }
             try? await Task.sleep(for: .milliseconds(5))
             waiter.cancel()
-            await waiter.value   // previously hung forever
+            await waiter.value
         }
     }
 }

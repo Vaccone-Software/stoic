@@ -11,7 +11,6 @@ struct Circle: Sendable, Equatable {
     }
 }
 
-/// A payload with no defaults: both fields are required.
 struct Rect: Sendable, Equatable {
     var width: Int
     var height: Int
@@ -37,7 +36,6 @@ enum Shape: Sendable, Equatable {
     }
 }
 
-/// A recursive union: arithmetic over numbers.
 indirect enum Expression: Sendable, Equatable {
     case number(Double)
     case sum([Expression])
@@ -54,7 +52,6 @@ indirect enum Expression: Sendable, Equatable {
     }
 }
 
-/// A union as a field, beside other things.
 struct Canvas: Sendable, Equatable {
     var title = "Untitled"
     var shapes: [Shape] = []

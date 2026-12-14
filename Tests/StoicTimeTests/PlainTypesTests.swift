@@ -6,8 +6,6 @@ import Testing
 
 @Suite("Plain dates and times")
 struct PlainTypesTests {
-    // MARK: Construction
-
     @Test(.failureMode("design/26", "a date that does not exist is made (30 February, month 13)"))
     func aDateThatDoesNotExistIsRefusedAtConstruction() {
         #expect(throws: TimeError.invalid("month 2 of 2027 has 28 days, not 30")) { try PlainDate(2027, 2, 30) }
@@ -22,7 +20,6 @@ struct PlainTypesTests {
         #expect(throws: TimeError.invalid("there is no minute 60")) { try PlainTime(9, 60) }
         #expect(throws: TimeError.invalid("a leap second, which the zone rules do not count")) { try PlainTime(23, 59, 60) }
         #expect(throws: (any Error).self) { try PlainTime(9, 0, nanosecond: 1_000_000_000) }
-        // Nothing rolls over: the text form refuses the same dates.
         #expect(throws: TimeError.self) { try PlainDate(parsing: "2027-02-29") }
         #expect(throws: TimeError.self) { try PlainDateTime(parsing: "2027-02-30T09:00") }
 
@@ -39,8 +36,6 @@ struct PlainTypesTests {
         #expect(Zones.date(9999, 12, 31).weekday == .friday)
         #expect(Weekday.monday.rawValue == 1 && Weekday.sunday.rawValue == 7)
     }
-
-    // MARK: Calendar arithmetic
 
     @Test(.failureMode("design/26", "a month is added to the 31st"))
     func aMonthAddedToTheThirtyFirstIsDecidedByTheNamedOverflow() throws {
@@ -80,10 +75,6 @@ struct PlainTypesTests {
         }
     }
 
-    /// Every day from 1600 to 2400, counted one at a time by the naive rule
-    /// (the next day of the month, or the first of the next), against the
-    /// arithmetic: the day count, the date it gives back, the weekday, and
-    /// adding days.
     @Test func dateArithmeticAgreesWithCountingDaysFrom1600To2400() throws {
         var (year, month, day) = (1600, 1, 1)
         let start = Zones.date(1600, 1, 1)
@@ -114,13 +105,8 @@ struct PlainTypesTests {
 
     @Test(.failureMode("design/26", "a birthday is read in a zone west of UTC"))
     func aBirthdayIsTheSameDayInEveryZone() async throws {
-        // Stored as a plain date, a birthday has no zone to shift it. Read
-        // west of UTC (New York), east of it (Kolkata), and with the device
-        // in either, it is the day it was stored as.
         let birthday = try PlainDate(parsing: "2010-07-04")
         let rules = Zones.rules()
-        // The bug this prevents: the same birthday kept as midnight UTC is
-        // the 3rd in New York.
         let asInstant = try await onTestTime(rules) { try Zones.moment("2010-07-04T00:00:00Z").in(Zones.newYork) }
         #expect(asInstant.local.date == Zones.date(2010, 7, 3))
         for zone in [Zones.newYork, Zones.kolkata, TimeZoneID.utc] {
@@ -131,8 +117,6 @@ struct PlainTypesTests {
                 #expect(read == birthday)
                 #expect(read?.description == "2010-07-04")
                 #expect(read?.weekday == .sunday)
-                // The age is asked on the day it is in a place, and is the
-                // same arithmetic wherever that is.
                 #expect(birthday.age(on: try PlainDate.today(in: .device)) == 15)
             }
         }
@@ -147,14 +131,11 @@ struct PlainTypesTests {
         #expect(born.age(on: next, leapDayBirthday: .marchFirst) == 19)
         #expect(born.age(on: eve, leapDayBirthday: .februaryLast) == 19)
         #expect(born.age(on: Zones.date(2027, 2, 27), leapDayBirthday: .februaryLast) == 18)
-        // In a leap year the birthday is its own day under either rule.
         #expect(born.age(on: Zones.date(2028, 2, 28), leapDayBirthday: .februaryLast) == 19)
         #expect(born.age(on: Zones.date(2028, 2, 29), leapDayBirthday: .marchFirst) == 20)
         #expect(Zones.date(2010, 7, 4).age(on: Zones.date(2010, 7, 3)) == -1, "negative before the birth")
         #expect(Zones.date(2010, 7, 4).age(on: Zones.date(2010, 7, 4)) == 0)
     }
-
-    // MARK: Text
 
     @Test func textFormsAreReadAndWritten() throws {
         #expect(Zones.date(2027, 3, 14).description == "2027-03-14")
@@ -190,8 +171,6 @@ struct PlainTypesTests {
         }
     }
 
-    /// Every type's text reads back as the same value, and its Codable form
-    /// is that text.
     @Test func textRoundTripsForEveryPlainType() throws {
         var random = RandomSource.seeded(26).generator()
         for _ in 0..<5_000 {

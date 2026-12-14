@@ -1,10 +1,5 @@
 public import Foundation
 
-// The one place StoicTime asks the operating system about zones: the IANA
-// database it ships, through Foundation, and the zone the device is set to.
-// Everything else in StoicTime is portable arithmetic over the offsets this
-// gives (`ZoneRules`), and is tested against scripted rules instead.
-
 extension ZoneRules {
     /// The system's rules: the IANA time zone database the OS ships, through
     /// Foundation's `TimeZone`.
@@ -15,15 +10,9 @@ extension ZoneRules {
     public static let system = ZoneRules(source: SystemZoneRules())
 }
 
-/// Foundation's `TimeZone` as a source of offsets.
 struct SystemZoneRules: ZoneRulesSource {
-    // Foundation reports the version of the database it resolves with, on
-    // every platform (off Apple platforms that is the one bundled with its
-    // ICU, not the system's files).
     var version: String { TimeZone.timeZoneDataVersion }
     var deviceZone: TimeZoneID {
-        // The device's own zone, read here and only here (design/26): this
-        // is the seam every "device zone" in StoicTime goes through.
         TimeZoneID(unchecked: TimeZone.autoupdatingCurrent.identifier)
     }
 

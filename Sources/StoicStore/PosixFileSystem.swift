@@ -118,7 +118,7 @@ public final class PosixFileSystem: FileSystem {
                 if failure == EINTR { continue }
                 throw StoreError(errno: failure, operation: "read")
             }
-            if chunk.isEmpty { break } // end of file
+            if chunk.isEmpty { break }
             result.append(contentsOf: chunk)
         }
         return result
@@ -135,7 +135,7 @@ public final class PosixFileSystem: FileSystem {
                 if failure == EINTR { continue }
                 throw StoreError(errno: failure, operation: "write")
             }
-            if count == 0 { throw StoreError(errno: ENOSPC, operation: "write") } // no progress: treat as full
+            if count == 0 { throw StoreError(errno: ENOSPC, operation: "write") }
             written += count
         }
     }
@@ -185,9 +185,6 @@ public final class PosixFileSystem: FileSystem {
     }
 
     public func close(_ file: OpenFile) throws(StoreError) {
-        // Not restarted on EINTR: after an interrupted close the descriptor
-        // state is unspecified, and closing again could close a descriptor
-        // another thread has since been given.
         if CSys.closeFile(file.rawValue) != 0, errno != EINTR {
             throw StoreError(errno: errno, operation: "close")
         }
@@ -201,7 +198,6 @@ public final class PosixFileSystem: FileSystem {
             do throws(StoreError) {
                 try close(descriptor)
             } catch {
-                // Reporting the sync failure; the close adds nothing.
             }
             throw error
         }
@@ -274,7 +270,6 @@ public final class PosixFileSystem: FileSystem {
     public func readLink(_ path: String) throws(StoreError) -> String? {
         let (target, failure) = CSys.linkTarget(of: path)
         if let failure {
-            // Not a link (EINVAL) or not there at all: either way, nothing to follow.
             if failure == EINVAL || failure == ENOENT || failure == ENOTDIR { return nil }
             throw StoreError(errno: failure, operation: "readlink", path: path)
         }
@@ -318,26 +313,14 @@ public final class PosixFileSystem: FileSystem {
     }
 }
 
-/// Every raw system call this module makes.
-///
-/// Strict memory safety makes any call that passes a pointer an `unsafe`
-/// expression. POSIX takes pointers for paths and buffers, and Swift's
-/// `String` and `Array` bridge to them only through unsafe APIs, so the calls
-/// are gathered here, each wrapped once in `unsafe` with its reason beside it:
-/// the pointer is derived from a Swift value that is alive for the whole call,
-/// the length passed is that value's count, and nothing retains the pointer
-/// after the call returns. Callers read `errno` immediately after a failing
-/// call, before anything else can overwrite it.
 private enum CSys {
     static func openFile(_ path: String, flags: Int32, permissions: mode_t) -> Int32 {
-        // The path's C string lives for the call; open copies it.
         unsafe open(path, flags, permissions)
     }
 
     static func readAt(_ descriptor: Int32, count: Int, offset: Int) -> (bytes: [UInt8], failure: Int32?) {
         var buffer = [UInt8](repeating: 0, count: count)
         let result = buffer.withUnsafeMutableBytes { raw in
-            // pread writes at most raw.count bytes into raw's storage.
             unsafe pread(descriptor, raw.baseAddress, raw.count, off_t(offset))
         }
         if result < 0 { return ([], errno) }
@@ -347,7 +330,6 @@ private enum CSys {
 
     static func writeAt(_ descriptor: Int32, _ bytes: [UInt8], from start: Int, offset: Int) -> (count: Int, failure: Int32?) {
         let result = bytes.withUnsafeBytes { raw in
-            // pwrite reads at most raw.count - start bytes from raw's storage.
             unsafe pwrite(descriptor, raw.baseAddress.map { unsafe $0 + start }, raw.count - start, off_t(offset))
         }
         return result < 0 ? (0, errno) : (result, nil)
@@ -355,15 +337,12 @@ private enum CSys {
 
     static func fileSize(_ descriptor: Int32) -> (size: Int, failure: Int32?) {
         var info = stat()
-        // fstat fills the struct whose address is passed; it lives for the call.
         if unsafe fstat(descriptor, &info) != 0 { return (0, errno) }
         return (Int(info.st_size), nil)
     }
 
     static func permissionBits(of path: String) -> (bits: UInt16, failure: Int32?) {
         var info = stat()
-        // stat fills the struct whose address is passed, and copies the C string
-        // of `path`, which lives for the call.
         if unsafe stat(path, &info) != 0 { return (0, errno) }
         return (UInt16(info.st_mode & 0o7777), nil)
     }
@@ -371,10 +350,6 @@ private enum CSys {
     static func linkTarget(of path: String) -> (target: String?, failure: Int32?) {
         var buffer = [CChar](repeating: 0, count: 4096 + 1)
         let length = buffer.withUnsafeMutableBufferPointer { storage in
-            // readlink writes at most 4096 bytes into storage (one short of its size)
-            // and does not NUL-terminate; the path's C string lives for the call.
-            // The buffer is never empty, so it has a base address (Glibc's
-            // readlink takes a non-optional pointer).
             unsafe readlink(path, storage.baseAddress!, storage.count - 1)
         }
         if length < 0 { return (nil, errno) }
@@ -409,13 +384,11 @@ private enum CSys {
     }
 
     static func renamePath(_ source: String, to destination: String) -> Int32 {
-        // Both C strings live for the call; rename copies them.
         unsafe rename(source, destination)
     }
 
     static func exchangePaths(_ first: String, _ second: String) -> Int32 {
         #if canImport(Darwin)
-        // Both C strings live for the call; renamex_np copies them.
         unsafe renamex_np(first, second, UInt32(RENAME_SWAP))
         #else
         errno = ENOTSUP
@@ -423,11 +396,8 @@ private enum CSys {
         #endif
     }
 
-    /// Whether `path` is itself a directory; a symbolic link to one is not.
     static func isDirectory(_ path: String) -> (isDirectory: Bool, failure: Int32?) {
         var info = stat()
-        // lstat fills the struct whose address is passed, and copies the C
-        // string of `path`, which lives for the call.
         if unsafe lstat(path, &info) != 0 { return (false, errno) }
         return (info.st_mode & S_IFMT == S_IFDIR, nil)
     }
@@ -450,7 +420,6 @@ private enum CSys {
 
     static func availableBytes(_ path: String) -> (bytes: UInt64, failure: Int32?) {
         var info = statvfs()
-        // statvfs fills the struct whose address is passed; it lives for the call.
         if unsafe statvfs(path, &info) != 0 { return (0, errno) }
         return (UInt64(info.f_bavail) * UInt64(info.f_frsize), nil)
     }
@@ -459,9 +428,6 @@ private enum CSys {
         guard let directory = unsafe opendir(path) else { return ([], errno) }
         defer { unsafe _ = closedir(directory) }
         var names: [String] = []
-        // readdir returns a pointer into the DIR's own buffer, valid until the
-        // next readdir or closedir on this DIR; each name is copied into a
-        // String before the next call, and d_name is NUL-terminated.
         while let entry = unsafe readdir(directory) {
             let name = unsafe withUnsafePointer(to: &entry.pointee.d_name) { tuple in
                 unsafe tuple.withMemoryRebound(to: CChar.self, capacity: 1) { unsafe String(cString: $0) }

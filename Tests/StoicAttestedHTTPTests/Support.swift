@@ -14,8 +14,6 @@ let phone = AppAttestPlatform(isSimulator: false, isMac: false, isAppExtension: 
 
 typealias Sending = Task<HTTPResponse, any Error>
 
-/// An app on a phone: an attester on a scripted device, its enrolment client
-/// and the signed client, all over one scripted transport, on a test clock.
 final class AttestedRig: Sendable {
     let clock = TestClock()
     let events = RecordingInstrumentation()
@@ -47,7 +45,6 @@ final class AttestedRig: Sendable {
         self.client = client
     }
 
-    /// The enrolment routes, answering as a server that enrols everything.
     func scriptEnrolment(firstChallenge: String? = "AgE=") {
         transport.on(.post("/app-attest/challenge", json: [:]), respond: [], then: .json(#"{"challenge":"AQE=","lifetime":600}"#))
         let enrolled = firstChallenge.map { #"{"challenge":"\#($0)","lifetime":300}"# } ?? "{}"
@@ -69,7 +66,6 @@ final class AttestedRig: Sendable {
         }
     }
 
-    /// The requests the transport saw to `path`.
     func sent(to path: String) -> [HTTPRequest] {
         transport.requests.filter { $0.url?.path == path }
     }
@@ -81,7 +77,6 @@ final class SendableCounter: Sendable {
     func increment() { count.withLock { $0 += 1 } }
 }
 
-/// The parameters of an `attest=(…);keyid="…";nonce="…";alg="…"` signature input.
 func signatureParameters(_ request: HTTPRequest) -> (keyID: String, nonce: String)? {
     guard let input = request.headers["Signature-Input"],
           let keyID = AppAttestHeaders.keyID(inSignatureInput: input),
@@ -91,8 +86,6 @@ func signatureParameters(_ request: HTTPRequest) -> (keyID: String, nonce: Strin
     return (keyID, String(rest[..<end]))
 }
 
-/// The scripted device's assertion inside a request's `Signature` header:
-/// `assertion:<n>:<key>:<hash>`.
 func assertion(of request: HTTPRequest) -> String? {
     guard let value = request.headers["Signature"], value.hasPrefix("attest=:"), value.hasSuffix(":") else { return nil }
     let encoded = value.dropFirst("attest=:".count).dropLast()

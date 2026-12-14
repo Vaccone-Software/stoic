@@ -33,8 +33,6 @@ public enum TaskLedger {
     private struct State {
         var nextID: UInt64 = 0
         var entries: [UInt64: Entry] = [:]
-        // How to cancel each registered task, for a simulation unwinding
-        // what a finished run left behind.
         var cancels: [UInt64: @Sendable () -> Void] = [:]
     }
 
@@ -50,9 +48,6 @@ public enum TaskLedger {
         current.filter { $0.tag == tag }
     }
 
-    /// Cancels every running task registered under `tag`, oldest first.
-    ///
-    /// - Returns: How many were cancelled.
     @discardableResult
     package static func cancelAll(tag: UInt64) -> Int {
         let cancels = state.withLock { state in
@@ -62,8 +57,6 @@ public enum TaskLedger {
         return cancels.count
     }
 
-    /// Starts `operation` as a task registered for as long as it runs.
-    /// Like `Task {}`, the closure inherits the caller's actor.
     static func task<T: Sendable>(
         _ kind: Kind,
         label: String?,
@@ -84,8 +77,6 @@ public enum TaskLedger {
             }
             return await operation()
         }
-        // Not if it has already finished, which would leave the closure
-        // (and the task it holds) registered for good.
         state.withLock { state in
             if state.entries[id] != nil { state.cancels[id] = { task.cancel() } }
         }

@@ -52,24 +52,7 @@ extension String {
     }
 }
 
-/// Turns a partial file nobody recorded into one the downloader resumes: the
-/// resume record it would have written, then the file moved to where it looks.
-///
-/// The caller's word is *belief*, not proof: all of the file is believed to
-/// be the first bytes of the download's file (`synced`), the bytes are made
-/// durable first because the record will vouch for them, and the digest,
-/// computed over them and the rest, is what says at the end whether the
-/// belief was right. Without a digest or a validator there would be nothing
-/// to say so, and the file is left alone.
 enum Adoption {
-    /// Adopts `download.adoption`, if it is offered and there is nothing of
-    /// Stoic's to prefer: no partial file at the download's partial path (or
-    /// one that has no record, when the adoption *is* that file).
-    ///
-    /// Crash order: the file's bytes are synced, the record is written
-    /// (atomically, durably), and only then is the file renamed. A crash
-    /// between the last two leaves a record with no partial file, which the
-    /// next run removes, and the file where it was, for the next run to adopt.
     static func adopt(_ download: Download, disk: Disk, label: String) throws(Stop) {
         guard let adoption = download.adoption else { return }
         let partial = download.partialPath
@@ -78,7 +61,6 @@ enum Adoption {
         do throws(Stop) {
             if adoption.path == partial {
                 guard try disk.exists(partial) else { return }
-                // A record of any kind is Stoic's own account of the file.
                 guard case .missing = try disk.readRecord(download.resumeRecordPath) else { return }
             } else {
                 guard try disk.exists(adoption.path), try !disk.exists(partial) else { return }

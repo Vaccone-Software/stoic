@@ -6,9 +6,6 @@ internal import Glibc
 internal import Musl
 #endif
 #if !canImport(Darwin) && canImport(SwiftOverlayShims)
-// Off Apple platforms the toolchain can attribute `timespec` to the standard
-// library's own shim module, when the kernel's other imports load it before
-// the C library's; member visibility then asks for it by name here.
 internal import SwiftOverlayShims
 #endif
 
@@ -50,13 +47,9 @@ public struct WallClock: Sendable {
     }
 }
 
-/// `CLOCK_REALTIME`, read without Foundation.
 @Sendable
 private func readSystemClock() -> Moment {
     var spec = timespec()
-    // clock_gettime fills the struct whose address it is given, which lives
-    // for the call; with CLOCK_REALTIME it cannot fail on any platform Stoic
-    // supports.
     _ = unsafe clock_gettime(CLOCK_REALTIME, &spec)
     return Moment(sinceEpoch: .seconds(Int64(spec.tv_sec)) + .nanoseconds(Int64(spec.tv_nsec)))
 }

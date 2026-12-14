@@ -100,7 +100,6 @@ struct DictionarySchemaTests {
     }
 
     @Test func keysSwiftCannotTellApartAreRefusedNotMerged() {
-        // JSON keeps "\u00e9" and "e\u0301" apart; a Swift dictionary would not.
         let result = Schema.dictionary(of: .int()).decodeReporting(#"{"\u00e9": 1, "e\u0301": 2, "plain": 3}"#)
         #expect(result.value == nil)
         #expect(result.issues.map(\.code) == [.duplicateKey])
@@ -158,8 +157,6 @@ struct EntryPointTests {
     }
 
     @Test func aStringLiteralIsTextNotAJSONString() throws {
-        // `decode("...") { … }` must mean the text overload, not the
-        // JSONValue one (JSONValue is ExpressibleByStringLiteral).
         let value = try Schema.int().decode("42") { _ in }
         #expect(value == 42)
     }
@@ -190,7 +187,6 @@ struct EntryPointTests {
         let result = Schema.dictionary(of: .int()).decodeReporting(#"{"a":1,"a":2}"#)
         #expect(result.issues.map(\.code) == [.parseError])
         #expect(result.issues[0].parameters["parseCode"] == "duplicate_key")
-        // The parser's options are the caller's to loosen.
         var loose = DecodeOptions.strict
         loose.parse.duplicateKeys = .lastWins
         #expect(Schema.dictionary(of: .int()).decodeReporting(#"{"a":1,"a":2}"#, options: loose).value == ["a": 2])
@@ -223,9 +219,6 @@ struct EntryPointTests {
     }
 
     @Test func positionsOfAThousandIssuesOnOneLongLineCostOnePass() {
-        // A minified response is one line. Each issue's column used to be
-        // found by walking its line, so a thousand issues after a megabyte
-        // cost a thousand megabyte walks: seconds in release, minutes in debug.
         let padding = String(repeating: "a", count: 1_000_000)
         let bad = Array(repeating: "\"x\"", count: 1000).joined(separator: ",")
         let text = #"{"p":""# + padding + #"","v":["# + bad + "]}"
@@ -239,7 +232,6 @@ struct EntryPointTests {
         let elapsed = clock.now - start
         #expect(result.issues.count == 1000)
         #expect(result.issues[999].source?.start.column == 1_000_014 + 4 * 999)
-        // Parsing and one pass take well under a second in a debug build.
         #expect(elapsed < .seconds(5), "\(elapsed)")
     }
 
@@ -255,8 +247,6 @@ struct EntryPointTests {
 
     @Test(.failureMode("design/06", "a decode that succeeds with warnings is asked only for its value"))
     func theValueAloneCannotBeTakenWithoutSayingWhereTheWarningsGo() throws {
-        // A dropped element is a decision; the shortest way to the value
-        // hands it over instead of hiding it.
         let schema = Schema.lossyArray(of: Schema.int())
         var seen: [String] = []
         let value = try schema.decode("[1, \"two\", 3]") { seen.append("\($0.path) \($0.code)") }
@@ -265,7 +255,6 @@ struct EntryPointTests {
         seen = []
         _ = try schema.decodeReporting("[1, \"two\"]").get { seen.append("\($0.code)") }
         #expect(seen == ["dropped_element"])
-        // A failure throws them all, warnings beside the errors.
         #expect(throws: ValidationFailure.self) { try Schema.array(of: Schema.int()).decode("[\"x\"]") { _ in } }
     }
 
@@ -278,8 +267,6 @@ struct EntryPointTests {
 
 @Suite("Lazy schemas")
 struct LazySchemaTests {
-    // A recursive shape without objects: a list whose elements are lists.
-    // `Nested` is a wrapper because Swift will not take `[Self]` as `Self`.
     struct Nested: Sendable, Equatable {
         var children: [Nested]
         static let schema: Schema<[Nested]> = .array(of: Schema.lazy("Nested") { Nested.elementSchema }, .count(...3))

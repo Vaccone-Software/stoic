@@ -1,46 +1,27 @@
 #if STOIC_MACROS
 import SwiftSyntax
 
-/// What the macro can tell about a property's type from how it is spelt.
-///
-/// The macro sees syntax, not types: `Port` might be a typealias of `Int` or a
-/// refined type or a struct, and the macro cannot know which. So it knows the
-/// standard library's spellings, and for any other name it emits `Name.schema`
-/// and lets the compiler say whether that exists. Types it knows cannot have
-/// a schema (a `Date`, a `Set`) it refuses by name, with the reason.
 indirect enum ValueType {
     case bool
     case double
     case string
     case json
-    /// Foundation's leaves, which the library has schemas for.
     case date, url, uuid, data, decimal
-    /// Any fixed-width integer, by name.
     case integer(String)
     case array(ValueType)
     case dictionary(ValueType)
     case optional(ValueType)
-    /// `Secret<Wrapped>`.
     case secret(ValueType)
-    /// Any other name, as written, and whether it names the type being
-    /// declared (so its schema must be reached lazily).
     case named(String, isSelf: Bool)
 
-    /// The fixed-width integers other than `Int`, `Int64` and `UInt64`,
-    /// which have schemas of their own.
     static let otherIntegers: Set<String> = ["Int8", "Int16", "Int32", "UInt", "UInt8", "UInt16", "UInt32"]
 
-    /// What a constraint on the value ends up applying to.
     enum Leaf {
         case number, string, bool, json, named
-        /// A `Decimal`: constraints about numbers reach it.
         case decimal
-        /// A `Date`, `URL`, `UUID` or `Data`, which constraints do not reach.
         case foundation
     }
 
-    /// The innermost value: what `@Range` and `@Length` talk about, through
-    /// optionals, arrays, dictionaries and secrets.
     var leaf: Leaf {
         switch self {
         case .bool: .bool
@@ -54,7 +35,6 @@ indirect enum ValueType {
         }
     }
 
-    /// The value under every optional, array, dictionary and secret.
     var innermost: ValueType {
         switch self {
         case .array(let element), .dictionary(let element), .optional(let element), .secret(let element): element.innermost
@@ -62,8 +42,6 @@ indirect enum ValueType {
         }
     }
 
-    /// The array or dictionary that `@Count` and `@Unique` talk about: the
-    /// outermost one, looking through optionals and secrets.
     var collection: ValueType? {
         switch self {
         case .array, .dictionary: self
@@ -82,7 +60,6 @@ indirect enum ValueType {
         return false
     }
 
-    /// Whether a secret appears at the field's top, so the field is secret.
     var isSecret: Bool {
         switch self {
         case .secret: true
@@ -92,14 +69,11 @@ indirect enum ValueType {
     }
 }
 
-/// Why a type cannot be a field, in words.
 struct UnsupportedType: Error {
     var node: Syntax
     var reason: String
 }
 
-/// Types the standard library or Foundation has, that have no schema, and
-/// what to use instead.
 private let knownUnsupported: [String: String] = [
     "Float": "use `Double`",
     "Float16": "use `Double`",
@@ -111,16 +85,11 @@ private let knownUnsupported: [String: String] = [
     "AnyObject": "use `JSONValue` for a value of unknown shape",
 ]
 
-/// Reads a type annotation.
-///
-/// - Parameter enclosing: the name of the type being declared.
 func classify(_ type: TypeSyntax, enclosing: String) throws(UnsupportedType) -> ValueType {
     if let identifier = type.as(IdentifierTypeSyntax.self) {
         return try classify(name: identifier.name.text, arguments: identifier.genericArgumentClause, whole: type, enclosing: enclosing)
     }
     if let member = type.as(MemberTypeSyntax.self) {
-        // `Swift.String` is `String` and `Foundation.Date` is `Date`; anything else qualified is a name to
-        // be resolved by the compiler.
         if let base = member.baseType.as(IdentifierTypeSyntax.self), base.name.text == "Swift" || base.name.text == "Foundation" {
             return try classify(name: member.name.text, arguments: member.genericArgumentClause, whole: type, enclosing: enclosing)
         }

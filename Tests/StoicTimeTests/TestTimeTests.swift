@@ -5,15 +5,11 @@ import Testing
 
 @Suite("Time under test")
 struct TestTimeTests {
-    /// The wall clock is the test clock's: `Moment.now` and today move when
-    /// the test moves time, and only then.
     @Test(.failureMode("design/26", "a test advances its clock"))
     func advancingTheTestClockMovesNowAndToday() async throws {
         let clock = TestClock()
         try await onTestTime(clock: clock) { () async throws in
             #expect(Moment.now == Zones.moment("2026-01-01T00:00:00Z"))
-            // 19:00 on New Year's Eve in New York; already New Year's Day in
-            // Kolkata.
             #expect(try PlainDate.today(in: Zones.newYork) == Zones.date(2025, 12, 31))
             #expect(try PlainDate.today(in: Zones.kolkata) == Zones.date(2026, 1, 1))
             #expect(try PlainDate.today(in: .device) == Zones.date(2025, 12, 31), "the scripted device is in New York")

@@ -73,15 +73,12 @@ struct ChannelTests {
         #expect(received == [1])
     }
 
-    /// A cancellation that is already there when the sender goes to wait ends
-    /// the wait at once, with the element unsent, and leaves nothing behind
-    /// for the senders after it.
     @Test(.timeLimit(.minutes(1))) func aSenderCancelledBeforeItWaitsSendsNothing() async throws {
         let channel = Channel<Int>(capacity: 1, label: "precancel")
         try await channel.send(1)
         let gate = AsyncGate()
         let sender = Task {
-            await gate.wait()   // ignores cancellation, so the task is cancelled before it sends
+            await gate.wait()
             try await channel.send(2)
         }
         sender.cancel()
@@ -173,13 +170,6 @@ struct ChannelTests {
 
 @Suite("Channel: delivery racing cancellation")
 struct ChannelCancellationRaceTests {
-    /// Runs `round` in a loop on its own task for `duration`, and reports
-    /// whether progress stalled: a deadlock shows as a counter that stops
-    /// *and stays stopped*. A single quiet window proves nothing: under a
-    /// loaded machine (the whole suite, repeated) the pool can starve these
-    /// busy loops for a quarter of a second at a time. So a stall is no
-    /// progress for `patience` straight, long enough for any starvation to
-    /// pass and a real deadlock (which never recovers) to be certain.
     func runsWithoutStalling(
         for duration: Duration,
         patience: Duration = .seconds(5),
@@ -200,8 +190,6 @@ struct ChannelCancellationRaceTests {
         var last = -1
         var lastProgress = clock.now
         var stalled = false
-        // Done once `duration` has passed and progress was seen after it: a
-        // deadlock that began late in the run is still caught.
         while true {
             try? await clock.sleep(for: .milliseconds(50))
             let now = rounds.value
@@ -219,9 +207,6 @@ struct ChannelCancellationRaceTests {
         return !stalled
     }
 
-    /// Regression: resuming a receiver while holding the channel's lock
-    /// deadlocked against that receiver's cancellation handler within a
-    /// second, every run.
     @Test(.timeLimit(.minutes(1))) func receiversCancelledMidDeliveryNeverDeadlock() async {
         let channel = Channel<Int>(capacity: 1, label: "race")
         let ok = await runsWithoutStalling(for: .seconds(2), {

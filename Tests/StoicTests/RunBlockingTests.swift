@@ -5,16 +5,12 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// Runs `body` on a thread of its own, outside any task, the way a Dispatch
-/// queue or `main` calls a blocking bridge, and returns what it returned.
 func onAThread<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
     await withCheckedContinuation { continuation in
         Thread { continuation.resume(returning: body()) }.start()
     }
 }
 
-/// A task executor that runs nothing until it is released: the cooperative
-/// pool with no thread to give.
 final class StalledExecutor: TaskExecutor, Sendable {
     private struct State {
         var held: [UnownedJob] = []
@@ -34,7 +30,6 @@ final class StalledExecutor: TaskExecutor, Sendable {
         if runNow { run(job) }
     }
 
-    /// Runs every job held so far, and every job after at once.
     func release() {
         let held = state.withLock { state -> [UnownedJob] in
             state.released = true
@@ -48,8 +43,6 @@ final class StalledExecutor: TaskExecutor, Sendable {
 
     private func run(_ job: UnownedJob) {
         let executor = unsafe asUnownedTaskExecutor()
-        // unsafe: each job is run exactly once, on this executor, as the
-        // runtime requires of every executor.
         queue.async { unsafe job.runSynchronously(on: executor) }
     }
 }
@@ -107,7 +100,7 @@ struct RunBlockingTests {
                 }
             }
         }
-        await clock.waitForSleepers(count: 2)   // the deadline's timer, and the work's sleep
+        await clock.waitForSleepers(count: 2)
         await clock.advance(by: .seconds(2))
         let answer = try await caller.value.get()
         #expect(answer == "cancelled by deadline")
@@ -143,7 +136,6 @@ struct RunBlockingTests {
         #expect(AbandonedWork.current.contains { $0.label == label }, "its task keeps the label's place")
         #expect(stalled.heldCount == 1)
 
-        // The pool comes back: the caller was told the work did not run, so it does not.
         stalled.release()
         #expect(await eventually { !AbandonedWork.current.contains { $0.label == label } })
         #expect(!ran.value)
@@ -159,10 +151,8 @@ struct RunBlockingTests {
         let finish = TestGate()
         let label = Self.uniqueLabel("test.deaf")
         let fake = TestBlockingClock()
-        // Made-up time that moves only once the work has begun, so the thread
-        // gives up on work that is running, not on work not yet started.
         let clock = BlockingClock(now: { fake.elapsed }, pause: { duration in
-            while !began.value { usleep(1000) }   // bounded by the test's time limit
+            while !began.value { usleep(1000) }
             fake.advance(by: duration)
         })
         let outcome = await onAThread {
@@ -170,7 +160,7 @@ struct RunBlockingTests {
                 Result { () throws(PolicyError<Never>) -> Int in
                     try runBlocking(timeout: .seconds(1), label: label, clock: clock) {
                         began.mutate { $0 = true }
-                        await finish.wait()   // ignores cancellation
+                        await finish.wait()
                         cause.mutate { $0 = CancellationCause.current }
                         return 1
                     }
@@ -277,7 +267,6 @@ struct RunBlockingTests {
         #expect(reported.first?.label == "test.on-pool")
     }
 
-    /// `main` running a command-line verb: the main thread is not the pool's.
     @Test(.timeLimit(.minutes(1))) @MainActor
     func theMainThreadMayWaitAndIsNotReported() throws {
         let events = RecordingInstrumentation()
@@ -288,7 +277,6 @@ struct RunBlockingTests {
         #expect(events.events(named: "blocking.in_task").isEmpty)
     }
 
-    /// The work of one thread, given the deadline of the caller above it.
     @Test(.timeLimit(.minutes(1)))
     func anEnclosingDeadlineNarrowsTheTimeout() async {
         let clock = TestClock()

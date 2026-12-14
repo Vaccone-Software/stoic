@@ -8,7 +8,6 @@ import Testing
 
 @testable import StoicMacrosPlugin
 
-/// Every macro the plugin provides, as the expander needs to know them.
 let allMacros: [String: MacroSpec] = [
     "Schema": MacroSpec(type: SchemaMacro.self, conformances: ["Schematic", "CaseIterable"]),
     "Refined": MacroSpec(type: RefinedMacro.self, conformances: ["Refinement", "ClampableRefinement"]),
@@ -36,7 +35,6 @@ let allMacros: [String: MacroSpec] = [
     "Unique": MacroSpec(type: UniqueMacro.self),
 ]
 
-/// A diagnostic at a line and column of the source passed to ``expand``.
 func problem(
     _ message: String, _ line: Int, _ column: Int, _ severity: DiagnosticSeverity = .error,
     fixIts: [String] = []
@@ -45,13 +43,8 @@ func problem(
         message: message, line: line, column: column, severity: severity, fixIts: fixIts.map { FixItSpec(message: $0) })
 }
 
-/// Set `STOIC_RECORD=1` to have a mismatching expansion print what it
-/// expanded to, instead of only the difference, to update an expectation.
 let recording = unsafe getenv("STOIC_RECORD") != nil
 
-/// Expands `source` and compares the result with `expanded` (and the
-/// diagnostics with `diagnostics`), recording each difference as a Swift
-/// Testing issue at the caller's line.
 func expand(
     _ source: String,
     diagnostics: [DiagnosticSpec] = [],
@@ -74,7 +67,6 @@ func expand(
                 print("RECORDDIAG \(filePath):\(line)\n\(failure.message)\nENDRECORD")
             }
             if expanded.isEmpty || recording, let range = failure.message.firstRange(of: "Actual expanded source:\n") {
-                // Recording mode: an empty expectation prints what to put there.
                 print("RECORD \(filePath):\(line)\n\(failure.message[range.upperBound...])\nENDRECORD")
             }
             Issue.record(Comment(rawValue: failure.message), sourceLocation: sourceLocation)

@@ -153,8 +153,6 @@ public struct AtomicFile: Sendable {
         self.options = options
     }
 
-    // MARK: Writing
-
     /// Replaces the file at `path` with `bytes`, durably and atomically.
     ///
     /// - Parameters:
@@ -165,34 +163,24 @@ public struct AtomicFile: Sendable {
     public func write(_ bytes: [UInt8], to requested: String, options override: Options? = nil) throws(StoreError) {
         let options = override ?? options
         let fileSystem = fileSystem
-        // Everything below happens beside the real file: the temporary, the
-        // previous generation and the directory sync. Renaming over a link
-        // would replace the link and leave its target as it was.
         let path = try resolvingLinks(requested)
         let image = options.envelope ? Envelope.seal(bytes) : bytes
         let directory = StorePath.directory(of: path)
         let temporary = path + ".tmp"
 
         if options.checksFreeSpace {
-            // A volume that cannot say how much room it has is not a reason to refuse.
             let free: UInt64? = try? fileSystem.freeSpace(at: directory)
             if let free, free < UInt64(image.count) {
                 throw StoreError(kind: .diskFull, operation: "preflight", path: path, detail: "\(image.count) bytes needed, \(free) free")
             }
         }
 
-        // A temporary left by a crash is ours (one writer per path): remove it
-        // so the exclusive create below cannot trip on it.
         if try fileSystem.exists(temporary) {
             try fileSystem.remove(temporary)
             StoreEvents.record(Event("store.temp_removed", level: .info, fields: [.init("path", .string(temporary))]))
         }
 
         do throws(StoreError) {
-            // The replacement is as private as what it replaces; a new file
-            // gets the mode the caller asked for. Set before a byte is
-            // written, so a secret is never in a file more open than it
-            // should be, even for an instant.
             let mode = try fileSystem.permissions(of: path) ?? options.newFileMode ?? fileSystem.newFileMode
             let file = try fileSystem.open(temporary, mode: .createExclusive)
             do throws(StoreError) {
@@ -217,20 +205,14 @@ public struct AtomicFile: Sendable {
                 if try isIntact(path, options: options) {
                     try fileSystem.rename(from: path, to: path + ".previous")
                 } else {
-                    // Demoting a corrupt file would replace a good previous
-                    // generation with garbage.
                     quarantine(path, reason: "corrupt when about to be replaced", options: options)
                 }
             }
             try fileSystem.rename(from: temporary, to: path)
         } catch {
-            // If the old file was already demoted, `read` finds it as the
-            // previous generation: the old contents are still what is read.
             removeQuietly(temporary)
             throw error
         }
-        // From here the new bytes are what every reader sees. A failure now
-        // is not "nothing changed", and must not be reported as if it were.
         guard options.durability == .full else { return }
         do throws(StoreError) {
             try fileSystem.syncDirectory(directory)
@@ -239,7 +221,6 @@ public struct AtomicFile: Sendable {
         }
     }
 
-    /// The error for a change that was made but could not be made durable.
     static func durabilityUnknown(_ error: StoreError, path: String) -> StoreError {
         StoreError(
             kind: .durabilityUnknown, operation: error.operation, path: path, errnoValue: error.errnoValue,
@@ -302,11 +283,8 @@ public struct AtomicFile: Sendable {
         do throws(StoreError) {
             try syncParents()
         } catch {
-            // The swap is done and a retry would swap the old item back. The
-            // old item stays at `staged`, as after a failed removal.
             throw Self.durabilityUnknown(error, path: destination)
         }
-        // The new item is in place and durable. What is left is the old one.
         do throws(StoreError) {
             try fileSystem.removeTree(staged)
             try fileSystem.syncDirectory(stagedDirectory)
@@ -316,8 +294,6 @@ public struct AtomicFile: Sendable {
             ]))
         }
     }
-
-    // MARK: Reading
 
     /// The bytes last written to `path`, or the generation before if the
     /// latest is gone or corrupt; `nil` if nothing was ever written.
@@ -367,15 +343,11 @@ public struct AtomicFile: Sendable {
                 else { problem = (problem.map { $0 + "; " } ?? "") + "previous corrupt: \(reason)" }
             }
         }
-        // Nothing usable. If every candidate was merely absent there is no
-        // saved file at all; a candidate that was corrupt was quarantined.
         if let problem, problem != "missing" {
             throw StoreError(kind: .corrupt, operation: "read", path: path, detail: problem)
         }
         return nil
     }
-
-    // MARK: Helpers
 
     /// The file `path` stands for: itself, or, if it is a symbolic link, the
     /// file the chain of links leads to. This is the path `write` and `read`
@@ -385,10 +357,6 @@ public struct AtomicFile: Sendable {
         try resolvingLinks(path)
     }
 
-    /// `path`, if it is a symbolic link, replaced by the file it leads to
-    /// (through a chain of links, a relative link being relative to its own
-    /// directory). A link to nothing resolves to where the file would be:
-    /// the write creates it there, as `>` through a dangling link does.
     func resolvingLinks(_ path: String) throws(StoreError) -> String {
         var current = path
         for _ in 0..<Self.maxLinkDepth {
@@ -419,7 +387,6 @@ public struct AtomicFile: Sendable {
         return .valid(payload)
     }
 
-    /// Whether `path` holds a file the reader would accept (envelope only).
     private func isIntact(_ path: String, options: Options) throws(StoreError) -> Bool {
         guard options.envelope else { return true }
         let raw: [UInt8]
@@ -432,9 +399,6 @@ public struct AtomicFile: Sendable {
         return false
     }
 
-    /// Renames a corrupt file to `<path>.corrupt-N` and prunes old ones. A
-    /// quarantine that cannot be carried out (a read-only volume) is reported
-    /// and does not stop the read: the fallback copy is still good.
     func quarantine(_ path: String, reason: String, options: Options) {
         let directory = StorePath.directory(of: path)
         let prefix = StorePath.name(of: path) + ".corrupt-"

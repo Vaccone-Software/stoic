@@ -4,14 +4,8 @@ import StoicFoundation
 import StoicTesting
 import Testing
 
-/// Foundation's bridged errors reach an `any Error` as their `NSError` on
-/// Apple platforms (a real URLSession failure is an `NSURLError`), where a
-/// cast to `Retryable` fails. These suites classify them only through an
-/// `any Error`, the way a retry, a breaker and `perform` see them.
 @Suite("Bridged platform errors")
 struct BridgedErrorTests {
-    /// How many attempts `classifier` makes at an operation that always
-    /// throws `error`, which the operation holds only as an `any Error`.
     static func attempts(_ classifier: RetryClassifier<any Error>, failingWith error: any Error) async -> Int {
         let attempts = SendableCounter()
         await #expect(throws: (any Error).self) {
@@ -25,8 +19,6 @@ struct BridgedErrorTests {
         return attempts.value
     }
 
-    /// The attempts a `.notRepeatable` operation makes at a call that always
-    /// throws `error` untyped, and what it then knows of the backend's side.
     static func send(failingWith error: any Error & Sendable) async throws -> (attempts: Int, outcome: OperationError<any Error>.Outcome) {
         let operation = Backend.remote("bridged.\(UUID().uuidString)").notRepeatable("send")
         let run = try await simulate(seed: 1, faults: .none, schedule: .uniform) { _ in
@@ -71,7 +63,6 @@ struct BridgedErrorTests {
         let unknown: any Error = NSError(domain: "com.example.backend", code: NSURLErrorServerCertificateUntrusted)
         #expect(await Self.attempts(.standard, failingWith: unknown) == 3, "retried: nothing says it is permanent")
         #expect(await Self.attempts(.transientOnly, failingWith: unknown) == 1, "not retried: nothing says it is transient")
-        // The code is a URLError's, the domain is not: it is not one.
         let lookalike = NSError(domain: "com.example.backend", code: NSURLErrorCannotFindHost)
         let sent = try await Self.send(failingWith: lookalike)
         #expect(sent.attempts == 1)

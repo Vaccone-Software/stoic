@@ -6,12 +6,8 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// The service's side (design/25): answering, refusing, the watchdog, idle
-/// exit.
 @Suite("XPC host")
 struct XPCHostTests {
-    // MARK: Answers and refusals
-
     @Test(.failureMode("design/25", "a handler throws its declared failure"))
     func aDeclaredFailureArrivesTypedAndIsNotRepeated() async throws {
         try await withRig { (rig) async throws in
@@ -94,23 +90,16 @@ struct XPCHostTests {
         }
     }
 
-    // MARK: Exiting
-
     @Test(.failureMode("design/25", "a request reaches a run that has decided to exit"))
     func aRequestToAnExitingRunIsRefusedAndResent() async throws {
         try await withRig(
             policy: XPCPeerPolicy(endGrace: .seconds(10)), host: XPCHostPolicy(idleExit: .seconds(10)), exitLag: .seconds(5)
         ) { (rig) async throws in
             _ = try await rig.peer.call(Probe.echo, "first")
-            // Long enough that the next run, started within the advances
-            // below, is not idle-exiting too.
             await rig.advance(by: .seconds(10))
             await eventually { rig.events.count("xpc.idle_exit") == 1 }
-            // The process lingers for its exit lag; the peer still thinks it live.
             let call = rig.start(Probe.echo, "second")
             await rig.passBackoff(after: 1)
-            // To the exit, and short of the second attempt's own timeout
-            // (5 s, from t = 11): a timeout there would repeat the read.
             await rig.advance(by: .seconds(4))
             #expect(try await call.value == "second")
             #expect(rig.control.count("echo") == 2, "the refused request never ran in the exiting process")
@@ -129,7 +118,6 @@ struct XPCHostTests {
             await eventually { rig.control.count("slow") == 1 }
             await rig.advance(by: .seconds(2))
             _ = await rig.failure(of: call, Never.self)
-            // The handler's budget was two seconds; the grace is one.
             await rig.advance(by: .seconds(1))
             await eventually { rig.service.exits == [1] }
             let watchdog = try #require(rig.events.events(named: "xpc.watchdog_exit").first)
@@ -146,8 +134,6 @@ struct XPCHostTests {
             await rig.advance(by: .seconds(10))
             await eventually { rig.service.exits == [0] }
             #expect(rig.events.count("xpc.idle_exit") == 1)
-            // The run's end is reported after the peer lets go of it: wait for
-            // the report, not the phase.
             await eventually { rig.events.count("xpc.run_lost") == 1 }
             #expect(rig.events.events(named: "xpc.run_lost").first?.level == .notice, "nothing was in flight")
             #expect(try await rig.peer.call(Probe.echo, "second") == "second")
@@ -199,7 +185,6 @@ struct XPCHostTests {
     }
 }
 
-/// A value set once from a callback.
 final class Box<Value: Sendable>: Sendable {
     private let state = Mutex<Value?>(nil)
 

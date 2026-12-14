@@ -18,8 +18,6 @@ public struct KeyID: Sendable, Hashable, CustomStringConvertible {
 
     private init(exactly bytes: [UInt8]) { self.bytes = bytes }
 
-    /// A fresh identifier, from the same system source as the keys
-    /// (swift-crypto's `SymmetricKey`), never from Stoic's ambient randomness.
     static func random() -> KeyID {
         let source = SymmetricKey(size: .bits128)
         return KeyID(exactly: unsafe source.withUnsafeBytes { unsafe Array($0) })

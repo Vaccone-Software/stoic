@@ -111,60 +111,26 @@ public struct ZoneRulesSweep: Sendable, Hashable, Codable {
     }
 }
 
-/// `ZoneRulesSweep`'s implementation, not deprecated so that its tests compile
-/// without warnings while the public type stays for this release.
 struct VersionSweep: Sendable, Hashable, Codable {
-    /// The version of the rules the last completed sweep ran under; `nil`
-    /// before the first.
     private(set) var lastSweptVersion: String?
 
     init(lastSweptVersion: String? = nil) {
         self.lastSweptVersion = lastSweptVersion
     }
 
-    /// Whether the rules in force are of another version than the last
-    /// sweep's, so ``run(now:resolving:values:apply:)`` would sweep.
     var isDue: Bool {
         let version = ZoneRules.current.version
-        // A version that cannot be read is unknown, not unchanged.
         return version.isEmpty || lastSweptVersion != version
     }
 
-    /// What one sweep did.
     struct Report: Sendable, Hashable {
-        /// The version swept under before; `nil` on the first sweep.
         let previousVersion: String?
-        /// The version swept under now.
         let version: String
-        /// How many values the app gave.
         let given: Int
-        /// How many were future values whose instant changed, and were
-        /// handed to `apply`.
         let moved: Int
-        /// How many could not be resolved under the new rules (a zone they
-        /// do not know, or a gap under ``Disambiguation/reject``), and were
-        /// left as they were.
         let unresolved: Int
     }
 
-    /// If the zone rules in force are of another version than the last
-    /// sweep's, refreshes the stale ones among the app's values and hands
-    /// them to `apply`, once; then records the version.
-    ///
-    /// - Parameters:
-    ///   - now: Values at or before it are final, and never moved.
-    ///   - resolving: A policy for every value, overriding each value's
-    ///     own; `nil`, the default, refreshes each by the policy it was made
-    ///     with (``ZonedDateTime/refreshed(now:resolving:)``).
-    ///   - values: The app's zoned values, by any key it can find them by
-    ///     again. Asked only when the version changed.
-    ///   - apply: Receives the refreshed values that moved, by key, to store
-    ///     (and, if the app wishes, to tell people about). Not called when
-    ///     nothing moved.
-    /// - Returns: What the sweep did, or `nil` if the version was the one
-    ///   last swept, and nothing was asked or done.
-    /// - Throws: Whatever `values` or `apply` throws; the version is then
-    ///   not recorded.
     @discardableResult
     mutating func run<Key: Hashable & Sendable, Failure: Error>(
         now: Moment = .now,
@@ -182,8 +148,6 @@ struct VersionSweep: Sendable, Hashable, Codable {
                 guard try value.isStale(now: now) else { continue }
                 moved[key] = try value.refreshed(now: now, resolving: resolving)
             } catch {
-                // Left as it was, and counted: one zone these rules do not
-                // know must not hold up every other value.
                 unresolved += 1
             }
         }

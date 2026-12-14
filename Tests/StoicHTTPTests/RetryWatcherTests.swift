@@ -4,10 +4,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// The watcher the client puts in front of a retry's events to learn why the
-/// retry stopped: `retry` rethrows the last error whatever the reason, so the
-/// events are the only place that says a budget was spent or a wait would have
-/// outlasted the deadline.
 @Suite("Retry watcher")
 struct RetryWatcherTests {
     static let label = "http api.example.com"
@@ -61,7 +57,6 @@ struct RetryWatcherTests {
         let (watcher, _) = Self.watcher()
         let events = [Self.budgetExhausted(), Self.deadlineSkip(.seconds(2))]
         for event in budgetFirst ? events : events.reversed() { watcher.record(event) }
-        // The client reports a retry that gave both reasons as a spent budget.
         #expect(watcher.stopReason == .budgetExhausted)
     }
 

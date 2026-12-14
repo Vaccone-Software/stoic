@@ -81,14 +81,10 @@ public final class ProcessLedger: Sendable {
         if removed { save(recorder) }
     }
 
-    // MARK: The file
-
     private var path: String {
         directory + "/\(ProcessIdentity.own.pid)-\(ProcessIdentity.own.started).ledger"
     }
 
-    /// Writes are one at a time, each the entries as they are when it runs,
-    /// so the last write is always the latest state.
     private func save(_ recorder: Recorder) {
         writes.withLock { _ in
             let current = entries.withLock { $0 }
@@ -106,7 +102,6 @@ public final class ProcessLedger: Sendable {
         }
     }
 
-    /// Nil when written, else the errno.
     private static func replace(_ path: String, with bytes: [UInt8], directory: String) -> Int32? {
         _ = unsafe mkdir(directory, 0o700)
         let temporary = path + ".tmp"

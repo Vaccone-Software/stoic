@@ -5,13 +5,8 @@ import StoicTesting
 import StoicTime
 import Testing
 
-/// The time text released builds wrote, read by this one (design/32, design/26):
-/// the fixtures in Compatibility/, each recorded by the release in its
-/// folder's name, with that release's own code, on the scripted rules of
-/// `Zones.rules()`.
 @Suite("Time text: what released builds wrote")
 struct TimeCompatibilityTests {
-    /// What a fixture named `name` must read as.
     static func verify<Value: Equatable & Sendable>(_ named: [String: Value]) -> @Sendable (CompatibilityFixture, Value) -> [String] {
         { fixture, value in
             guard let expected = named[fixture.name] else { return ["no value is named \"\(fixture.name)\""] }
@@ -50,8 +45,6 @@ struct TimeCompatibilityTests {
 
     @Test func aZonedDateTimeReadsAsTheReleaseWroteIt() async throws {
         try await onTestTime {
-            // The values the fixtures hold, by name: a summer time, a zone
-            // with a half-hour offset, and a wall time in a spring-forward gap.
             let summer = try ZonedDateTime(Zones.date(2027, 6, 1), Zones.time(9, 0), in: Zones.newYork)
             let kolkata = try ZonedDateTime(Zones.date(2027, 3, 1), Zones.time(10, 30), in: Zones.kolkata)
             let gap = try ZonedDateTime(Zones.local(2027, 3, 14, 2, 30), in: Zones.newYork)

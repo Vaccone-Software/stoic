@@ -6,15 +6,11 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// What a file a person edits may contain, which is written in one place
-/// (`HandEditedOptions`) and checked here, row by row.
 @Suite("Settings store: the dialect of a hand-edited file")
 struct DialectTests {
     static let repeated = "{\n  \"version\": 2,\n  \"speed\": 700,\n  \"lode\": \"beta\",\n  \"speed\": 900\n}\n"
 
     static let refusing = SettingsStore<LodePrefs>.Options(handEdited: HandEditedOptions(duplicateKeys: .refused))
-
-    // MARK: Repeated keys, accepted
 
     @Test(.failureMode("design/18", "a hand-edited file says a key more than once"))
     func theLastValueIsUsedAndTheRepeatIsAWarningWithBothPlacesAndWhatTheNextUpdateDoes() async throws {
@@ -97,8 +93,6 @@ struct DialectTests {
         #expect(settings.value.speed == 700)
     }
 
-    // MARK: Repeated keys, refused
-
     @Test(.failureMode("design/18", "a hand-edited file says a key more than once and repeats are refused"))
     func refusedARepeatIsAProblemAtTheRepeatAndTheFileIsLeftAlone() async throws {
         let disk = try HandEditedTests.disk()
@@ -132,8 +126,6 @@ struct DialectTests {
         #expect(settings.value.speed == 900)
         #expect(events.events(named: "settings.repeated_keys").isEmpty, "a refusal is the problem's event, not this one")
     }
-
-    // MARK: The dialect, in one place
 
     @Test func theDefaultsAreWrittenDownAndTheParseOptionsAreTheSameThingAsCode() {
         let defaults = HandEditedOptions()
@@ -193,8 +185,6 @@ struct DialectTests {
             #expect(settings.fileProblem?.parseCode == code, "\(text)")
         }
     }
-
-    // MARK: A table at the top
 
     @Test(.failureMode("design/18", "a hand-edited file's top level is not what the schema reads"))
     func aTopLevelThatIsNotAnObjectIsAProblemWithAClearIssueUnderJSONObject() throws {

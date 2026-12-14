@@ -7,13 +7,10 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// The watcher on a simulated disk, whose handler is called by the writer
-/// that changed the file, and a test clock: nothing waits for real time.
 @Suite("Settings store: watching the file")
 struct SettingsWatchTests {
     static let path = HandEditedTests.path
 
-    /// An editor that saved by rename: the file as it now is.
     static func edit(_ speed: Int, on disk: SimulatedFileSystem) throws {
         try HandEditedTests.place(#"{"version": 2, "speed": \#(speed)}"#, on: disk)
     }
@@ -34,17 +31,16 @@ struct SettingsWatchTests {
             let watch = try settings.watch(debounce: .milliseconds(300))
             let baseline = disk.readCount
 
-            // An editor saving in steps, over 200 ms of virtual time.
             for step in 1...5 {
                 try Self.edit(700 + step, on: base)
-                if step == 1 { await clock.waitForSleepers(count: 1) }   // the watcher noticed, and waits
+                if step == 1 { await clock.waitForSleepers(count: 1) }
                 if step < 5 { await clock.advance(by: .milliseconds(50)) }
             }
             #expect(disk.readCount == baseline, "nothing has been read yet")
             #expect(settings.value.speed == 700)
 
-            await clock.advance(by: .milliseconds(100))   // 300 ms since the first change, 100 since the last
-            await clock.waitForSleepers(count: 1)         // it looked again, and waits for the rest of the quiet
+            await clock.advance(by: .milliseconds(100))
+            await clock.waitForSleepers(count: 1)
             #expect(disk.readCount == baseline)
             await clock.advance(by: .milliseconds(199))
             #expect(disk.readCount == baseline, "one millisecond short of the quiet")
@@ -89,7 +85,7 @@ struct SettingsWatchTests {
             let loads = events.events(named: "settings.loaded").count
             await clock.waitForSleepers(count: 1)
             await clock.advance(by: .milliseconds(300))
-            while disk.readCount == baseline { await Task.yield() }   // the reload ran, and read the file
+            while disk.readCount == baseline { await Task.yield() }
             #expect(settings.value.speed == 800)
             #expect(events.events(named: "settings.reloaded").isEmpty, "and published nothing")
             #expect(events.events(named: "settings.loaded").count == loads)
@@ -131,15 +127,15 @@ struct SettingsWatchTests {
             let stopped = try settings.watch()
             let dropped = try settings.watch()
             stopped.stop()
-            stopped.stop()   // harmless twice
+            stopped.stop()
             _ = dropped
             let baseline = disk.readCount
             do {
                 let transient = try settings.watch()
                 _ = transient
-            }   // dropped: ends with its last reference
+            }
             try Self.edit(900, on: base)
-            await clock.waitForSleepers(count: 1)   // the one watch still running
+            await clock.waitForSleepers(count: 1)
             await clock.advance(by: .milliseconds(300))
             await waitUntil(settings) { settings.value.speed == 900 }
             #expect(disk.readCount == baseline + 1, "reloaded once, by the one watch that was left")
@@ -175,9 +171,6 @@ struct SettingsWatchTests {
     }
 }
 
-/// The real file system: kqueue on Apple platforms, inotify on Linux. Each
-/// step waits on the store's own value (observation), with no fixed sleep and
-/// the test's time limit as the only bound.
 @Suite("Settings store: watching the file (real file system)")
 struct RealSettingsWatchTests {
     @Test(.failureMode("design/18", "the hand-edited file is edited while the app runs"), .timeLimit(.minutes(1)))
@@ -191,26 +184,20 @@ struct RealSettingsWatchTests {
         #expect(settings.source == .defaults(.missing))
         let watch = try settings.watch(debounce: .milliseconds(20))
 
-        // The file is created by something that is not the store.
         try #"{"version": 2, "speed": 700}"#.write(toFile: path, atomically: false, encoding: .utf8)
         await waitUntil(settings) { settings.value.speed == 700 }
 
-        // An editor that truncates and writes in place.
         try "{\n  // by hand\n  \"version\": 2,\n  \"speed\": 800\n}\n".write(toFile: path, atomically: false, encoding: .utf8)
         await waitUntil(settings) { settings.value.speed == 800 }
 
-        // An editor that writes a new file and renames it over the old.
         try #"{"version": 2, "speed": 900}"#.write(toFile: path, atomically: true, encoding: .utf8)
         await waitUntil(settings) { settings.value.speed == 900 }
 
-        // The store's own update replaces the file too; the watch follows it,
-        // and the next edit is still seen.
         try settings.update { $0.lode = "mine" }
         try #"{"version": 2, "speed": 1000, "lode": "mine"}"#.write(toFile: path, atomically: false, encoding: .utf8)
         await waitUntil(settings) { settings.value.speed == 1000 }
         #expect(settings.value.lode == "mine")
 
-        // Garbage is a problem, and fixing it clears it.
         try "{ nope".write(toFile: path, atomically: false, encoding: .utf8)
         await waitUntil(settings) { settings.fileProblem != nil }
         #expect(settings.value.speed == 1000)

@@ -10,7 +10,6 @@ final class SendableBox<Value: Sendable>: Sendable {
     func mutate(_ body: (inout Value) -> Void) { storage.withLock { body(&$0) } }
 }
 
-/// A one-shot gate that ignores cancellation: models work that cannot be interrupted.
 final class Gate: Sendable {
     private let state = SendableBox<(open: Bool, waiters: [CheckedContinuation<Void, Never>])>((false, []))
 

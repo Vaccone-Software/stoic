@@ -22,23 +22,16 @@ struct SealedJournalTests {
         try SealedJournal.open(at: path, context: context, keyring: ring, fileSystem: disk)
     }
 
-    /// What a replay stands for, snapshot first: the folded items (joined by
-    /// `|`) and the records after them.
     static func items(_ replay: SealedJournal.Replay) -> [String] {
         (replay.snapshot.map { text($0.bytes).split(separator: "|").map(String.init) } ?? []) + replay.records.map { text($0.bytes) }
     }
 
     static func fold(_ replay: SealedJournal.Replay) -> [UInt8] { bytes(items(replay).joined(separator: "|")) }
 
-    /// The log as the journal underneath stores it: each record's sealed
-    /// bytes, by sequence.
     static func storedRecords(_ disk: SimulatedFileSystem) throws -> [(sequence: UInt64, bytes: [UInt8])] {
         try Journal.readOnlyReplay(at: path, fileSystem: disk).replay.records.map { ($0.sequence, $0.bytes) }
     }
 
-    /// Replaces the log with these records, each framed validly: an attacker
-    /// who edits sealed bytes and fixes the checksums, which the journal's CRC
-    /// does nothing against and the seal must.
     static func rewriteLog(_ disk: SimulatedFileSystem, _ records: [(sequence: UInt64, bytes: [UInt8])]) throws {
         let image = records.flatMap { Journal.frame($0.bytes, sequence: $0.sequence) }
         let file = try disk.open(path, mode: .readWrite)
@@ -47,8 +40,6 @@ struct SealedJournalTests {
         try disk.fullSync(file)
         try disk.close(file)
     }
-
-    // MARK: Round trip
 
     @Test(.failureMode("design/24", "records are appended and replayed"))
     func recordsRoundTripAndTheFileHoldsNoPlaintext() throws {
@@ -106,8 +97,6 @@ struct SealedJournalTests {
         #expect(journal.lastSequence == 1)
     }
 
-    // MARK: Torn tail
-
     @Test(.failureMode("design/24", "a sealed journal has a torn tail"), arguments: [3, 12, 17, 30, 60])
     func aTornTailIsCutAtOpenAndTheRecordsBeforeItOpen(cutAt: Int) throws {
         let disk = try Self.disk()
@@ -130,8 +119,6 @@ struct SealedJournalTests {
         #expect(try journal.append(bytes("third")) == 2)
     }
 
-    // MARK: A record that fails does not hide the others
-
     @Test(.failureMode("design/24", "a record in the middle of a sealed journal is altered"))
     func oneTamperedRecordIsReportedWithItsSequenceAndTheOthersAreReturned() throws {
         let disk = try Self.disk()
@@ -140,7 +127,7 @@ struct SealedJournalTests {
         for index in 1...5 { try journal.append(bytes("record-\(index)")) }
         try journal.close()
         var stored = try Self.storedRecords(disk)
-        stored[2].bytes[40] ^= 0x01        // inside record 3's ciphertext; the frame is rewritten with a valid checksum
+        stored[2].bytes[40] ^= 0x01
         try Self.rewriteLog(disk, stored)
 
         journal = try Self.open(disk, ring)
@@ -161,7 +148,6 @@ struct SealedJournalTests {
         try journal.close()
         let stored = try Self.storedRecords(disk)
 
-        // Swap 2 and 3; repeat 1 as 5.
         var edited = stored
         edited[1].bytes = stored[2].bytes
         edited[2].bytes = stored[1].bytes
@@ -174,7 +160,6 @@ struct SealedJournalTests {
         #expect(replay.failures.allSatisfy { $0.error == .tampered })
         try journal.close()
 
-        // A record of another journal, with the right sequence number.
         let other = try Self.disk()
         let foreign = try SealedJournal.open(at: Self.path, context: SealContext("app.log", "other"), keyring: ring, fileSystem: other)
         for index in 1...4 { try foreign.append(bytes("foreign-\(index)")) }
@@ -213,7 +198,7 @@ struct SealedJournalTests {
         try journal.compact(snapshot: bytes("folded"))
         try journal.append(bytes("after"))
         try journal.close()
-        try custody.delete(name: "test.keyring")           // the custody item is gone with the device, say
+        try custody.delete(name: "test.keyring")
         let before = disk.files
 
         let replacement = try Keyring.open(name: "test.keyring", custody: custody, ifMissing: .create)
@@ -242,8 +227,6 @@ struct SealedJournalTests {
         #expect(replay.records.isEmpty && replay.failures.count == 1 && replay.failures[0].error == .tampered)
     }
 
-    // MARK: Snapshots
-
     @Test func aSnapshotIsSealedAndBoundToTheSequenceItCovers() throws {
         let disk = try Self.disk()
         let (ring, _) = try makeRing()
@@ -258,7 +241,6 @@ struct SealedJournalTests {
         #expect(filesHolding(bytes("a|b|c"), on: disk).isEmpty)
         try journal.close()
 
-        // Edit the snapshot's sequence, with the envelope redone: bound, so it fails.
         let sealed = try #require(Journal.readOnlyReplay(at: Self.path, fileSystem: disk).replay.snapshot).bytes
         try AtomicFile(fileSystem: disk).write(littleEndian(UInt64(2)) + sealed, to: Self.path + ".snapshot")
         journal = try Self.open(disk, ring)
@@ -267,7 +249,6 @@ struct SealedJournalTests {
         #expect(edited.failures == [.init(item: .snapshot(through: 2), error: .tampered)])
         try journal.close()
 
-        // Flip a bit of the sealed snapshot itself.
         var flipped = sealed
         flipped[36] ^= 1
         try AtomicFile(fileSystem: disk).write(littleEndian(UInt64(3)) + flipped, to: Self.path + ".snapshot")
@@ -276,8 +257,6 @@ struct SealedJournalTests {
         #expect(damaged.failures == [.init(item: .snapshot(through: 3), error: .tampered)])
         #expect(damaged.records.map { text($0.bytes) } == ["d"], "the records after it are still returned")
     }
-
-    // MARK: Rotation and shredding
 
     @Test(.failureMode("design/24", "a compaction rotates the key"))
     func compactingWithRotationMakesEverythingBeforeItUnreadableForever() throws {
@@ -290,19 +269,15 @@ struct SealedJournalTests {
 
         try journal.compact(rotatingKey: true, Self.fold)
 
-        // The ring: the old key is gone, from memory and from the custody.
         #expect(ring.keyIDs.count == 1 && ring.key(id: oldKey.id) == nil)
         let persisted = try RingFormat.decode(try #require(custody.contents(of: "test.keyring")))
         #expect(persisted.map(\.id) == ring.keyIDs)
         #expect(try !contains(#require(custody.contents(of: "test.keyring")), oldKey.exportedForWrapping()), "no trace of the old key in the custody")
-        // The journal: one snapshot under the new key, and it reads.
         let replay = try journal.replay()
         #expect(Self.items(replay) == ["SECRET-1", "SECRET-2", "SECRET-3", "SECRET-4"] && replay.isComplete)
         #expect(try Sealing.keyID(of: try #require(Journal.readOnlyReplay(at: Self.path, fileSystem: disk).replay.snapshot).bytes) == ring.keyIDs[0])
         #expect(try journal.append(bytes("SECRET-5")) == 5, "and it goes on, under the new key")
 
-        // Now read the OLD bytes with what remains. Put the pre-compaction log
-        // back on a fresh disk: every record is ciphertext under a key nobody has.
         let before = try Self.disk()
         let file = try before.open(Self.path, mode: .readWriteCreate)
         try before.write(file, oldLog, at: 0)
@@ -313,7 +288,6 @@ struct SealedJournalTests {
         #expect(old.failures.count == 4)
         #expect(old.failures.allSatisfy { $0.error == .unknownKey(oldKey.id) })
         for sequence in 1...4 {
-            // Not even by hand: the key is not anywhere to be found.
             let sealed = try #require(try Self.storedRecords(before).first { $0.sequence == UInt64(sequence) }).bytes
             #expect(throws: SealError.unknownKey(oldKey.id)) {
                 try Sealing.open(sealed, context: Self.context.deriving(.journalRecord, number: UInt64(sequence)), keyring: ring)
@@ -328,14 +302,12 @@ struct SealedJournalTests {
         let journal = try Self.open(disk, ring)
         try journal.append(bytes("one"))
         try journal.compact(rotatingKey: true, Self.fold)
-        // The snapshot file is an AtomicFile envelope (20 bytes), the sequence it covers (8), and the sealed value.
         let firstSnapshot = Array(try #require(disk.contents(of: Self.path + ".snapshot")).dropFirst(20 + 8))
         #expect(try Sealing.open(firstSnapshot, context: Self.context.deriving(.journalSnapshot, number: 1), keyring: ring) == bytes("one"))
         try journal.append(bytes("two"))
         try journal.compact(rotatingKey: true, Self.fold)
         #expect(Self.items(try journal.replay()) == ["one", "two"])
         #expect(ring.keyIDs.count == 1)
-        // The first snapshot's bytes, read now: under a key that is gone.
         #expect(throws: SealError.self) {
             try Sealing.open(firstSnapshot, context: Self.context.deriving(.journalSnapshot, number: 1), keyring: ring)
         }
@@ -359,8 +331,6 @@ struct SealedJournalTests {
             if case .unreadable(let count) = error { #expect(count == 1) } else { Issue.record("\(error)") }
         }
         #expect(disk.files == before, "nothing was written")
-        // With rotation it refuses too, and the old key is NOT retired: what it
-        // could still read stays readable.
         do throws(SealedStoreError) { try journal.compact(snapshot: bytes("x"), rotatingKey: true) } catch {
             if case .unreadable = error {} else { Issue.record("\(error)") }
         }
@@ -368,7 +338,6 @@ struct SealedJournalTests {
         #expect(Set(ring.keyIDs).isSuperset(of: keysBefore), "every key that existed is still held")
         #expect(try journal.replay().records.map { text($0.bytes) } == ["record-1", "record-3"])
 
-        // Once the loss is accepted it goes through, and is counted.
         let events = RecordingInstrumentation()
         try withAmbient({ $0.instrumentation = events }) {
             try journal.compact(rotatingKey: true, unreadable: .discard, Self.fold)
@@ -378,7 +347,6 @@ struct SealedJournalTests {
         #expect(events.events(named: "sealed.journal_compacted").first?["discarded"].map(\.description) == "1")
     }
 
-    /// A custody that fails the stores whose number (from 1) it is told to.
     final class FlakyCustody: KeyCustody {
         let base = InMemoryKeyCustody()
         let failing: Set<Int>
@@ -396,7 +364,7 @@ struct SealedJournalTests {
     @Test(.failureMode("design/24", "the old keys cannot be retired after a compaction"))
     func aCompactionThatCouldNotRetireIsSaidToBeDoneButNotShredded() throws {
         let disk = try Self.disk()
-        let custody = FlakyCustody(failing: [3])     // 1: create, 2: rotate, 3: retire
+        let custody = FlakyCustody(failing: [3])
         let ring = try Keyring.open(name: "r", custody: custody, ifMissing: .create).keyring
         let journal = try Self.open(disk, ring)
         try journal.append(bytes("SECRET"))
@@ -408,11 +376,8 @@ struct SealedJournalTests {
             if case .compactedButNotShredded(.custody(.unavailable(.locked))) = error {} else { Issue.record("\(error)") }
         }
         #expect(events.events(named: "sealed.shred_incomplete").count == 1)
-        // The compaction itself stands: the snapshot is durable under the new key.
         #expect(Self.items(try journal.replay()) == ["SECRET"] && journal.byteCount == 0)
-        // The old key is still held, which is exactly what the error says.
         #expect(ring.key(id: oldKey.id) != nil)
-        // And the next compaction with rotation finishes the job.
         try journal.compact(rotatingKey: true, Self.fold)
         #expect(ring.keyIDs.count == 1 && ring.key(id: oldKey.id) == nil)
         #expect(Self.items(try journal.replay()) == ["SECRET"])
@@ -432,14 +397,12 @@ struct SealedJournalTests {
         #expect(ring.keyIDs.count == 1)
     }
 
-    // MARK: Crash consistency of a compaction with rotation
-
     @Test(.failureMode("design/24", "the process dies at any step of a compaction that rotates the key"))
     func aCrashAtAnyStepOfARotatingCompactionLeavesEverythingReadable() throws {
         let history = ["r1", "r2", "r3", "r4"]
         let initial = InMemoryKeyCustody()
         let first = try Keyring.open(name: "r", custody: initial, ifMissing: .create).keyring
-        let ringBytes = SendableBox<[[UInt8]]>([try #require(initial.contents(of: "r"))])    // the ring after 0, 1, 2 … stores
+        let ringBytes = SendableBox<[[UInt8]]>([try #require(initial.contents(of: "r"))])
 
         let report = try exploreCrashes(
             "SealedJournal.compact(rotatingKey:)",
@@ -458,7 +421,6 @@ struct SealedJournalTests {
                 try journal.close()
             },
             check: { disk, crash in
-                // The custody as it was at this instant: the last ring stored by now.
                 let stored = crash.count(prefix: "ring:")
                 let custody = InMemoryKeyCustody(["r": ringBytes.value[stored]])
                 let ring = try Keyring.open(name: "r", custody: custody, ifMissing: .fail).keyring
@@ -470,7 +432,6 @@ struct SealedJournalTests {
                     guard ring.keyIDs.count == 1 else { return "the old key was retired, but the ring holds \(ring.keyIDs.count) keys" }
                 }
                 if crash.reached("returned"), ring.keyIDs.count != 1 { return "the compaction returned, but the old key is still held" }
-                // And it goes on.
                 _ = try journal.append(bytes("after"))
                 guard Self.items(try journal.replay()) == history + ["after"] else { return "an append after recovery was lost" }
                 return nil
@@ -481,7 +442,6 @@ struct SealedJournalTests {
         #expect(report.crashPoints >= 8)
     }
 
-    /// Stores each ring it is given into a list as well, and tells the disk.
     final class RecordingCustody: KeyCustody {
         let base: InMemoryKeyCustody
         let disk: SimulatedFileSystem
@@ -499,8 +459,6 @@ struct SealedJournalTests {
         }
         func delete(name: String) throws(CustodyError) { try base.delete(name: name) }
     }
-
-    // MARK: Concurrency
 
     @Test(.failureMode("design/24", "records are appended while a compaction rotates the key"))
     func appendsRacingRotatingCompactionsAreNeverSealedUnderARetiredKey() throws {
@@ -532,8 +490,6 @@ struct SealedJournalTests {
         }
         #expect(ring.keyIDs.count <= 2, "old keys are retired as the compactions go: \(ring.keyIDs.count)")
     }
-
-    // MARK: A second process
 
     @Test(.failureMode("design/24", "a second process reads a sealed journal while another writes it"))
     func aReaderOpensWhatTheWriterAppendedAndNeedsAReloadAfterARotation() throws {

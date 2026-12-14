@@ -102,7 +102,6 @@ import StoicObservability
 import Synchronization
 import Testing
 
-/// Keeps the nanoseconds every timer was given, by label and dimensions.
 final class RecordingMetrics: MetricsFactory, Sendable {
     struct Series: Hashable {
         let label: String
@@ -197,7 +196,6 @@ struct SwiftMetricsSpanTests {
 import Stoic
 import Synchronization
 
-/// A clock the test moves by hand, for measuring a span without sleeping.
 final class ManualClock: Clock, Sendable {
     struct Instant: InstantProtocol {
         var offset: Duration
@@ -216,7 +214,7 @@ final class ManualClock: Clock, Sendable {
     }
 
     func sleep(until deadline: Instant, tolerance: Duration?) async throws {
-        throw CancellationError()   // nothing here sleeps; a test that does is wrong
+        throw CancellationError()
     }
 }
 #endif

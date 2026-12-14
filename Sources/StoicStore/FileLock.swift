@@ -57,9 +57,6 @@ public final class FileLock: Sendable {
     }
 
     deinit {
-        // Closing the descriptor releases the lock; nothing can be reported
-        // from a deinit, and a failed close leaves nothing held that the OS
-        // does not drop at exit.
         if let file = held.withLock({ $0 }) {
             do throws(StoreError) {
                 try fileSystem.close(file)
@@ -88,7 +85,6 @@ public final class FileLock: Sendable {
                 do throws(StoreError) {
                     try fileSystem.close(file)
                 } catch {
-                    // The lock failure is the one worth reporting.
                 }
                 throw error
             }
@@ -150,7 +146,6 @@ public final class FileLock: Sendable {
         try held.withLock { (held) throws(StoreError) in
             guard let file = held else { return }
             held = nil
-            // Closing releases the lock even if the explicit unlock fails.
             do throws(StoreError) {
                 try fileSystem.unlock(file)
             } catch {
@@ -185,8 +180,6 @@ public final class FileLock: Sendable {
         } catch {
             outcome = .failure(error)
         }
-        // Released even when the task was cancelled while the body ran: the
-        // release is a synchronous call and does not wait on anything.
         do throws(StoreError) {
             try release()
         } catch {

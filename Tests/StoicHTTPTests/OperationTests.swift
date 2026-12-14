@@ -5,13 +5,8 @@ import StoicJSON
 import StoicTesting
 import Testing
 
-/// The client inside a declared operation's attempt (design/22, Inside
-/// StoicHTTP): one attempt, the operation retrying, the client classifying;
-/// and a keyed request's "in progress" answers.
 @Suite("HTTP inside operations")
 struct HTTPOperationTests {
-    /// A `perform` of `operation` whose attempt sends `request` through the
-    /// rig's client, with the attempt's own key when `keyed`.
     static func perform(_ operation: Backend.Operation, _ request: HTTPRequest, via rig: Rig, keyed: Bool = false, overrides: HTTPOverrides = .none) -> Sending {
         let api = rig.api
         return Task {
@@ -25,14 +20,6 @@ struct HTTPOperationTests {
         await rig.failure(of: task) as? OperationError<any Error>
     }
 
-    /// Lets the operation's `backoffs` run their course, one at a time. An
-    /// advance does not wait for the attempt it wakes to sleep again, so a
-    /// clock moved before a backoff begins leaves it asleep for good (and
-    /// the test waiting on it for ever); but the advance before may have
-    /// woken that backoff already. So each is waited for until it is asleep
-    /// or the attempt after it has sent its request (one to an attempt,
-    /// here), and only then is the clock moved. Its delays are a fraction of
-    /// a second, so a second is past any of them.
     static func waitOutBackoffs(_ backoffs: Int = 2, in rig: Rig) async {
         for attempt in 1...backoffs {
             await eventually("attempt \(attempt) never failed") { rig.events.count("retry.attempt_failed") >= attempt }
@@ -41,9 +28,6 @@ struct HTTPOperationTests {
         }
     }
 
-    // MARK: Deferring
-
-    // Rows: an HTTPClient call runs inside a perform attempt (design/22, design/19).
     @Test(
         .failureMode("design/22", "an HTTPClient call runs inside a perform attempt"),
         .failureMode("design/19", "a call runs inside a perform attempt")
@@ -98,7 +82,7 @@ struct HTTPOperationTests {
             let first = Self.perform(fetch, .get("/a"), via: rig)
             let second = Self.perform(fetch, .get("/a"), via: rig)
             await eventually { rig.transport.inFlightCount == 2 }
-            await rig.clock.waitForSleepers(count: 4)   // each attempt's timer and scripted delay
+            await rig.clock.waitForSleepers(count: 4)
             await rig.clock.advance(by: .seconds(1))
             #expect(try await first.value.status == 200)
             #expect(try await second.value.status == 200)
@@ -137,9 +121,6 @@ struct HTTPOperationTests {
         }
     }
 
-    // MARK: Classification for perform
-
-    // Row: a call inside a perform attempt fails before a connection exists.
     @Test(.failureMode("design/19", "a call inside a perform attempt fails before a connection exists"))
     func aNonRepeatableOperationIsRepeatedWhenTheClientProvesNothingWasSent() async throws {
         try await withRig { (rig) async throws in
@@ -155,7 +136,6 @@ struct HTTPOperationTests {
         }
     }
 
-    // Row: a call inside a perform attempt fails after its request may have been sent.
     @Test(.failureMode("design/19", "a call inside a perform attempt fails after its request may have been sent"))
     func aNonRepeatableOperationIsNotRepeatedWhenTheRequestMayHaveBeenSent() async throws {
         try await withRig { (rig) async throws in
@@ -186,7 +166,6 @@ struct HTTPOperationTests {
     }
 
     @Test func anErrorClaimsNeverReachedOnlyWhereItProvesIt() {
-        // The codes StoicFoundation claims for URLError, and some it does not.
         let unsent: [URLError.Code] = [.cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .notConnectedToInternet]
         let maybeSent: [URLError.Code] = [.timedOut, .networkConnectionLost, .badServerResponse, .secureConnectionFailed, .cancelled]
         for code in unsent {
@@ -207,8 +186,6 @@ struct HTTPOperationTests {
         #expect(!HTTPError.reauthenticationFailed(status: 401, attempts: 1).neverReachedBackend)
     }
 
-    // MARK: In progress
-
     @Test func aKeyedRequestAnsweredInProgressIsTransientForItsClassification() {
         func decision(_ code: Int, keyed: Bool, retryAfter: Duration? = nil) -> RetryDecision {
             HTTPError.status(code, excerpt: "", retryAfter: retryAfter, keyed: keyed, attempts: 1).retryDecision
@@ -224,7 +201,6 @@ struct HTTPOperationTests {
         #expect(decision(422, keyed: true) == .stop)
     }
 
-    // Rows: a keyed request's retry is answered 409 or 425 (design/22), and a keyed request is (design/19).
     @Test(
         .failureMode("design/22", "a keyed request's retry is answered 409 or 425"),
         .failureMode("design/19", "a keyed request is answered 409 or 425")
@@ -234,7 +210,6 @@ struct HTTPOperationTests {
             try await withRig { (rig) async throws in
                 rig.transport.on(.post("/orders", json: [:]), respond: [.status(status), .status(status), .status(201)])
                 let key = IdempotencyKey.random()
-                // A schedule that would retry far sooner than a second.
                 let quick = HTTPOverrides(schedule: Schedule.exponential(base: .milliseconds(100)).unjittered().attempts(3))
                 let task = rig.start(.post("/orders", json: [:]), key: key, overrides: quick)
                 await rig.waitForBackoff(1)
@@ -282,7 +257,6 @@ struct HTTPOperationTests {
         }
     }
 
-    // Row: a keyed request's retry is answered 409 or 425, as perform sees it.
     @Test(.failureMode("design/22", "a keyed request's retry is answered 409 or 425"))
     func performSeesAKeyedInProgressAnswerAsTransientAndRetriesAfterASecond() async throws {
         for status in [409, 425] {

@@ -38,9 +38,6 @@ extension Error {
             fields += [
                 .init("recovery", .string(presentation.recovery.description), privacy: .public),
                 .init("classified", .bool(classified)),
-                // The type is public; the description is private, and is the
-                // debug one: a Report's plain description hides its root, and
-                // whoever reads this event is debugging the failure.
                 .init("error", .error(type: String(reflecting: type(of: self)), description: String(reflecting: self))),
             ]
             return Event("failure.presented", level: level, fields: fields, fileID: fileID, line: line)
@@ -49,30 +46,19 @@ extension Error {
     }
 }
 
-/// What a layer of a Stoic error contributes to the search.
 enum PresentationStep {
-    /// This layer's presentation decides.
     case decisive(Presentation)
-    /// Look at `inner`; if nothing deeper decides, `fallback` is used.
     case inside(any Error, fallback: Presentation?)
-    /// Nothing here, and nothing inside.
     case opaque
 }
 
-/// A Stoic error that takes part in the search: its row of design/31's table,
-/// or where to look inside it.
 protocol PresentationLayer {
     var presentationStep: PresentationStep { get }
 }
 
-/// The search of ``Swift/Error/presented(fileID:line:)``, without the
-/// reference and the event: the presentation, and whether anyone classified
-/// the failure.
 func presentation(of error: any Error, presenter: Presenter) -> (Presentation, classified: Bool) {
     var layer = error
     var fallback: Presentation?
-    // An error that wraps itself, or a chain built in a loop, cannot hold the
-    // search: past this many layers the fallback (or the generic words) stands.
     for _ in 0..<64 {
         if let presentable = layer as? any Presentable { return (presentable.presentation, true) }
         if let presentation = presenter.presentation(of: layer) { return (presentation, true) }
@@ -91,10 +77,6 @@ func presentation(of error: any Error, presenter: Presenter) -> (Presentation, c
     return fallback.map { ($0, true) } ?? (StoicPresentation.generic, false)
 }
 
-// MARK: Stoic's own wordings
-
-/// The keys and English text of Stoic's own presentations, in the `Stoic`
-/// table: design/31's table, and the rules StoicFoundation and StoicHTTP add.
 package enum StoicWording {
     package static let table = "Stoic"
 
@@ -123,23 +105,17 @@ package enum StoicWording {
     package static let uncheckable = stoic("stoic.permission.unknown", "We couldn't check what you can do.")
     package static let sync = stoic("stoic.sync", "Couldn't sync right now.")
 
-    // StoicFoundation's and StoicHTTP's, kept beside the kernel's so the keys
-    // are written once.
     package static let offline = stoic("stoic.offline", "You're offline.")
     package static let diskFull = stoic("stoic.disk_full", "There isn't enough space on this device.")
     package static let signIn = stoic("stoic.http.sign_in", "Sign in again to continue.")
     package static let invalid = stoic("stoic.http.invalid", "Check what you entered.")
 
-    /// Every wording the kernel's table uses. A lifecycle's refusal reason is
-    /// the definition's own sentence, in a table named for the lifecycle, and
-    /// is not listed: the definition knows its reasons.
     package static let kernel: [Wording] = [
         failure, ours, unavailable, busy, slow, closing, stuck, unconfirmed, outcomeUnknown, unreachable,
         noEffect, newer, gone, conflict, denied, checking, uncheckable, sync,
     ]
 }
 
-/// Stoic's own presentations, by what failed.
 package enum StoicPresentation {
     package static let generic = Presentation(StoicWording.failure, recovery: .contactSupport)
     package static let ours = Presentation(StoicWording.ours, recovery: .contactSupport)
@@ -150,14 +126,10 @@ package enum StoicPresentation {
     package static let denied = Presentation(StoicWording.denied, recovery: .nothing)
     package static let sync = Presentation(StoicWording.sync, recovery: .tryAgain)
 
-    /// When a wait asked for ends: `retryAfter` from the ambient wall clock's
-    /// now, or no stated time.
     package static func waitUntil(_ retryAfter: Duration?) -> Recovery {
         .wait(until: retryAfter.map { Moment.now + $0 })
     }
 
-    /// A rejection's row of the table; `nil` for a reason Stoic does not
-    /// know (an app's own), which presents as nothing classified it.
     package static func rejection(_ rejection: Rejection) -> Presentation? {
         switch rejection.reason {
         case .circuitOpen, .budgetExhausted:
@@ -177,7 +149,6 @@ package enum StoicPresentation {
         }
     }
 
-    /// A permission check's "not yet" or "could not tell".
     package static func unknown(_ unknown: PermissionUnknown) -> Presentation {
         switch unknown {
         case .loading: Presentation(StoicWording.checking, recovery: .wait(until: nil))
@@ -186,10 +157,7 @@ package enum StoicPresentation {
     }
 }
 
-// MARK: The kernel's errors
-
 extension Report: PresentationLayer {
-    /// The root decides; the frames are for the developer, not the person.
     var presentationStep: PresentationStep { .inside(root, fallback: nil) }
 }
 
@@ -214,8 +182,6 @@ extension ConcurrentFailure: PresentationLayer {
 
 extension OperationError: PresentationLayer {
     var presentationStep: PresentationStep {
-        // It may have happened, on an operation that is not safe to repeat by
-        // itself: whatever the failure says, the person must know that first.
         if outcome == .unknown, safety == .keyed {
             return .decisive(Presentation(StoicWording.unconfirmed, recovery: .tryAgain))
         }
@@ -226,8 +192,6 @@ extension OperationError: PresentationLayer {
         case .rejected(let rejection):
             return rejection.presentationStep
         case .cancelled:
-            // Cancellation of a call that is safe to repeat presents nothing
-            // and never gets here; what is left is "it did not finish".
             return .decisive(StoicPresentation.slow)
         case .failed(let failure):
             let fallback: Presentation? = switch outcome {
@@ -244,8 +208,6 @@ extension LifecycleRefusal: PresentationLayer {
     var presentationStep: PresentationStep {
         switch self {
         case .refused(_, _, let reason):
-            // The definition's own sentence, written for a person (design/27),
-            // keyed by its text in a table named for the lifecycle.
             .decisive(Presentation(Wording(reason, default: reason, table: L.name), recovery: .nothing))
         case .ignored:
             .decisive(Presentation(StoicWording.noEffect, recovery: .nothing))
@@ -264,16 +226,12 @@ extension LifecycleUpdateError: PresentationLayer {
         case .notFound: .decisive(StoicPresentation.gone)
         case .conflict: .decisive(StoicPresentation.conflict)
         case .storage(let failure): .inside(failure, fallback: nil)
-        // Cancellation presents nothing and never gets here.
         case .cancelled: .opaque
         }
     }
 }
 
 extension PermissionRefusal: PresentationLayer {
-    /// A denial's reason is not shown: a policy's reason can name someone
-    /// (design/28), so the words are the generic denial, and an app that wants
-    /// the reason shown makes its own presentation.
     var presentationStep: PresentationStep {
         switch self {
         case .denied: .decisive(StoicPresentation.denied)

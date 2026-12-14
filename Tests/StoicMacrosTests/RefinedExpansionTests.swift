@@ -53,8 +53,6 @@ struct RefinedExpansionTests {
     }
 
     @Test func onlyANumberWithRangesAndOneStepCanBeClamped() {
-        // Clamping is arithmetic: a pattern, a list of values or a second step
-        // has no nearest value, so `init(clamping:)` is not offered.
         expand(
             """
             @Refined(Int.self, .range(0...100), .multipleOf(5))

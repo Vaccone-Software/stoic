@@ -5,12 +5,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// Real device captures (Vectors/apple-development.json): seven iPhones'
-/// attestations and assertions, verified against Apple's real root at the
-/// moment each was made. This is what checks Stoic's reading of Apple's
-/// format against Apple's bytes: the CBOR, the nonce extension's encoding
-/// and criticality, the credential id, the development AAGUID, the 37-byte
-/// assertion data and the ECDSA message convention.
 struct AppleSample: Decodable, Sendable, CustomTestStringConvertible {
     let source: String
     let iOSVersion: String
@@ -42,7 +36,6 @@ struct AppleSample: Decodable, Sendable, CustomTestStringConvertible {
 
     static let file: File = {
         let url = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Vectors/apple-development.json")
-        // A missing or broken vector file fails every test that reads it, by name.
         guard let data = try? Data(contentsOf: url), let file = try? JSONDecoder().decode(File.self, from: data) else {
             return File(root: .init(sha256: ""), samples: [])
         }
@@ -90,11 +83,9 @@ struct AppleVectorTests {
         #expect(accepted.verified.evidence.counter == sample.assertionCounter)
         #expect(accepted.record.counter.highest == sample.assertionCounter)
         #expect(accepted.record.revision == 2)
-        // The same assertion again is a replay.
         #expect(throws: AssertionFailure.replayed(counter: sample.assertionCounter)) {
             try AppAttest.verifyAssertion(sample.assertionBytes, over: sample.clientData, record: accepted.record)
         }
-        // Over other data, the signature does not verify.
         #expect(throws: AssertionFailure.signatureInvalid) {
             try AppAttest.verifyAssertion(sample.assertionBytes, over: sample.clientData + [0], record: record)
         }

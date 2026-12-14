@@ -59,18 +59,13 @@ public struct StateGraph<State: Hashable & Sendable, Event: Sendable>: Sendable 
     /// `maximumStates` with states still unexplored.
     public let isComplete: Bool
 
-    /// Where exploration started.
     let starts: [State]
-    /// What a lifecycle declares of each reached state; `nil` for a graph
-    /// explored from a transition function.
     let declarations: Declarations?
 
-    /// A lifecycle's declarations about the states exploration reached.
     struct Declarations: Sendable {
         var final: Set<State> = []
         var retired: Set<State> = []
         var timed: Set<State> = []
-        /// States whose own timeout's event did not move them.
         var stuck: [State] = []
     }
 
@@ -83,7 +78,6 @@ public struct StateGraph<State: Hashable & Sendable, Event: Sendable>: Sendable 
         self.declarations = declarations
     }
 
-    /// A state and event pair to try.
     private struct Attempt<E: Hashable>: Hashable {
         let state: State
         let event: E
@@ -114,7 +108,6 @@ public struct StateGraph<State: Hashable & Sendable, Event: Sendable>: Sendable 
         var invalid: [InvalidPair] = []
         var complete = true
 
-        // Every (state, event) still to try, in discovery order.
         var queue: [(state: State, event: Event)] = []
         var queued: Set<Attempt<Event>> = []
         func enqueue(_ state: State, _ event: Event) {
@@ -140,7 +133,6 @@ public struct StateGraph<State: Hashable & Sendable, Event: Sendable>: Sendable 
                     states.append(next)
                     for event in events { enqueue(next, event) }
                 }
-                // Reaching `next` arms its timeout, whether or not it was new.
                 if let timeout, seen.contains(next) { enqueue(next, timeout.event) }
             }
         }

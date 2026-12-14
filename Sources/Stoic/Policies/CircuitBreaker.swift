@@ -103,7 +103,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         /// The default: 30 s, doubling per repeated trip, up to 5 minutes, 20% jitter.
         public static let standard = OpenDuration.exponential()
 
-        /// The period for trip number `trip` (0 for the first), before jitter.
         func base(forTrip trip: Int) -> Duration {
             var duration = initial
             var remaining = trip
@@ -220,35 +219,21 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
     private let slowPPM: Int
     private let fileID: String
     private let line: UInt
-    /// Whether slow calls count. A declared operation's breaker has no
-    /// slow-call rule (design/22): its attempt timeout already counts as a
-    /// failure, and a `.long` transfer is slow by nature.
     private let judgesSlowCalls: Bool
-
-    // MARK: State
 
     private enum Phase: Sendable {
         case closed
-        case open(until: AnyClock.Instant?)   // nil: forced open
+        case open(until: AnyClock.Instant?)
         case halfOpen(Episode)
 
-        /// What a half-open episode has counted. It exists only while the
-        /// breaker is half-open, so leaving half-open discards it, and the
-        /// next episode starts from nothing.
         struct Episode: Sendable {
-            /// Probes that finished and counted as successes.
             var successes = 0
-            /// Probes running now, by id, with when each began.
             var inFlight: [UInt64: AnyClock.Instant] = [:]
         }
 
-        /// Changes the half-open episode in place. False, with nothing
-        /// changed, when the breaker is not half-open.
         @discardableResult
         mutating func editEpisode(_ change: (inout Episode) -> Void) -> Bool {
             guard case .halfOpen(var episode) = self else { return false }
-            // Out of the phase while it is changed, so the dictionary has one
-            // owner and is edited where it is, not copied first.
             self = .closed
             change(&episode)
             self = .halfOpen(episode)
@@ -266,32 +251,18 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
 
     private struct Core: Sendable {
         var phase: Phase = .closed
-        // Bumped on every transition. A call carries the generation it was
-        // admitted under, so one that finishes after the breaker has moved
-        // on is recognised as stale instead of being counted in a window it
-        // never belonged to.
         var generation: UInt64 = 0
         var window: OutcomeWindow
         var trips = 0
         var closedAt: AnyClock.Instant
-        // Not part of the episode: probe ids stay unique across episodes, so
-        // a ticket is never mistaken for a probe of a later one.
         var nextProbe: UInt64 = 0
-        // When calls in flight left an inner stage's queue (see
-        // `DispatchMark`). Entries are removed as their calls complete, so
-        // the storage is reused and steady traffic allocates nothing.
         var nextCall: UInt64 = 0
         var dispatchedAt: [UInt64: AnyClock.Instant] = [:]
-        // States entered but not yet published to stateChanges.
         var outbox: [State] = []
     }
 
     private let core: Mutex<Core>
 
-    // Subscribers to stateChanges, and the lock that keeps publication in
-    // transition order. Lock order: publishing, then core or subscribers,
-    // never the reverse; no lock is held while yielding to a stream
-    // except `publishing`, which nothing a stream can call takes.
     private struct Subscribers: Sendable {
         var next: UInt64 = 0
         var continuations: [UInt64: AsyncStream<State>.Continuation] = [:]
@@ -324,7 +295,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         self.init(label: label, configuration: configuration, clock: clock, judgesSlowCalls: true, fileID: fileID, line: line)
     }
 
-    /// A breaker, with or without a slow-call rule.
     init(label: String, configuration: Configuration, clock: AnyClock?, judgesSlowCalls: Bool, fileID: String, line: UInt) {
         precondition(configuration.minimumCalls >= 1, "a breaker must see at least one call before judging")
         precondition(configuration.halfOpenProbes >= 1, "half-open needs at least one probe")
@@ -365,8 +335,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         return ppm
     }
 
-    // MARK: Reading
-
     /// The breaker's state now. Reading it performs the move from open to
     /// half-open if the open period has ended.
     public var state: State {
@@ -401,7 +369,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         return snapshot
     }
 
-    /// How long a half-open probe may run before the breaker gives up on it.
     var halfOpenTimeout: Duration {
         configuration.halfOpenTimeout
     }
@@ -426,8 +393,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         }
     }
 
-    // MARK: Executing
-
     /// Runs `operation` if the breaker admits it.
     ///
     /// - Throws: `.failed` with the operation's own error; or `.rejected`:
@@ -438,8 +403,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
     public nonisolated(nonsending) func execute<R, Failure: Error>(
         _ operation: nonisolated(nonsending) () async throws(Failure) -> R
     ) async throws(PolicyError<Failure>) -> R {
-        // Read once: the ambient context is a task-local lookup, and a closed
-        // breaker's whole cost is a handful of these and two short locks.
         let ambient = Ambient.current
         let instrumentation = ambient.instrumentation
         if let refusal = Rejection.refusedBeforeStart(label: label) {
@@ -455,9 +418,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         case .failure(let rejection): throw .rejected(rejection)
         }
 
-        // Inner queueing stages (a bulkhead, a rate limiter) mark when the
-        // call left their queue, so time spent waiting locally is not taken
-        // for the dependency's latency.
         let result: Result<R, Failure> = await DispatchMark.$current.withValue(DispatchMark(breaker: self, call: ticket.call)) {
             do throws(Failure) {
                 return .success(try await operation())
@@ -466,10 +426,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
             }
         }
 
-        // Cancelled by a deadline (an attempt timeout, or the caller's own),
-        // the call ran out of time: the dependency did not answer within what
-        // the caller could give it. Cancelled for any other reason (a user, a
-        // superseding request, a scope ending), it says nothing.
         let cancellation: CancellationCause? = Task.isCancelled ? CancellationCause.current : nil
         complete(ticket, verdict: judge(result, cancellation: cancellation), random: random, instrumentation: instrumentation)
 
@@ -478,8 +434,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         case .failure(let failure): throw .failed(failure)
         }
     }
-
-    // MARK: Manual control
 
     /// Opens the breaker with no end: it rejects every call and does not
     /// move to half-open until ``forceClosed()`` or ``reset()``.
@@ -514,12 +468,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         finish(changes)
     }
 
-    // MARK: Admission and completion
-
-    /// Admits one call, or says why not (reported as `breaker.rejected`).
-    /// Every admitted call is completed with ``complete(_:verdict:random:instrumentation:)``;
-    /// `execute` does both, and a declared operation's `perform`, which
-    /// judges its attempts itself (design/22, Breaker), calls them apart.
     func admitCall(random: RandomSource, instrumentation: any Instrumentation) -> Result<Ticket, Rejection> {
         let start = clock.now
         let (admission, changes) = core.withLock { core -> (Admission, [Change]) in
@@ -538,11 +486,8 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         }
     }
 
-    /// Records what an admitted call says about the dependency.
     func complete(_ ticket: Ticket, verdict: Verdict, random: RandomSource, instrumentation: any Instrumentation) {
         let end = clock.now
-        // Building a debug event per call is most of a closed breaker's cost;
-        // skip it when nothing would record it.
         let debug = instrumentation.isEnabled(.debug)
         let completion = core.withLock { core -> [Change] in
             self.complete(&core, ticket: ticket, verdict: verdict, start: ticket.start, now: end, random: random, debug: debug)
@@ -550,13 +495,10 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         finish(completion, to: instrumentation)
     }
 
-    /// An admitted call.
     struct Ticket: Sendable {
         let generation: UInt64
-        /// Names the call for an inner stage's dispatch mark.
         let call: UInt64
         let probe: UInt64?
-        /// When it was admitted.
         let start: AnyClock.Instant
     }
 
@@ -565,23 +507,17 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         case reject(Rejection, State)
     }
 
-    /// What a finished call says about the dependency.
     enum Verdict: Sendable {
-        /// Nothing: the reason is reported.
         case ignored(String)
-        /// A success or a failure; `timedOut` when a deadline cut it off.
         case recorded(failed: Bool, timedOut: Bool = false)
     }
 
-    /// A decision to report once the lock is released.
     private struct Change: Sendable {
         var name: EventName
         var level: Event.Level
         var fields: [Event.Field]
     }
 
-    /// Moves open to half-open when its time has come, and gives up on a
-    /// probe that has run too long.
     private func refresh(_ core: inout Core, now: AnyClock.Instant, random: RandomSource) -> [Change] {
         switch core.phase {
         case .open(let until?) where now >= until:
@@ -625,10 +561,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         }
     }
 
-    /// What a finished call says about the dependency.
-    ///
-    /// Slowness is decided later, under the lock, where the instant the call
-    /// left any inner queue is known.
     private func judge<R, Failure: Error>(_ result: Result<R, Failure>, cancellation: CancellationCause?) -> Verdict {
         switch result {
         case .success:
@@ -644,7 +576,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         }
     }
 
-    /// Notes that call `call` left an inner stage's queue now.
     fileprivate func dispatched(call: UInt64) {
         let now = clock.now
         core.withLock { $0.dispatchedAt[call] = now }
@@ -654,8 +585,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         _ core: inout Core, ticket: Ticket, verdict: Verdict, start: AnyClock.Instant, now: AnyClock.Instant,
         random: RandomSource, debug: Bool
     ) -> [Change] {
-        // Measured from when the call left the last local queue, if an inner
-        // stage said; a call cut short by a deadline is slow by definition.
         let dispatched = core.dispatchedAt.isEmpty ? nil : core.dispatchedAt.removeValue(forKey: ticket.call)
         func stale() -> [Change] {
             [Change(name: "breaker.ignored", level: .debug, fields: [
@@ -664,11 +593,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         }
         guard ticket.generation == core.generation else { return stale() }
         if let probe = ticket.probe {
-            // The permit goes back whatever the verdict says. A probe is
-            // issued in a half-open episode, and every transition moves the
-            // generation, so one that still matches finds its episode; a
-            // ticket that does not belongs to nothing now running, and is as
-            // stale as one from an older generation.
             let returned = core.phase.editEpisode { _ = $0.inFlight.removeValue(forKey: probe) }
             guard returned else { return stale() }
         }
@@ -695,10 +619,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
             }
 
             if ticket.probe != nil {
-                // A slow probe is as bad as a failed one: the dependency has
-                // not recovered if it still cannot answer in time. A probe cut
-                // off by a timeout is both, so it re-opens rather than handing
-                // its permit to the next caller to hang on.
                 if failed || slow {
                     return recorded + trip(&core, now: now, trigger: failed ? "probe_failed" : "probe_slow", random: random)
                 }
@@ -707,8 +627,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
                     episode.successes += 1
                     enough = episode.successes >= configuration.halfOpenProbes
                 }
-                // The episode was found a few lines up, and nothing since has
-                // ended it; with none there would be nothing to count in.
                 guard counted else { return recorded }
                 if enough {
                     return recorded + closeNow(&core, now: now, reason: "probes_succeeded")
@@ -729,11 +647,7 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         }
     }
 
-    /// Opens the breaker after a judgement, for the next period in the growth.
     private func trip(_ core: inout Core, now: AnyClock.Instant, trigger: String, random: RandomSource) -> [Change] {
-        // Growth continues across closes; only a long stretch of health,
-        // measured from the last close, starts it over. A trip from half-open
-        // is part of the same bad stretch.
         if case .closed = core.phase, core.closedAt.duration(to: now) >= configuration.openDuration.resetAfter {
             core.trips = 0
         }
@@ -783,15 +697,6 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
         ])]
     }
 
-    // MARK: Reporting
-
-    /// Reports what happened under the lock, then publishes the states
-    /// entered, in order.
-    ///
-    /// Every critical section that enters a state also returns a change for
-    /// it, so a call that saw no change has nothing of its own to publish and
-    /// skips the extra lock round trip: the fast path takes the core lock
-    /// twice, once to admit and once to record.
     private func finish(_ changes: [Change], to instrumentation: any Instrumentation = Ambient.current.instrumentation) {
         guard !changes.isEmpty else { return }
         for change in changes {
@@ -827,23 +732,12 @@ public final class CircuitBreaker: Policy, CustomStringConvertible {
     }
 }
 
-/// Where an inner queueing stage tells the nearest enclosing breaker that a
-/// call has left its queue and is on its way to the dependency.
-///
-/// A breaker outside a bulkhead or a rate limiter (the recommended order)
-/// would otherwise measure the time a call spent waiting for a slot or a
-/// permit as the dependency's latency, and open on `slow_calls`, or re-open
-/// on a slow probe, when every call the dependency served was quick. The
-/// breaker installs the mark around its operation; a queueing stage calls
-/// ``dispatched()`` once it admits the call. Only the nearest breaker hears
-/// it: an outer breaker around an inner one measures from its own admission.
 struct DispatchMark: Sendable {
     let breaker: CircuitBreaker
     let call: UInt64
 
     @TaskLocal static var current: DispatchMark?
 
-    /// Called by a queueing stage as it lets a call through.
     static func dispatched() {
         guard let mark = current else { return }
         mark.breaker.dispatched(call: mark.call)

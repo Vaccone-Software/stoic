@@ -38,7 +38,6 @@ extension Reconciler {
         return Reconciler<S.ID>(name: "\(S.Definition.name).settling", every: schedule, policy: policy, nextDue: nextDue) { request in
             let now = await store.moment(for: .now)
             let found = try await due.perform { attempt throws(any Error) in try await query(now, request.limit, attempt) }
-            // A query may return an id twice; it is settled once.
             let due = Set(found).sorted()
             let ready = due.filter { !request.waiting.contains($0) }
             let results = try await mapConcurrentResults(ready, limit: policy.concurrency, label: "\(S.Definition.name).settling") { id in
@@ -58,8 +57,6 @@ extension Reconciler {
         }
     }
 
-    /// Settles one record: `nil` when it is settled (or gone), else why it
-    /// could not be.
     private static func settle<S: LifecycleStore>(_ id: S.ID, in store: S, at now: Moment) async -> String? {
         do throws(LifecycleUpdateError<S.Definition, S.Failure>) {
             let record = try await store.settle(id)

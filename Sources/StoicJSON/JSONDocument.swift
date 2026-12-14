@@ -81,8 +81,6 @@ public struct JSONDocument: Sendable {
             kept[member.key] = member.value
             children.append(childTable[Int(root.childStart) + position])
         }
-        // The root's children are re-listed at the end of the table, so no
-        // other node's entries move.
         var nodes = nodes
         var childTable = childTable
         nodes[Int(rootNode)].childStart = UInt32(childTable.count)
@@ -95,8 +93,6 @@ public struct JSONDocument: Sendable {
             value: .object(kept), source: source, lineMap: lineMap, nodes: nodes, childTable: childTable, rootNode: rootNode,
             repeats: remaining, kept: self.kept)
     }
-
-    // MARK: Repeated keys
 
     /// The keys an object said more than once, which the parse options
     /// (``JSONParseOptions/DuplicateKeys/firstWins`` or ``JSONParseOptions/DuplicateKeys/lastWins``)
@@ -117,8 +113,6 @@ public struct JSONDocument: Sendable {
         }
     }
 
-    // MARK: Locations
-
     /// The line and column of a byte offset into ``source``. An offset
     /// outside the source is clamped to its ends.
     public func location(ofOffset offset: Int) -> SourceLocation {
@@ -132,8 +126,6 @@ public struct JSONDocument: Sendable {
         guard offsets.lowerBound >= 0, offsets.upperBound <= source.count else { return nil }
         return String(validating: source[offsets], as: UTF8.self)
     }
-
-    // MARK: Ranges
 
     /// The text the whole document's value occupies.
     public var range: SourceRange {
@@ -167,8 +159,6 @@ public struct JSONDocument: Sendable {
         )
     }
 
-    // MARK: Offsets
-
     /// The bytes the value at `path` occupies: what ``range(of:)`` says,
     /// without the lines and columns.
     ///
@@ -201,8 +191,6 @@ public struct JSONDocument: Sendable {
         return offsets.indices.map { SourceRange(start: locations[2 * $0], end: locations[2 * $0 + 1]) }
     }
 
-    /// Walks the value and the range tree together: the value says which
-    /// child a key or index means, the tree says where that child was.
     private func node(at path: JSONPath) -> UInt32? {
         var id = rootNode
         var current = value

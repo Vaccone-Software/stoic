@@ -44,7 +44,6 @@ struct RepairWordingTests {
         #expect(issue?.suggestions == ["fast"])
         #expect(issue?.description.hasSuffix("(did you mean `fast`?)") == true)
         #expect(Chooser.schema.decode(["mode": "Slow"]).errors.first?.suggestion == "slow")
-        // Far from every value: no guess.
         #expect(Chooser.schema.decode(["mode": "xxxxxxxx"]).errors.first?.suggestions == [])
     }
 

@@ -2,21 +2,15 @@
 import StoicTesting
 import Testing
 
-// Failure-mode table rows (design/03, 04, 07, 08, 09) that no test covered.
-
 @Suite("Failure modes: concurrency")
 struct ConcurrencyFailureModeTests {
     struct Crash: Error {}
 
-    /// "mapConcurrent caller is cancelled: all children cancelled and
-    /// awaited; `.rejected(.cancelled)`."
     @Test(.timeLimit(.minutes(1)), .failureMode("design/03", "mapConcurrent caller is cancelled"))
     func aCancelledMapConcurrentCancelsAndAwaitsItsChildrenAndThrowsCancellation() async {
         let started = SendableBox(0)
         let running = SendableBox(0)
         let ready = TestGate()
-        // A Task closure with a typed throw crashes the Swift 6.4 compiler
-        // (IRGen), so the task returns the outcome.
         let caller = Task { () -> Result<[Int], PolicyError<CancellationError>> in
             do throws(PolicyError<CancellationError>) {
                 return .success(try await mapConcurrent(Array(0..<1_000), limit: 4) { (_: Int) async throws(CancellationError) -> Int in
@@ -38,11 +32,6 @@ struct ConcurrencyFailureModeTests {
         #expect(started.value == 4, "no element starts after the caller was cancelled")
     }
 
-    /// The part of the same row for work that ignores cancellation. A
-    /// transform that cannot throw cannot report the cancellation, but the
-    /// pool must still stop taking new elements (review finding 13: today it
-    /// starts all of them). Another change is revising this behaviour, so the
-    /// expectation is a known issue that may start passing.
     @Test(.timeLimit(.minutes(1)))
     func aCancelledMapConcurrentOverCancellationIgnoringWorkStartsNothingNew() async {
         let started = SendableBox(0)
@@ -51,7 +40,7 @@ struct ConcurrencyFailureModeTests {
         let caller = Task {
             try? await mapConcurrentResults(Array(0..<200), limit: 4) { (value: Int) async throws(Crash) -> Int in
                 if started.mutate({ $0 += 1; return $0 }) == 4 { ready.open() }
-                await release.wait()   // ignores cancellation
+                await release.wait()
                 return value
             }
         }
@@ -62,8 +51,6 @@ struct ConcurrencyFailureModeTests {
         #expect(started.value == 4, "\(started.value) of 200 elements started for a cancelled caller")
     }
 
-    /// "a TaskSlot task ignores cancellation forever: next run does not wait
-    /// for it; it stays accounted for, and its late answer is dropped."
     @Test(.stoic(seed: 7), .timeLimit(.minutes(1)),
           .failureMode("design/03", "a TaskSlot task ignores cancellation forever"),
           .failureMode("design/03", "a superseded TaskSlot task finishes after the new one"))
@@ -84,10 +71,8 @@ struct ConcurrencyFailureModeTests {
         #expect(await eventually { delivered.value == ["fresh"] }, "the next run waited for the stubborn one")
         #expect(slot.unfinishedCount == 1, "the straggler stays accounted for")
         let tag = Ambient.current.ledgerTag!
-        // The fresh work leaves the ledger just after it delivers.
         #expect(await eventually { TaskLedger.entries(tag: tag).map(\.label) == ["stubborn"] }, "and visible in the task ledger")
 
-        // When it finally returns, its answer is dropped and reported.
         forever.open()
         #expect(await eventually { StoicTest.events.names.contains("slot.superseded_late") })
         await slot.cancelAndWait()
@@ -100,9 +85,6 @@ struct ConcurrencyFailureModeTests {
 struct ScopeExitFailureModeTests {
     enum Failure: Error { case boom }
 
-    /// "the enclosing deadline has already passed at exit: finalizers still
-    /// get exitDeadlineFloor each." The exit budget has ten seconds left, so
-    /// it is the passed deadline alone that leaves only the floor: 250 ms.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/04", "the enclosing deadline has already passed at exit"))
     func finalizersStillGetTheFloorWhenTheEnclosingDeadlineHasPassed() async {
         let clock = TestClock()
@@ -120,20 +102,17 @@ struct ScopeExitFailureModeTests {
                             try await clock.sleep(for: .milliseconds(300))
                             log.append("300ms done")
                         }
-                        // Ended by the deadline.
                         try? await Task.sleep(for: .seconds(3600))
                     }
                 }
             }
         }
         await clock.waitForSleepers(count: 1)
-        await clock.advance(by: .seconds(1))   // the deadline passes; the scope exits
+        await clock.advance(by: .seconds(1))
 
-        // The newest finalizer (300 ms) is timed with the 250 ms floor and abandoned...
         let first = await eventually { clock.pendingDeadlines.map(\.offset) == [.milliseconds(1250), .milliseconds(1300)] }
         #expect(first, "\(clock.pendingDeadlines)")
         await clock.advance(to: clock.now.advanced(by: .milliseconds(250)))
-        // ...and the next, which needs 200 ms, still gets its own floor and finishes.
         let second = await eventually { clock.pendingDeadlines.map(\.offset) == [.milliseconds(1450), .milliseconds(1500)] }
         #expect(second, "\(clock.pendingDeadlines)")
         await clock.advance(to: clock.now.advanced(by: .milliseconds(200)))
@@ -144,9 +123,6 @@ struct ScopeExitFailureModeTests {
         #expect(!events.names.contains("scope.finalizer_failed"))
     }
 
-    /// design/04 says an abandoned finalizer is abandoned "via the ledger"
-    /// and principle 3 says abandonment is counted. Review finding 12: the
-    /// finalizer task is in neither the TaskLedger nor AbandonedWork.
     @Test(.stoic(seed: 8), .timeLimit(.minutes(1)))
     func anAbandonedFinalizerIsAccountedFor() async {
         let clock = TestClock()
@@ -168,9 +144,6 @@ struct ScopeExitFailureModeTests {
         hung.open()
     }
 
-    /// Cleanup keeps its own time. The deadline that ended the body has
-    /// passed; a finalizer that inherited it would have every Stoic call it
-    /// makes refused, or run already cancelled.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/04", "a finalizer calls a Stoic primitive after the deadline that ended the scope"))
     func aFinalizerAfterTheDeadlineRunsUnderItsOwnAllowance() async {
         let clock = TestClock()
@@ -199,12 +172,9 @@ struct ScopeExitFailureModeTests {
         await clock.waitForSleepers(count: 2)
         await clock.advance(by: .seconds(1))
         await task.value
-        // The enclosing deadline has passed, so the finalizer's allowance is the floor.
         #expect(observed.value == ["deadline in \(ScopeState.exitDeadlineFloor)", "timeout cancelled on entry: false", "bulkhead ran"])
     }
 
-    /// The same for a saga: the refund that undoes a charge is not refused
-    /// because the deadline that ended the saga has passed.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/04", "a finalizer calls a Stoic primitive after the deadline that ended the scope"))
     func aCompensationAfterTheDeadlineIsNotRefused() async {
         let clock = TestClock()
@@ -221,7 +191,7 @@ struct ScopeExitFailureModeTests {
                                 refund.mutate { $0 = "refused: \(error)" }
                             }
                         }
-                        try await Ambient.sleep(for: .seconds(3600))   // shipping hangs; the deadline ends the saga
+                        try await Ambient.sleep(for: .seconds(3600))
                     }
                 }
             }
@@ -232,8 +202,6 @@ struct ScopeExitFailureModeTests {
         #expect(refund.value == "refunded")
     }
 
-    /// A deadline with time left bounds the exit, as the exit budget does:
-    /// a scope inside a two-second timeout does not take ten seconds more.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/04", "the enclosing deadline has time left at exit"))
     func theEnclosingDeadlineBoundsEachFinalizer() async {
         let clock = TestClock()
@@ -247,17 +215,14 @@ struct ScopeExitFailureModeTests {
                 }
             }
         }
-        await clock.waitForSleepers(count: 2)   // the timeout and the body
+        await clock.waitForSleepers(count: 2)
         await clock.advance(by: .seconds(1))
-        await clock.waitForSleepers(count: 2)   // the timeout and the finalizer's timer
-        // One second of the deadline is left: the finalizer gets that, not its five.
+        await clock.waitForSleepers(count: 2)
         #expect(clock.pendingDeadlines.map(\.offset) == [.seconds(2), .seconds(2)])
         await clock.advance(by: .seconds(1))
         await task.value
     }
 
-    /// Waiting for forks is part of the exit and charged to its budget: a
-    /// fork that uses it up leaves the finalizers only the floor.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/04", "waiting for forks uses up the exit budget"))
     func waitingForForksIsChargedToTheExitBudget() async throws {
         let clock = TestClock()
@@ -272,19 +237,14 @@ struct ScopeExitFailureModeTests {
             }
         }
         await clock.waitForSleepers(count: 1)
-        // The fork gets the budget's second, not its five.
         #expect(clock.pendingDeadlines.map(\.offset) == [.seconds(1)])
         await clock.advance(by: .seconds(1))
         await clock.waitForSleepers(count: 1)
-        // The budget is spent: the finalizer gets the floor.
         #expect(clock.pendingDeadlines.map(\.offset) == [.seconds(1) + ScopeState.exitDeadlineFloor])
         await clock.advance(by: ScopeState.exitDeadlineFloor)
         try await task.value
     }
 
-    /// The fork wait is not shortened by a passed deadline, as a finalizer's
-    /// allowance is: that would abandon, still running, every fork whose
-    /// cooperative stop takes longer than the floor.
     @Test(.timeLimit(.minutes(1))) func aPassedDeadlineDoesNotShortenTheForkWait() async throws {
         let clock = TestClock()
         let stubborn = AsyncGate()
@@ -299,9 +259,7 @@ struct ScopeExitFailureModeTests {
                 }
             }
         }
-        await clock.waitForSleepers(count: 2)   // the timeout and the body
-        // The fork wait is the sleep that begins after the advance: the
-        // body's own, cancelled by the timeout, is still counted until then.
+        await clock.waitForSleepers(count: 2)
         let mark = clock.totalSleeps
         await clock.advance(by: .seconds(1))
         await clock.waitForSleepers(newerThan: mark)
@@ -310,9 +268,6 @@ struct ScopeExitFailureModeTests {
         _ = try? await task.value
     }
 
-    /// A hung finalizer is abandoned, and counted while it runs: the release
-    /// behind it of what it may still be using is quarantined, not closed
-    /// under it. It reads the deadline as its cause.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/04", "a finalizer hangs"))
     func anAbandonedFinalizerQuarantinesTheReleasesBehindIt() async {
         let clock = TestClock()
@@ -342,9 +297,6 @@ struct ScopeExitFailureModeTests {
         #expect(cause.value == .deadline)
     }
 
-    /// A saga's compensation that overruns is abandoned and the chain goes
-    /// on, but out of order: each compensation that starts while it still
-    /// runs is reported.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/04", "a saga's compensation overruns"))
     func aCompensationThatOverrunsIsReportedForEachOneThatOverlapsIt() async {
         let clock = TestClock()
@@ -382,9 +334,6 @@ struct ServiceFailureModeTests {
     static let cache = ServiceKey<Int>("cache")
     static let late = ServiceKey<Int>("late")
 
-    /// "the app's task is cancelled" during the start phase: the caller sees
-    /// cancellation (not a start failure), what finished starting is stopped
-    /// (newest first, with Exit.cancelled), and what never finished is not.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/08", "the app's task is cancelled"))
     func cancellingWhileServicesStartStopsWhatStartedAndReportsCancellation() async {
         let log = OrderLog()
@@ -398,12 +347,12 @@ struct ServiceFailureModeTests {
             } stop: { _, exit in log.append("stop database \(exit)") }
             Provide(Self.cache, needs: [Self.database.any]) { _ in
                 cacheEntered.open()
-                try await Task.sleep(for: .seconds(3600))   // cancellable: never finishes starting
+                try await Task.sleep(for: .seconds(3600))
                 return 2
             } stop: { _, _ in log.append("stop cache (it never started)") }
             Provide(Self.late) { _ in
                 lateEntered.open()
-                await lateMayFinish.wait()   // ignores cancellation: finishes after it
+                await lateMayFinish.wait()
                 log.append("late started")
                 return 3
             } stop: { _, exit in log.append("stop late \(exit)") }
@@ -434,10 +383,9 @@ struct SupervisionFailureModeTests {
         func next() -> Int { starts.mutate { $0 += 1; return $0 } }
     }
 
-    /// "a child ran long then failed: backoff restarts" (resetAfter).
     @Test(.timeLimit(.minutes(1)), .failureMode("design/09", "a child ran long and then failed"), arguments: [
-        (resetAfter: Duration.seconds(20), thirdDelay: Duration.seconds(1)),     // ran 25 s: starts over
-        (resetAfter: Duration.seconds(3600), thirdDelay: Duration.seconds(4)),   // control: the backoff keeps growing
+        (resetAfter: Duration.seconds(20), thirdDelay: Duration.seconds(1)),
+        (resetAfter: Duration.seconds(3600), thirdDelay: Duration.seconds(4)),
     ])
     func aChildThatRanLongStartsItsBackoffOver(resetAfter: Duration, thirdDelay: Duration) async {
         let clock = TestClock()
@@ -450,9 +398,9 @@ struct SupervisionFailureModeTests {
         ) {
             Child("worker") { _ in
                 switch script.next() {
-                case 1: throw Crash()                                        // t = 0: fails at once
-                case 2: try await Ambient.sleep(for: .seconds(5)); throw Crash()    // a short run
-                case 3: try await Ambient.sleep(for: .seconds(25)); throw Crash()   // a long run
+                case 1: throw Crash()
+                case 2: try await Ambient.sleep(for: .seconds(5)); throw Crash()
+                case 3: try await Ambient.sleep(for: .seconds(25)); throw Crash()
                 default: try await Ambient.sleep(for: .seconds(100_000))
                 }
             }
@@ -461,14 +409,14 @@ struct SupervisionFailureModeTests {
 
         await clock.waitForSleepers(count: 1)
         #expect(clock.pendingDeadlines.first?.offset == .seconds(1), "first restart waits the base delay")
-        await clock.advance(by: .seconds(1))                                 // t = 1: run 2 starts
+        await clock.advance(by: .seconds(1))
         await clock.waitForSleepers(count: 1)
-        await clock.advance(by: .seconds(5))                                 // t = 6: run 2 fails
+        await clock.advance(by: .seconds(5))
         await clock.waitForSleepers(count: 1)
         #expect(clock.pendingDeadlines.first?.offset == .seconds(6 + 2), "a short run does not reset: the delay doubles")
-        await clock.advance(by: .seconds(2))                                 // t = 8: run 3 starts
+        await clock.advance(by: .seconds(2))
         await clock.waitForSleepers(count: 1)
-        await clock.advance(by: .seconds(25))                                // t = 33: run 3 fails
+        await clock.advance(by: .seconds(25))
         await clock.waitForSleepers(count: 1)
         #expect(clock.pendingDeadlines.first?.offset == .seconds(33) + thirdDelay, "after \(resetAfter) of running")
 
@@ -476,8 +424,6 @@ struct SupervisionFailureModeTests {
         _ = try? await run.value
     }
 
-    /// "the Mac sleeps": heartbeats are measured on the liveness clock, which
-    /// stops while the machine sleeps; the wall clock keeps going.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/09", "the Mac sleeps"), arguments: [false, true])
     func aHeartbeatDoesNotFireWhileTheLivenessClockStandsStill(machineSleeps: Bool) async {
         let wall = TestClock()
@@ -487,7 +433,7 @@ struct SupervisionFailureModeTests {
         let supervisor = Supervisor(label: "tap", backoff: .immediate) {
             Child("tap", heartbeat: .init(interval: .seconds(5), misses: 2, grace: .seconds(10))) { _ in
                 _ = script.next()
-                try await Task.sleep(for: .seconds(3600))   // never beats
+                try await Task.sleep(for: .seconds(3600))
             }
         }
         let run = Task {
@@ -499,7 +445,6 @@ struct SupervisionFailureModeTests {
         }
 
         #expect(await eventually { script.starts.value == 1 })
-        // 20 s of wall time pass: the grace period and two silent intervals.
         for seconds in [10, 5, 5] {
             await liveness.waitForSleepers(count: 1)
             await wall.advance(by: .seconds(seconds))
@@ -507,12 +452,9 @@ struct SupervisionFailureModeTests {
         #expect(wall.now.offset == .seconds(20), "wall time passed")
 
         if machineSleeps {
-            // The control below shows the same wall time is enough to hang
-            // a child on one clock; here the liveness clock never moved.
             #expect(liveness.now.offset == .zero)
             #expect(script.starts.value == 1)
             #expect(!events.names.contains("supervisor.child_hung"), "a process that was asleep was not hung")
-            // The machine wakes; liveness time passes, and now it is hung.
             for seconds in [10, 5, 5] {
                 await liveness.waitForSleepers(count: 1)
                 await liveness.advance(by: .seconds(seconds))
@@ -527,8 +469,6 @@ struct SupervisionFailureModeTests {
     enum Mode: Sendable, Hashable { case off, on }
     enum Flip: Sendable { case toggle }
 
-    /// "the machine is deallocated: observers finish", and its running state
-    /// work is cancelled.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/07", "the machine is deallocated"))
     func deallocatingAStateMachineFinishesItsObserversAndCancelsItsWork() async {
         let seen = SendableBox<[Mode]>([])
@@ -555,8 +495,6 @@ struct SupervisionFailureModeTests {
         await observerFinished.wait()
         await workCancelled.wait()
         await observer.value
-        // (The stream keeps only the newest state, so the observer may not
-        // have seen .off, but it saw where the machine ended.)
         #expect(seen.value.last == .on)
     }
 }

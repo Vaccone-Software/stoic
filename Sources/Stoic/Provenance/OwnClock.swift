@@ -21,7 +21,6 @@ public struct OwnClock: Evidence, Hashable {
     fileprivate init() {}
 }
 
-/// `Moment.stamped()`'s authority, private to this file.
 private let ownClockMinter = Minter<OwnClock>(OwnClock.Mint())
 
 extension Moment {

@@ -1,27 +1,6 @@
 internal import Foundation
 public import Stoic
 
-/// What `JournaledLifecycleStore` writes: journal records and snapshots made
-/// of length-prefixed JSON documents, so a document this build cannot decode
-/// (a state a newer build added) is kept as its bytes, untouched, and
-/// written back as it was.
-///
-/// Integers are little-endian. A *document* is `length:u32 | JSON`. Every
-/// record starts `type:u8 | handedOff:u64 | seen:i128`: the journal sequence
-/// up to which every commit's effects are in the outbox, and the latest
-/// moment the store has seen, in attoseconds since 1970. Then, by type:
-///
-/// - `0x01` insert: `id | head` (documents);
-/// - `0x02` commit: `id | head | entryCount:u32 | entry* | effectCount:u32 |
-///   (keyLength:u8 | key | delivery)*`, each delivery a `LifecycleDelivery`
-///   document, exactly the bytes handed to the outbox;
-/// - `0x03` purge: `count:u32 | id*`;
-/// - `0x04` mark: nothing more (the moment and hand-off mark at close).
-///
-/// A snapshot is `format:u8 (1) | handedOff:u64 | seen:i128 | count:u32 |
-/// (id | head | entryCount:u32 | entry*)*`, every record in insertion order.
-/// Heads are `LifecycleRecord`'s encoded form and entries
-/// `LifecycleEntry`'s (design/27), with sorted keys.
 enum LifecycleStoreFormat {
     enum Kind: UInt8 {
         case insert = 0x01
@@ -30,13 +9,11 @@ enum LifecycleStoreFormat {
         case mark = 0x04
     }
 
-    /// One effect of a commit, as handed to the outbox.
     struct Effect: Sendable {
         let key: IdempotencyKey
         let delivery: [UInt8]
     }
 
-    /// A record as the journal holds it, its documents not yet decoded.
     struct Record {
         let kind: Kind
         let handedOff: UInt64
@@ -46,14 +23,11 @@ enum LifecycleStoreFormat {
         var effects: [Effect] = []
     }
 
-    /// The store as a snapshot holds it.
     struct Snapshot {
         let handedOff: UInt64
         let seen: Moment
         var records: [(id: [UInt8], head: [UInt8], entries: [[UInt8]])] = []
     }
-
-    // MARK: JSON
 
     static func encode(_ value: some Encodable, _ what: String) throws(StoreError) -> [UInt8] {
         let encoder = JSONEncoder()
@@ -65,7 +39,6 @@ enum LifecycleStoreFormat {
         }
     }
 
-    /// `bytes` decoded, or `nil` if they do not decode as `type`.
     static func decode<T: Decodable>(_ type: T.Type, from bytes: [UInt8]) -> T? {
         do {
             return try JSONDecoder().decode(type, from: Data(bytes))
@@ -73,8 +46,6 @@ enum LifecycleStoreFormat {
             return nil
         }
     }
-
-    // MARK: Writing
 
     static func header(_ kind: Kind, handedOff: UInt64, seen: Moment) -> [UInt8] {
         [kind.rawValue] + littleEndian(handedOff) + littleEndian(seen.sinceEpoch.attoseconds)
@@ -96,7 +67,6 @@ enum LifecycleStoreFormat {
         for entry in entries { bytes += document(entry) }
         bytes += littleEndian(UInt32(effects.count))
         for effect in effects {
-            // An effect key is 32 hexadecimal digits.
             let key = Array(effect.key.rawValue.utf8)
             bytes += [UInt8(key.count)] + key + document(effect.delivery)
         }
@@ -123,9 +93,6 @@ enum LifecycleStoreFormat {
         return bytes
     }
 
-    // MARK: Reading
-
-    /// Reads `bytes` front to back; any read past the end is corruption.
     struct Reader {
         let bytes: [UInt8]
         let path: String

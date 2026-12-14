@@ -59,13 +59,9 @@ public struct JSONSchemaOptions: Sendable, Hashable {
     }
 }
 
-/// Writing Draft-07 from what the exporter wrote in Draft 2020-12: the same
-/// document, with the four things that differ said the Draft-07 way.
 enum JSONSchemaDraft07 {
     static let uri = "http://json-schema.org/draft-07/schema#"
 
-    /// The root document: `$defs` becomes `definitions`, every `$ref` is
-    /// re-pointed, and `$schema` names Draft-07.
     static func root(_ document: JSONObject) -> JSONObject {
         var out = JSONObject()
         for member in document {
@@ -76,7 +72,6 @@ enum JSONSchemaDraft07 {
             default: out[member.key] = member.value
             }
         }
-        // The rest of the root is a schema like any other.
         let converted = schema(out)
         var result = JSONObject()
         for member in converted { result[member.key] = member.value }
@@ -95,7 +90,6 @@ enum JSONSchemaDraft07 {
         return .object(schema(members))
     }
 
-    /// One schema, its sub-schemas converted where the keywords that hold them are.
     private static func schema(_ members: JSONObject) -> JSONObject {
         var out = JSONObject()
         for member in members {
@@ -116,7 +110,6 @@ enum JSONSchemaDraft07 {
                 out[member.key] = member.value
             }
         }
-        // Draft-07 ignores the keywords beside a `$ref`: say them beside an `allOf`.
         guard let reference = out["$ref"], out.count > 1 else { return out }
         var wrapped = JSONObject()
         for member in out where member.key != "$ref" && member.key != "allOf" { wrapped[member.key] = member.value }

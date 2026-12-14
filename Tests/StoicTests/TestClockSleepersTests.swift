@@ -9,7 +9,6 @@ struct TestClockSleepersTests {
         let clock = TestClock()
         let woken = Mutex<[Int]>([])
         await withTaskGroup(of: Void.self) { group in
-            // Deadlines 3, 1, 2, 1, 3, 2 seconds: ids 0..5 in that order.
             for (id, seconds) in [3, 1, 2, 1, 3, 2].enumerated() {
                 group.addTask {
                     try? await clock.sleep(until: clock.now.advanced(by: .seconds(seconds)))
@@ -17,9 +16,6 @@ struct TestClockSleepersTests {
                 }
                 await clock.waitForSleepers(count: id + 1)
             }
-            // One deadline at a time: sleepers sharing a deadline are resumed
-            // together and then run concurrently, so only the order between
-            // deadlines is observable, and only if each is let finish first.
             for (second, expected) in [(1, [1, 3]), (2, [2, 5]), (3, [0, 4])] {
                 await clock.advance(by: .seconds(1))
                 await clock.waitForSleepers(count: 6 - 2 * second)
@@ -62,12 +58,6 @@ struct TestClockSleepersTests {
         #expect(clock.fireNextDeadline() == nil)
     }
 
-    /// A cancellation can land between a sleep taking its place and
-    /// registering: the sleep must still end, with `CancellationError`, and
-    /// must not register afterwards, whichever side of that gap it lands on.
-    /// The gap is not one a test can hold open, so this cancels sleeps from
-    /// another task while they start, many times over; a sleep that missed its
-    /// cancellation would never end, and the time limit would catch it.
     @Test(.timeLimit(.minutes(1))) func aSleeperCancelledAsItStartsNeverRegisters() async throws {
         let clock = TestClock()
         for _ in 0..<200 {
@@ -86,8 +76,6 @@ struct TestClockSleepersTests {
 
     @Test(.timeLimit(.minutes(1)))
     func thirtyThousandTimersFireInLinearishTime() async throws {
-        // Finding the earliest deadline used to scan every sleeper, per
-        // fire: 30,000 distinct deadlines took minutes in a debug build.
         let clock = TestClock()
         let count = 30_000
         await withTaskGroup(of: Void.self) { group in

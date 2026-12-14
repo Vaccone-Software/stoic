@@ -2,56 +2,37 @@
 import SwiftDiagnostics
 import SwiftSyntax
 
-/// A stored property of the struct, understood.
 struct FieldModel {
-    /// The property, as written (with backticks if it needs them).
     var property: String
-    /// The key in JSON, unquoted.
     var key: String
-    /// The key as a Swift literal.
     var keyLiteral: String
     var type: ValueType
     var typeText: String
     var doc: String?
     var unit: String?
     var aliases: [(value: String, source: String, node: Syntax)] = []
-    /// The default value as written, if there is one.
     var defaultValue: ExprSyntax?
-    /// Whether the property is a `let`, which only the reader form can fill.
     var isConstant = false
     var deprecation: String?
     var isSecret = false
     var isNullable = false
-    /// `@Lossy`: the outermost array drops the elements that do not decode.
     var isLossy = false
-    /// `@Codable`: the named type inside is read by `JSONDecoder`, not by a schema.
     var isCodable = false
-    /// The `examples:` argument of `@Codable` as written, if it has one.
     var codableExamples: String?
     var scalar: [Marker] = []
     var collection: [Marker] = []
-    /// `@DateFormat`, `@URLFormat` or `@DataFormat`: it reaches the innermost value.
     var format: Marker?
-    /// The declaration, for diagnostics about the field as a whole.
     var node: Syntax
-    /// The node a diagnostic about the key points at.
     var keyNode: Syntax
 }
 
-/// What the struct's members came to.
 struct StructModel {
     var fields: [FieldModel] = []
-    /// Whether some property has no default, so the schema cannot start from
-    /// a default instance and builds the value from the memberwise
-    /// initialiser instead (form (b)).
     var usesReader = false
-    /// The property that receives unknown keys, if one is marked.
     var preserving: String?
     var preservingNode: Syntax?
 }
 
-/// Reads the stored properties of `declaration`, reporting everything that
-/// stops one from being a field.
 func readFields(of declaration: StructDeclSyntax, enclosing: String, reporter: Reporter) -> StructModel {
     var model = StructModel()
     var hasInit = false
@@ -62,9 +43,6 @@ func readFields(of declaration: StructDeclSyntax, enclosing: String, reporter: R
             if initializer.signature.parameterClause.parameters.isEmpty { hasPlainInit = true }
         }
     }
-    // A property with no default means there is no `init()` to start from,
-    // unless the type writes one. The memberwise initialiser is what builds
-    // the value, and it exists only while the type declares no initialiser.
     model.usesReader = !hasInit && declaration.memberBlock.members.contains { member in
         guard let variable = member.decl.as(VariableDeclSyntax.self), !isStatic(variable),
             !markers(in: variable.attributes).contains(where: { $0.kind == .ignored })
@@ -105,13 +83,7 @@ func readFields(of declaration: StructDeclSyntax, enclosing: String, reporter: R
     return model
 }
 
-/// Whether a property stores a value of the type it declares, which is what
-/// the macro reads. A `lazy` property stores nothing until it is first read,
-/// and a property wrapper stores its wrapper: the schema would describe one
-/// thing and the value hold another, so both are refused rather than read
-/// as if they were plain. `@Ignored` leaves either out.
 private func storesWhatItDeclares(_ variable: VariableDeclSyntax, reporter: Reporter) -> Bool {
-    // A computed property is no field, whatever its attributes.
     guard variable.bindings.contains(where: { !isComputed($0) }) else { return true }
     var plain = true
     if let lazy = variable.modifiers.first(where: { $0.name.text == "lazy" }) {
@@ -137,14 +109,12 @@ private func storesWhatItDeclares(_ variable: VariableDeclSyntax, reporter: Repo
     return plain
 }
 
-/// Attributes that say nothing about what a property stores.
 private let permittedAttributes: Set<String> = ["available"]
 
 private func isStatic(_ variable: VariableDeclSyntax) -> Bool {
     variable.modifiers.contains { $0.name.text == "static" || $0.name.text == "class" }
 }
 
-/// Whether a binding computes its value, so that it stores nothing.
 private func isComputed(_ binding: PatternBindingSyntax) -> Bool {
     guard let accessors = binding.accessorBlock else { return false }
     switch accessors.accessors {
@@ -155,9 +125,6 @@ private func isComputed(_ binding: PatternBindingSyntax) -> Bool {
     }
 }
 
-/// A property marked `@Ignored` is not a field, so it takes no other marker.
-/// The memberwise initialiser still has a parameter for it, which the schema
-/// leaves to its default, so in form (b) it needs one.
 private func readIgnored(
     _ variable: VariableDeclSyntax, markers found: [Marker], model: StructModel, reporter: Reporter
 ) {
@@ -196,7 +163,6 @@ private func readField(
             Problem(id: "pattern-property", message: "declare one property per name: the schema needs each property's name and type"))
         return nil
     }
-    // Computed properties are not stored, so they are not part of the value.
     if isComputed(binding) {
         for marker in found {
             reporter.error(
@@ -211,8 +177,6 @@ private func readField(
     let name = pattern.identifier.text
     let isConstant = variable.bindingSpecifier.text == "let"
     let startErrors = reporter.errorCount
-    // A constant is filled by the initialiser, which is how the reader form
-    // builds the value; the default instance form writes to the property.
     if isConstant && (!model.usesReader || binding.initializer != nil) {
         reporter.error(
             pattern,
@@ -222,7 +186,6 @@ private func readField(
             fixIts: [.replacing(variable.bindingSpecifier, with: "var", "declare `\(name)` with `var`")])
     }
 
-    // The type: written, or read off a literal default.
     var typeNode: TypeSyntax?
     var typeText: String?
     if let annotation = binding.typeAnnotation {
@@ -263,7 +226,6 @@ private func readField(
         checkConstraints(of: &field, type: type, reporter: reporter)
     }
     if type?.isSecret == true { field.isSecret = true }
-    // The property that keeps unknown keys is read by the schema, not a field of it.
     if found.contains(where: { $0.kind == .preserveUnknownKeys }) { return nil }
     return reporter.errorCount > startErrors || type == nil ? nil : field
 }
@@ -274,9 +236,6 @@ extension String {
     }
 }
 
-/// The type of `Name(…)` or `Outer.Name(…)`: a call whose callee is spelt as
-/// a type. (A function with a capital letter would fool this, and the
-/// generated code would then fail to compile, naming it.)
 private func constructedType(by expression: ExprSyntax) -> String? {
     guard let call = expression.as(FunctionCallExprSyntax.self) else { return nil }
     let callee = call.calledExpression
@@ -292,7 +251,6 @@ private func constructedType(by expression: ExprSyntax) -> String? {
     return isTypeName(callee) ? callee.trimmedDescription : nil
 }
 
-/// The type a literal has when Swift infers it.
 private func literalType(of expression: ExprSyntax) -> String? {
     if expression.is(IntegerLiteralExprSyntax.self) { return "Int" }
     if expression.is(FloatLiteralExprSyntax.self) { return "Double" }
@@ -390,7 +348,6 @@ private func readMarkers(
     }
 }
 
-/// The markers that are about the property as a whole.
 private func checkMarkersAgainstType(_ found: [Marker], type: ValueType, field: FieldModel, reporter: Reporter) {
     for marker in found {
         switch marker.kind {
@@ -447,7 +404,6 @@ private func checkMarkersAgainstType(_ found: [Marker], type: ValueType, field: 
     }
 }
 
-/// The single string literal a marker takes, or a diagnostic.
 private func stringArgument(_ marker: Marker, reporter: Reporter) -> (value: String, source: String)? {
     guard let argument = marker.arguments.first else {
         reporter.error(marker.node, Problem(id: "missing-argument", message: "\(marker.name) needs a string literal"))

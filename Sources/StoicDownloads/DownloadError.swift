@@ -83,8 +83,6 @@ public enum DownloadError: Error, Sendable, CustomStringConvertible {
         }
     }
 
-    /// A short, public name for the kind of error, for events: the text of
-    /// the error may hold a path.
     var kind: String {
         switch self {
         case .http: "http"
@@ -100,8 +98,6 @@ public enum DownloadError: Error, Sendable, CustomStringConvertible {
         }
     }
 
-    /// Whether the partial file is no use after this error: its bytes are
-    /// not the file (they failed their digest, or went past the limit).
     var invalidatesPartial: Bool {
         switch self {
         case .digestMismatch, .byteLimitExceeded, .sizeMismatch: true
@@ -115,16 +111,10 @@ extension DownloadError: Retryable {
     public var retryDecision: RetryDecision { .stop }
 }
 
-/// What ends a transfer inside the downloader: a failure to report, or the
-/// caller's cancellation, which is neither a failure nor wrapped (it leaves
-/// the public API as `CancellationError`). Internal flow is typed with it, so
-/// each step says in its signature what can stop it.
 enum Stop: Error, Sendable, Retryable {
     case failed(DownloadError)
     case cancelled
 
-    /// A declared operation that runs a download must not repeat it: the
-    /// downloader's own schedule did the repeating.
     var retryDecision: RetryDecision { .stop }
 }
 
@@ -132,9 +122,6 @@ extension Stop {
     init(_ error: DownloadError) { self = .failed(error) }
     init(_ error: StoreError) { self = .failed(.store(error)) }
 
-    /// The stop that a cancelled task is: the caller's deadline passing is
-    /// `deadlineExceeded` (a rejection, as for `send`), and anything else is
-    /// the caller's cancellation, which is not a failure.
     static var cancellation: Stop {
         if CancellationCause.current == .deadline || Deadline.current?.hasPassed == true { return .failed(.deadlineExceeded) }
         return .cancelled

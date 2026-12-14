@@ -1,17 +1,10 @@
 #if canImport(FoundationNetworking)
-// URLSession and HTTPURLResponse live here on Linux, so Foundation itself
-// is in no public declaration of this file there.
 internal import Foundation
 public import FoundationNetworking
 #else
 public import Foundation
 #endif
 public import Stoic
-
-// HTTP status semantics for retry: which statuses are worth repeating, and
-// what a `Retry-After` header asks for. The client uses them for every
-// response; they are public so code that talks HTTP some other way makes
-// the same decisions.
 
 /// How an HTTP response status should be treated, following the semantics
 /// of RFC 9110 and the common practice of the large APIs.

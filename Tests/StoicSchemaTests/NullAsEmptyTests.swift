@@ -5,7 +5,6 @@ import Testing
 
 @testable import StoicSchema
 
-/// A section of a file that a person may empty out by writing `null`.
 struct Scroll: Sendable, Equatable {
     var speed = 1000.0
     var smooth = true
@@ -86,7 +85,6 @@ struct NullAsEmptyTests {
         let schema = Schema<Sections>.object(Sections.self, default: Sections()) {
             Field("scroll", \.scroll, Scroll.schema.readingNullAsEmpty(), doc: "Scrolling.")
         }
-        // Nothing below a null can be wrong; a document with a null and a bad sibling points at the sibling.
         let decoded = schema.decodeReporting("{\n  \"scroll\": null,\n  \"zzz\": 1\n}", options: .lenient)
         #expect(decoded.issues.map(\.code) == [.unknownKey])
         #expect(decoded.issues.first?.source?.start.line == 3)

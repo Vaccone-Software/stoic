@@ -3,12 +3,8 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// design/30's failure modes that one pass, or a few, prove: reading, the
-/// plan, the guard and its holds, corrections and their keys, verification.
 @Suite("Reconciler passes")
 struct ReconcilerTests {
-    // MARK: Reading
-
     @Test(.failureMode("design/30", "the truth cannot be read"))
     func anUnreadableTruthCorrectsAndRemovesNothing() async throws {
         try await onReconcilerTime { _, events in
@@ -52,7 +48,6 @@ struct ReconcilerTests {
         try await onReconcilerTime { _, events in
             let derived = Side(entries(100), label: "derived")
             let pages = (0..<5).map { page in entries(20, offset: page * 20) }
-            // The contract's read: every page, or a throw.
             let complete = ScriptedReconciliation(
                 truth: { _, _ in
                     var all: [String: Int] = [:]
@@ -65,8 +60,6 @@ struct ReconcilerTests {
                 derived: { scope, _ in try await derived.read(scope) },
                 apply: { _, _ in Issue.record("nothing is corrected") })
             await #expect(throws: ReconcileError.self) { try await Reconciler(complete, policy: quickPolicy()).pass() }
-            // A defective read that returns the two pages it got: the guard
-            // limits what it can do.
             let truncating = ScriptedReconciliation(
                 truth: { _, _ in pages[0].merging(pages[1]) { $1 } },
                 derived: { scope, _ in try await derived.read(scope) },
@@ -88,8 +81,8 @@ struct ReconcilerTests {
             let derived = Side(["a": 1, "z": 26], label: "derived")
             let applied = Mutex<[String]>([])
             let reconciliation = ScriptedReconciliation(
-                truth: { _, _ in ["a": 2] },   // asked for "a" and "z", it also says nothing of "z": "z" is removable…
-                derived: { _, _ in ["a": 1, "z": 26, "q": 17] },   // …and it returns "q", which nobody asked for
+                truth: { _, _ in ["a": 2] },
+                derived: { _, _ in ["a": 1, "z": 26, "q": 17] },
                 apply: { correction, _ in applied.withLock { $0.append(correction.key) } })
             _ = derived
             let reconciler = Reconciler(reconciliation, policy: quickPolicy())
@@ -103,8 +96,6 @@ struct ReconcilerTests {
         }
     }
 
-    // MARK: The guard
-
     @Test(.failureMode("design/30", "a full pass reads an empty truth and a non-empty derived side"))
     func anEmptyTruthIsHeldWithEveryKey() async throws {
         try await onReconcilerTime { _, events in
@@ -113,8 +104,6 @@ struct ReconcilerTests {
             await truth.inject(.readEmpty)
             let reconciler = Reconciler(SideSync(truth: truth, derived: derived), policy: quickPolicy())
             let report = try await reconciler.pass()
-            // Four removals of four would pass the count of five: only the
-            // empty-truth rule holds them.
             #expect(report.held == 4)
             #expect(report.outcome == .held)
             #expect(await derived.writes.isEmpty)
@@ -136,8 +125,6 @@ struct ReconcilerTests {
             let reconciler = Reconciler(SideSync(truth: truth, derived: derived), policy: quickPolicy())
             _ = try await reconciler.pass()
             #expect(reconciler.status.hold?.truthWasEmpty == true)
-            // Six entries the truth never had appear and are triggered
-            // together: past the count of five, so they join the hold.
             for index in 100..<106 { await derived.set(key(index), 1) }
             let report = try await reconciler.pass(.keys(Set((100..<106).map(key))))
             #expect(report.held == 6)
@@ -178,11 +165,11 @@ struct ReconcilerTests {
     func removalsWithinTheGuardComeAfterEveryCreateAndUpdate() async throws {
         try await onReconcilerTime { _, _ in
             var wanted = entries(910)
-            wanted["k0000"] = -1   // an update
-            wanted["new"] = 7      // a create, sorting after every k
+            wanted["k0000"] = -1
+            wanted["new"] = 7
             let truth = Side(wanted, label: "truth")
             var held = entries(1_000)
-            for index in 900..<910 { held[key(index)] = nil }   // ten creates
+            for index in 900..<910 { held[key(index)] = nil }
             let derived = Side(held, label: "derived")
             let reconciler = Reconciler(SideSync(truth: truth, derived: derived), policy: quickPolicy { $0.concurrency = 1 })
             let report = try await reconciler.pass()
@@ -209,7 +196,6 @@ struct ReconcilerTests {
             try await reconciler.pass()
             #expect(reconciler.status.hold == first, "the same hold, since the same moment")
             #expect(events.count("reconciler.removals_held") == 1)
-            // Another set replaces it, and is reported again.
             await truth.set(key(0), nil)
             try await reconciler.pass()
             #expect(reconciler.status.hold?.removals == 51)
@@ -243,7 +229,6 @@ struct ReconcilerTests {
             let reconciler = Reconciler(SideSync(truth: truth, derived: derived), policy: quickPolicy())
             try await reconciler.pass()
             let hold = try #require(reconciler.status.hold)
-            // Another key appears: the confirmed set plus as many as the guard allows.
             await derived.set("late", 1)
             try reconciler.confirm(hold, by: ana, because: "the test calendar was retired on purpose")
             let event = try #require(events.events(named: "reconciler.removals_confirmed").first)
@@ -257,11 +242,9 @@ struct ReconcilerTests {
 
             let report = try await reconciler.pass()
             #expect(report.confirmation == "the test calendar was retired on purpose")
-            // The truth is still empty: the one key beyond the confirmation is held again.
             #expect(report.applied == 30)
             #expect(await derived.entries == ["late": 1])
             #expect(reconciler.status.hold?.keys == ["late"])
-            // The confirmation was used: the next pass holds as any would.
             let next = try await reconciler.pass()
             #expect(next.confirmation == nil)
             #expect(next.held == 1)
@@ -295,7 +278,6 @@ struct ReconcilerTests {
             try await first.pass()
             let hold = try #require(first.status.hold)
             try first.confirm(hold, by: ana, because: "confirmed before the relaunch")
-            // A relaunch: nothing of the old reconciler is kept.
             let relaunched = Reconciler(SideSync(truth: truth, derived: derived), policy: quickPolicy())
             #expect(relaunched.status.hold == nil)
             let report = try await relaunched.pass()
@@ -319,15 +301,12 @@ struct ReconcilerTests {
             let reports = try await [first, second]
             #expect(reports.allSatisfy { $0.held == 10 }, "ten of twenty is past the guard for both")
             #expect(await derived.entries.count == 20)
-            // Their work is the same work twice; reading back settles it.
             #expect(reports.map(\.applied) == [10, 10])
             #expect(await derived.entries.filter { $0.key < "k0010" } == entries(10))
             try await one.pass(.keys(Set(entries(10).keys)))
             #expect(one.status.phase == .held(differences: 10))
         }
     }
-
-    // MARK: Corrections
 
     @Test(.failureMode("design/30", "a correction fails"))
     func aFailedCorrectionWaitsItsBackoffAndStaysADifference() async throws {
@@ -345,7 +324,6 @@ struct ReconcilerTests {
             #expect(event.level == .notice)
             #expect(event["kind"]?.description == "create")
             #expect(event.fields.first { $0.key == "key" }?.privacy == .private)
-            // Waiting: skipped, still a difference.
             let next = try await reconciler.pass()
             #expect(next.waiting == 1)
             #expect(next.applied == 0)
@@ -382,7 +360,6 @@ struct ReconcilerTests {
             #expect(event["passes"]?.description == "3")
             #expect(event["reason"]?.description == "failing")
             #expect(event["reference"]?.description != nil)
-            // Still retried on its backoff: the sixth attempt succeeds.
             try await reconciler.pass()
             #expect(await derived.entries == ["a": 1])
         }
@@ -434,10 +411,8 @@ struct ReconcilerTests {
             let derived = Side([:], label: "derived")
             await derived.inject(.dropWrite("a"), times: 10)
             let reconciler = Reconciler(SideSync(truth: truth, derived: derived), policy: quickPolicy())
-            try await reconciler.pass()   // written, dropped
+            try await reconciler.pass()
             #expect(reconciler.status.phase == .converging(differences: 1))
-            // Each verdict takes two passes: one reads it back (did not take)
-            // and holds it on its backoff; the next corrects it again.
             for pass in 0..<5 {
                 await clock.advance(by: .seconds(8))
                 try await reconciler.pass()
@@ -462,8 +437,8 @@ struct ReconcilerTests {
                 await clock.advance(by: .seconds(8))
             }
             #expect(reconciler.status.stuck.count == 1)
-            try await reconciler.pass()   // applies
-            try await reconciler.pass()   // reads it back
+            try await reconciler.pass()
+            try await reconciler.pass()
             #expect(reconciler.status.stuck.isEmpty)
             #expect(reconciler.status.phase == .converged)
             let event = try #require(events.events(named: "reconciler.unstuck").first)
@@ -494,7 +469,6 @@ struct ReconcilerTests {
         try await simulated { _, events in
             let truth = Side(entries(6), label: "truth")
             let derived = Side([:], label: "derived")
-            // Each write takes 4 s; two at once; the pass has 6 s.
             await derived.slowWrites(by: .seconds(4))
             let reconciler = Reconciler(SideSync(truth: truth, derived: derived), policy: quickPolicy {
                 $0.concurrency = 2
@@ -529,7 +503,6 @@ struct ReconcilerTests {
             }
             guard case .unreadable(.truth, _)? = outcome else { Issue.record("\(String(describing: outcome))"); return }
             #expect(started.duration(to: clock.now) <= limit, "the read's own deadline, inside the pass's ten minutes")
-            // A hung correction ends the same way, at its own deadline.
             let slowWrites = Side([:], label: "derived")
             await slowWrites.slowWrites(by: .seconds(86_400))
             let writer = Reconciler(SideSync(truth: Side(["a": 1], label: "truth"), derived: slowWrites), policy: quickPolicy())
@@ -577,7 +550,7 @@ struct ReconcilerTests {
             }
             let reconciler = Reconciler(reconciliation, policy: quickPolicy())
             try await reconciler.pass()
-            await truth.set("a", 2)   // the truth moved meanwhile
+            await truth.set("a", 2)
             await clock.advance(by: .seconds(1))
             try await reconciler.pass()
             let sent = keys.withLock { $0 }
@@ -589,7 +562,6 @@ struct ReconcilerTests {
 
     @Test func aCorrectionsKeyIsThePassKeyAndItsPosition() {
         let pass = IdempotencyKey(rawValue: "00112233445566778899aabbccddeeff")
-        // Frozen: a change of construction is a reviewed diff (design/30, As built).
         #expect(IdempotencyKey.reconciliation(pass: pass, position: 0).rawValue == "0c4804553527e1c49e1cd8fed0e0d54b")
         #expect(IdempotencyKey.reconciliation(pass: pass, position: 1).rawValue == "5537be575b75a093e304b3500f92d0f0")
         #expect(IdempotencyKey.reconciliation(pass: pass, position: 0) != IdempotencyKey.reconciliation(pass: pass, position: 1))
@@ -597,8 +569,6 @@ struct ReconcilerTests {
         #expect(IdempotencyKey.reconciliation(pass: other, position: 0) != IdempotencyKey.reconciliation(pass: pass, position: 0))
         #expect(IdempotencyKey.reconciliation(pass: pass, position: 0) != IdempotencyKey.lifecycle(record: pass, entry: 0, position: 0))
     }
-
-    // MARK: Convergence
 
     @Test(.failureMode("design/30", "a full pass finds no difference"))
     func aCleanFullPassIsConvergedAtItsReadingsMoment() async throws {
@@ -629,7 +599,7 @@ struct ReconcilerTests {
             #expect(reconciler.status.phase == .converging(differences: 2), "a reading has not seen them yet")
             #expect(reconciler.status.lastConverged == nil)
             #expect(events.count("reconciler.converged") == 0)
-            try await reconciler.pass(.keys(["a", "b"]))   // the verification pass's reading
+            try await reconciler.pass(.keys(["a", "b"]))
             #expect(reconciler.status.phase == .converged)
             #expect(reconciler.status.lastConverged != nil)
         }
@@ -643,7 +613,7 @@ struct ReconcilerTests {
             let reconciler = Reconciler(SideSync(truth: truth, derived: derived), policy: quickPolicy())
             try await reconciler.pass()
             #expect(reconciler.status.phase == .converged)
-            await derived.set(key(1), 99)   // a coordinator edits the calendar by hand
+            await derived.set(key(1), 99)
             let report = try await reconciler.pass()
             #expect(report.applied == 1)
             #expect(await derived.entries == entries(4), "the truth wins")
@@ -660,7 +630,7 @@ struct ReconcilerTests {
             let derived = Side(entries(4), label: "derived")
             let reconciler = Reconciler(SideSync(truth: truth, derived: derived), policy: quickPolicy())
             try await reconciler.pass()
-            await truth.set("new", 5)   // written, and nobody called changed(_:)
+            await truth.set("new", 5)
             try await reconciler.pass()
             #expect(await derived.entries["new"] == 5)
             #expect(events.count("reconciler.drift_found") == 1)
@@ -675,13 +645,10 @@ struct ReconcilerTests {
             let crashed = Reconciler(SideSync(truth: truth, derived: derived), policy: quickPolicy { $0.concurrency = 1 })
             let handle = TaskHandle()
             let writes = Atomic<Int>(0)
-            // The crash: the fourth write is where the process dies.
             await derived.intercept { call in
                 guard case .write = call, writes.add(1, ordering: .relaxed).newValue == 4 else { return }
                 handle.cancel()
             }
-            // The pass starts once the interceptor can reach its task: on a
-            // busy machine it would otherwise finish before the handle is set.
             let armed = TestGate()
             let task = Task<ReconcilePassReport<String>, any Error> {
                 await armed.wait()
@@ -724,7 +691,7 @@ struct ReconcilerTests {
             let reconciler = Reconciler(SideSync(truth: truth, derived: derived), policy: quickPolicy { $0.concurrency = 1 })
             let (running, impatient) = try await { () async throws -> (ReconcilePassReport<String>, ReconcileError?) in
                 async let running = reconciler.pass()
-                while await truth.calls == 0 { await Task.yield() }   // it holds the lock
+                while await truth.calls == 0 { await Task.yield() }
                 let waited = clock.now
                 let impatient: ReconcileError?
                 do throws(ReconcileError) {
@@ -755,7 +722,6 @@ struct ReconcilerTests {
             let seenCause = Mutex<CancellationCause?>(nil)
             await derived.intercept { call in
                 guard case .write = call, writes.add(1, ordering: .relaxed).newValue == 2 else { return }
-                // What a BackgroundJob does when the system expires its task.
                 cause.record(.systemExpiring)
                 handle.cancel()
                 seenCause.withLock { $0 = CancellationCause.current }
@@ -804,8 +770,6 @@ struct ReconcilerTests {
         }
     }
 
-    // MARK: The plan
-
     @Test func thePlanAppliedToTheActualReadingGivesTheDesiredOne() {
         var generator = SeededGenerator(seed: 7)
         for _ in 0..<300 {
@@ -851,7 +815,6 @@ struct ReconcilerTests {
     }
 }
 
-/// SplitMix64, for the plan's properties.
 struct SeededGenerator: RandomNumberGenerator {
     var state: UInt64
     init(seed: UInt64) { state = seed }

@@ -5,7 +5,6 @@ import Testing
 
 @testable import StoicSchema
 
-/// Numbers a person types, some of which are repaired to a bound.
 struct Feel: Sendable, Equatable {
     var speed = 1000.0
     var steps = 5
@@ -90,7 +89,6 @@ struct RangeClampingSchemaTests {
     }
 
     @Test func theDigitsSentDecideNotADouble() {
-        // Past an integer type's own bound, with a range to clamp to.
         let huge = Schema<Int>.int(.range(1...10)).clampingToRange()
         #expect(huge.decode(.number(JSONNumber(lexeme: "99999999999999999999") ?? JSONNumber(0))).value == 10)
         let fraction = Schema<Double>.double(.range(0...1)).clampingToRange()
@@ -156,8 +154,6 @@ struct RangeClampingSchemaTests {
             #expect(outside.issues[0].suggestions.isEmpty)
         }
 
-        // The same split for a whole number written with a fraction. Strict
-        // refuses both; the bound is not substituted for 6.0.
         let narrow = Schema<Int>.int(.range(0...5)).clampingToRange()
         let four = narrow.decodeReporting("4.0")
         let six = narrow.decodeReporting("6.0")
@@ -170,8 +166,6 @@ struct RangeClampingSchemaTests {
         #expect(narrow.decodeReporting("1e2").value == nil)
         #expect(narrow.decodeReporting("1e2").issues[0].suggestions == ["100"])
 
-        // Lenient accepts the spelling, so a value outside the range is
-        // clamped, and the spelling warning an in-range 4.0 gets is kept.
         let lenientInside = narrow.decodeReporting("4.0", options: .lenient)
         #expect(lenientInside.value == 4)
         #expect(lenientInside.issues.map { "\($0.severity) \($0.code)" } == ["warning type_mismatch"])
@@ -187,22 +181,17 @@ struct RangeClampingSchemaTests {
         #expect(exponent.value == 5)
         #expect(exponent.issues.map(\.code) == [.typeMismatch, .outOfRange])
 
-        // Too wide for the type is still clamped when the spelling is one
-        // the mode accepts, and not when strict refuses the spelling.
         #expect(steps.decodeReporting("1e30").value == nil)
         #expect(steps.decodeReporting("1e30").errors.map(\.code) == [.typeMismatch])
         let wide = steps.decodeReporting("1e30", options: .lenient)
         #expect(wide.value == 10)
         #expect(wide.issues.map { "\($0.severity) \($0.code)" } == ["warning out_of_range"])
 
-        // documented() keeps the integer decoder and wraps the node. The
-        // spelling check has to see through that wrapper.
         let documented = Schema<Int>.int(.range(0...10)).documented("How many.").clampingToRange()
         #expect(documented.decodeReporting("10.9").errors.map(\.code) == [.typeMismatch])
         #expect(documented.decodeReporting("5.5").errors.map(\.code) == [.typeMismatch])
         #expect(documented.decodeReporting("11").value == 10)
 
-        // A fraction of a Double is a number the schema accepts.
         let fraction = Schema<Double>.double(.range(0...1)).clampingToRange()
         #expect(fraction.decodeReporting("0.5").value == 0.5)
         #expect(fraction.decodeReporting("0.5").issues.isEmpty)
@@ -219,8 +208,6 @@ struct RangeClampingSchemaTests {
         #expect(inside.errors.map { "\($0.path) \($0.code)" } == ["$.steps type_mismatch"])
         #expect(outside.errors.map { "\($0.path) \($0.code)" } == ["$.steps type_mismatch"])
 
-        // Lenient settings repair a refused field to its default. 10.9 must
-        // not become 10 while 5.5 becomes the default.
         let lenientInside = Feel.schema.decodeReporting(#"{"steps": 5.5}"#, options: .lenient)
         let lenientOutside = Feel.schema.decodeReporting(#"{"steps": 10.9}"#, options: .lenient)
         #expect(lenientInside.value?.steps == 5)
@@ -228,7 +215,6 @@ struct RangeClampingSchemaTests {
         #expect(lenientInside.repairs.map { "\($0.path) \($0.code)" } == ["$.steps type_mismatch"])
         #expect(lenientOutside.repairs.map { "\($0.path) \($0.code)" } == ["$.steps type_mismatch"])
 
-        // An integer past the bound is still the bound, not the default.
         let clamped = Feel.schema.decodeReporting(#"{"steps": 40}"#, options: .lenient)
         #expect(clamped.value?.steps == 10)
         #expect(clamped.warnings.map(\.code) == [.outOfRange])
@@ -244,8 +230,6 @@ struct RangeClampingSchemaTests {
         #expect(eleven.value == 10)
         #expect(eleven.issues.map(\.code) == [.typeMismatch, .outOfRange])
 
-        // 300 does not fit a UInt8, so there is no spelling warning: the
-        // width refusal is what the bound replaces.
         let threeHundred = byte.decodeReporting("300.0", options: .lenient)
         #expect(threeHundred.value == 10)
         #expect(threeHundred.issues.map { "\($0.severity) \($0.code)" } == ["warning out_of_range"])

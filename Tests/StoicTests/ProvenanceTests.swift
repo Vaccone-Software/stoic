@@ -3,7 +3,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// Editing one of Kindora's events.
 private enum EditEvent: Permission {
     typealias Subject = String
     typealias Principal = Someone
@@ -12,7 +11,6 @@ private enum EditEvent: Permission {
 
 private struct PolicyFailure: Error {}
 
-/// A policy whose answer the test writes.
 private struct ScriptedPolicy: PermissionPolicy {
     typealias Granting = EditEvent
     let name: String
@@ -23,7 +21,6 @@ private struct ScriptedPolicy: PermissionPolicy {
     }
 }
 
-/// The coordinator may edit their own event, and nobody else's.
 private let coordinatorOwnsE42 = ScriptedPolicy(name: "event-coordinator") { who, event in
     who == .staff("coordinator") && event == "e42" ? .allow : .deny("only the event's coordinator edits it")
 }
@@ -32,8 +29,6 @@ private let coordinator = TestProof.principal(Someone.staff("coordinator"))
 
 @Suite("Provenance")
 struct ProvenanceTests {
-    // MARK: Claims and proofs as values
-
     @Test func printingAClaimOrAProofShowsItsTypeNeverItsValue() throws {
         let email = Claimed("parent@example.com")
         #expect("\(email)" == "Claimed<String>")
@@ -84,13 +79,10 @@ struct ProvenanceTests {
         clock.jumpWallClock(by: .seconds(-7_200))
         let stamped = await withTestAmbient(clock: clock) { Moment.stamped() }
         #expect(stamped.value == TestClock.wallClockStart - .seconds(7_200), "what the clock read, as the type says")
-        // A lifecycle raises an entry dated before its record's latest moment (design/27).
         let change = try record.applying(.withdraw, by: .volunteer("v"), because: "changed plans", at: stamped.value)
         #expect(change.entries.last?.at == record.written.updated, "raised to the record's latest moment")
         #expect(change.clockBehind == .seconds(7_200))
     }
-
-    // MARK: Principals
 
     @Test(.failureMode("design/28", "a test needs an authenticated principal"))
     func aTestMintsAPrincipalOnRequest() {
@@ -114,8 +106,6 @@ struct ProvenanceTests {
             #expect(history.last?.by == .principal(.volunteer("v7")), "the value, recorded: a record, not a proof")
         }
     }
-
-    // MARK: Permissions
 
     @Test(.failureMode("design/28", "a policy allows"))
     func anAllowedCheckMintsAGrantOfItsSubject() async throws {
@@ -209,7 +199,6 @@ struct ProvenanceTests {
             try await Ambient.sleep(for: .seconds(30))
             return .allow
         }
-        // Cancelled during `decide`.
         let during = Task {
             try await withTestAmbient(clock: clock, events: events) { () async throws(CancellationError) -> PermissionCheck<EditEvent> in
                 try await slow.check(Claimed("e42"), by: coordinator)
@@ -218,7 +207,6 @@ struct ProvenanceTests {
         await clock.waitForSleepers(count: 1)
         during.cancel()
         await #expect(throws: CancellationError.self) { try await during.value }
-        // Cancelled before it starts: the policy is never asked.
         let before = await withTaskGroup(of: Bool.self) { group in
             group.cancelAll()
             group.addTask {

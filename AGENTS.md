@@ -130,7 +130,11 @@ Package.swift`) only for an escape a reviewer should see.
   only shrink) and on a claim whose row no longer exists.
 - **Events are API.** A new event goes in `EventCatalog`; the catalog test
   fails otherwise. Never rename one.
-- **House style:** prose doc comments that explain _why_; typed errors
+- **House style:** doc comments on public API only; no other comments.
+  Names, types and the contracts in `design/` carry the meaning of the
+  implementation; the only other comments are those a tool reads (a
+  `stoic:allow` reason, `swift-tools-version`, a compile-fail file's
+  `expect-error`, a doc comment `@Schema` turns into `doc:`). Typed errors
   pass through untouched; `Mutex` for synchronous state, never held across
   `await`; events recorded outside locks; no type named `Stoic`.
 - **Commits:** small and focused, each building and passing tests, with a

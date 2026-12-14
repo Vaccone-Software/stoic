@@ -3,42 +3,30 @@ import StoicTesting
 import Synchronization
 import Testing
 
-// Shared fixtures for the operation suites (design/22).
-
-/// A failure the backend may have acted on: a 502, a lost connection.
 struct Transient: Error, Retryable, Equatable {
     var retryDecision: RetryDecision { .retry }
 }
 
-/// A permanent answer from the backend: a 404, a declined card.
 struct Permanent: Error, Retryable, Equatable {
     var retryDecision: RetryDecision { .stop }
 }
 
-/// A failure that proves nothing was sent: no route, connection refused.
 struct Offline: Error, Retryable, Equatable {
     var retryDecision: RetryDecision { .retry }
     var neverReachedBackend: Bool { true }
 }
 
-/// A failure nobody classified.
 struct Unclassified: Error, Equatable {}
 
-/// A bug.
 struct Broken: Defect, Equatable {}
 
-/// What one attempt of a scripted operation does.
 enum Step: Sendable {
     case succeed
     case fail(any Error & Sendable)
-    /// Sleeps on the ambient clock, then does the rest.
     indirect case after(Duration, Step)
-    /// Sleeps until cancelled, then throws `CancellationError`.
     case hang
 }
 
-/// A scripted backend: each call takes the next step (the last repeats), and
-/// every call is recorded with its attempt, key and start time.
 final class Script: Sendable {
     struct Call: Sendable {
         let attempt: Int
@@ -60,7 +48,6 @@ final class Script: Sendable {
     var count: Int { recorded.withLock { $0.count } }
     var keys: [IdempotencyKey] { calls.compactMap(\.key) }
 
-    /// One attempt.
     func call(_ attempt: Attempt) async throws -> Int {
         let at = Ambient.current.clock.now.offset
         recorded.withLock {
@@ -88,8 +75,6 @@ final class Script: Sendable {
     }
 }
 
-/// Runs `operation`'s `perform` with `script`, returning the value or the
-/// `OperationError`.
 func performing(
     _ operation: Backend.Operation,
     _ script: Script,
@@ -105,7 +90,6 @@ func performing(
 }
 
 extension Result {
-    /// The value, if there was one.
     var success: Success? {
         if case .success(let value) = self { return value }
         return nil
@@ -113,7 +97,6 @@ extension Result {
 }
 
 extension OperationError {
-    /// The stop, in words: `failed`, `cancelled`, or the rejection's reason.
     var stopName: String {
         switch stop {
         case .failed: "failed"
@@ -123,8 +106,6 @@ extension OperationError {
     }
 }
 
-/// Runs `body` as a deterministic simulation with no fault points and no
-/// early timers: virtual time passes only when everything sleeps.
 func simulated<R: Sendable>(
     seed: UInt64 = 1,
     sourceLocation: SourceLocation = #_sourceLocation,

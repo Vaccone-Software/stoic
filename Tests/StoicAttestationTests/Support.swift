@@ -13,8 +13,6 @@ let challengeKey = Secret(Array(repeating: UInt8(7), count: 32))
 
 func sha256(_ bytes: [UInt8]) -> [UInt8] { Array(SHA256.hash(data: bytes)) }
 
-/// A device (the stand-in), a server (the gate over an in-memory ledger)
-/// and a test clock whose wall clock both read.
 final class AttestationRig: Sendable {
     let clock = TestClock()
     let events = RecordingInstrumentation()
@@ -36,7 +34,6 @@ final class AttestationRig: Sendable {
         try await withTestAmbient(clock: clock, events: events) { () async throws -> R in try await body() }
     }
 
-    /// A key, attested over a fresh enrolment challenge.
     func attestedKey(_ attesting: AppAttestStandIn.Attesting = .init()) async throws -> (keyID: String, enrolment: AppAttestEnrolment) {
         let challenge = await run { gate.challenge(.enrolment) }
         let keyID = device.generateKey()
@@ -44,7 +41,6 @@ final class AttestationRig: Sendable {
         return (keyID, AppAttestEnrolment(keyID: keyID, attestation: attestation, challenge: challenge.bytes))
     }
 
-    /// A key enrolled for `account`, and the first request challenge.
     func enrolledKey(account: String? = "volunteer-7") async throws -> (keyID: String, challenge: AppAttestChallenge) {
         let (keyID, enrolment) = try await attestedKey()
         let challenge = try await run { () async throws -> AppAttestChallenge in try await gate.enrol(enrolment, account: account) }
@@ -64,7 +60,6 @@ final class AttestationRig: Sendable {
     }
 }
 
-/// What a client sends, built the way the client builds it (format v1).
 struct Signing {
     var method = "POST"
     var path = "/v1/check-ins"
@@ -89,7 +84,6 @@ struct Signing {
             idempotencyKey: idempotencyKey, parameters: parameters(keyID: keyID, nonce: nonce))
     }
 
-    /// The request, signed by `keyID` on `device` with challenge `nonce`.
     func signed(by keyID: String, on device: AppAttestStandIn, nonce: [UInt8]) throws -> SignedRequest {
         let assertion = try device.assert(keyID, clientDataHash: sha256(Array(base(keyID: keyID, nonce: nonce).utf8)), counter: counter, app: app)
         return request(signatureInput: "attest=" + parameters(keyID: keyID, nonce: nonce), signature: "attest=:\(Base64.encode(assertion)):")
@@ -104,7 +98,6 @@ struct Signing {
     }
 }
 
-/// A random number generator a test can seed.
 struct SplitMix: RandomNumberGenerator {
     var state: UInt64
     mutating func next() -> UInt64 {

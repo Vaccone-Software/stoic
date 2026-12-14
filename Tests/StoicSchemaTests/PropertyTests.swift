@@ -3,8 +3,6 @@ import Testing
 
 @testable import StoicSchema
 
-/// How many random settings each property is checked on, and the seeds that
-/// make a failure reproducible: a failing case names its seed.
 private let cases = 400
 
 @Suite("Properties of generated settings")
@@ -24,8 +22,6 @@ struct PropertyTests {
             let text = Settings.schema.encode(settings, style: .full).encodedString()
             let back = Settings.schema.decodeReporting(text)
             #expect(back.value == settings, "seed \(seed)")
-            // The only thing a valid document may draw is the deprecation
-            // notice for a deprecated field that carries a value.
             let expected = settings.legacyMode ? 1 : 0
             #expect(back.issues.count == expected, "seed \(seed): \(back.issues)")
             #expect(back.errors.isEmpty, "seed \(seed)")
@@ -93,8 +89,6 @@ struct PropertyTests {
     }
 
     @Test func positionsPointAtTheTextAtEveryDepth() {
-        // Corrupt one value in a generated document and check that the issue's
-        // range covers exactly that text.
         for seed in 0..<UInt64(cases / 4) {
             var gen = Gen(seed: seed)
             var document = Settings.schema.encode(gen.settings(), style: .full)

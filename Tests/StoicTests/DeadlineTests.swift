@@ -47,8 +47,6 @@ struct DeadlineTests {
         #expect(expired.first?.label == "fetch")
     }
 
-    /// The Mac sleeps with a thirty-second timeout pending and wakes an hour
-    /// later: the continuous clock counted the sleep, so the clock "jumps".
     @Test(.failureMode("design/01", "the Mac sleeps past the deadline")) func aClockJumpPastTheDeadlineFiresItAtOnce() async throws {
         let clock = TestClock()
         let events = RecordingInstrumentation()
@@ -59,7 +57,6 @@ struct DeadlineTests {
             try await withTestAmbient(clock: clock, events: events) {
                 try await withTimeout(.seconds(30), label: "sleepy") {
                     do {
-                        // Longer than the jump, so only the deadline can end it.
                         try await Ambient.sleep(for: .seconds(7200))
                     } catch {
                         observed.mutate { $0 = CancellationCause.current }
@@ -69,7 +66,7 @@ struct DeadlineTests {
             }
         }
         await clock.waitForSleepers(count: 2)
-        await clock.advance(by: .seconds(3600))   // one jump: no tick in between
+        await clock.advance(by: .seconds(3600))
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(observed.value == .deadline)
         #expect(deadline.hasPassed)
@@ -85,7 +82,7 @@ struct DeadlineTests {
         let task = Task {
             try await withTestAmbient(clock: clock) {
                 try await withTimeout(.seconds(1)) { () throws(Failure) -> String in
-                    await gate.wait()   // not cancellation-aware
+                    await gate.wait()
                     return "late"
                 }
             }
@@ -134,14 +131,12 @@ struct DeadlineTests {
                 }
             }
         }
-        await clock.waitForSleepers(count: 2)   // the outer timer and the operation: the inner adds none
+        await clock.waitForSleepers(count: 2)
         await clock.advance(by: .seconds(1))
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(observed.value == .deadline)
     }
 
-    /// The inner timeout cannot narrow the outer deadline, so it is a no-op:
-    /// no timer of its own, and the expiry is the outer scope's alone.
     @Test(.failureMode("design/01", "an inner timeout is longer than the outer deadline")) func aNoOpInnerTimeoutAddsNoTimerAndReportsNothing() async {
         let clock = TestClock()
         let events = RecordingInstrumentation()
@@ -161,9 +156,6 @@ struct DeadlineTests {
         #expect(events.events(named: "deadline.expired").map(\.label) == ["outer"])
     }
 
-    /// A retry's attempt timeout that the enclosing deadline already bounds
-    /// is not reported as an attempt that timed out: the whole call ran out
-    /// of time, which the retry learns from the deadline, not the attempt.
     @Test func aDeadlineThatCannotNarrowIsNotReportedAsExpired() async {
         let clock = TestClock()
         let expired = SendableBox<Bool?>(nil)
@@ -184,9 +176,6 @@ struct DeadlineTests {
         #expect(expired.value == false)
     }
 
-    /// Entered after the enclosing deadline passed, a deadline that cannot
-    /// narrow it still runs the operation cancelled, with the deadline as
-    /// the cause, and leaves the report to the enclosing scope.
     @Test func aNoOpDeadlineEnteredAfterTheEnclosingOnePassedRunsCancelled() async throws {
         let clock = TestClock()
         let events = RecordingInstrumentation()
@@ -203,10 +192,6 @@ struct DeadlineTests {
         #expect(events.events(named: "deadline.expired").isEmpty)
     }
 
-    /// Random nestings of `withDeadline` and `withTimeout` on the virtual
-    /// clock: every level sees the tightest deadline so far and never a
-    /// later one, only the levels that narrow it start a timer, and when it
-    /// passes exactly one expiry is reported, by the outermost level that set it.
     @Test(.stoic(seed: 61), .timeLimit(.minutes(1)), arguments: Array(0..<25))
     func randomNestingsUseTheTightestDeadlineAndBlameItsOwner(round: Int) async {
         struct Level: Sendable, CustomStringConvertible {
@@ -308,12 +293,6 @@ struct DeadlineTests {
         #expect(counter.value == 1)
     }
 
-    /// No cancellation handler in Stoic records `.userRequested` outright:
-    /// one that does writes over the cause an enclosing scope recorded
-    /// before it cancelled (a task scope under an expiring deadline once
-    /// told its body "the user cancelled"). Handlers record
-    /// `CancellationCauseBox.outsideCause(seenBy:)`, which falls back to
-    /// `.userRequested` only when no enclosing scope recorded a cause.
     @Test func noCancellationHandlerRecordsUserRequestedOverAnEnclosingCause() throws {
         let sources = URL(filePath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -341,7 +320,6 @@ struct DeadlineTests {
     }
 }
 
-/// A one-shot gate that ignores cancellation: models work that cannot be interrupted.
 final class AsyncGate: Sendable {
     private let state = SendableBox<(open: Bool, waiters: [CheckedContinuation<Void, Never>])>((false, []))
 
@@ -356,7 +334,6 @@ final class AsyncGate: Sendable {
         }
     }
 
-    /// Tasks suspended at the gate right now.
     var waiterCount: Int { state.value.waiters.count }
 
     func open() {
@@ -371,7 +348,6 @@ final class AsyncGate: Sendable {
 
 @Suite("Expiring work")
 struct ExpiringWorkTests {
-    /// Runs `expiring.run` in a task whose work records why it stopped.
     static func blockedRun(
         _ expiring: ExpiringWork,
         within limit: Duration? = nil,
@@ -395,7 +371,7 @@ struct ExpiringWorkTests {
         let started = AsyncGate()
         let task = Self.blockedRun(expiring, observed: observed, started: started)
         await started.wait()
-        expiring.expire()   // no task.cancel(): expiry alone must reach the work
+        expiring.expire()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(observed.value == .systemExpiring)
     }
@@ -427,7 +403,7 @@ struct ExpiringWorkTests {
                     }
                 }
             }
-            await clock.waitForSleepers(count: 2)   // the work, and its deadline
+            await clock.waitForSleepers(count: 2)
             await clock.advance(by: .seconds(30))
             await #expect(throws: (any Error).self) { try await task.value }
         }
@@ -445,10 +421,6 @@ struct ExpiringWorkTests {
         #expect(!ran.value)
     }
 
-    /// The host expires in the window between a run's task starting and
-    /// that task becoming cancellable by expiry, after the work has already
-    /// finished: the run reports the work's own outcome, not a cancellation
-    /// it never saw.
     @Test(.failureMode("design/21", "the system expires the task while its work is being started"))
     func anExpiryAsTheWorkStartsReportsTheWorksOwnOutcome() async throws {
         struct Refused: Error, Equatable {}
@@ -484,16 +456,12 @@ struct ExpiringWorkTests {
         }
     }
 
-    /// Expired in the same window, before the work has done anything: the
-    /// work is cancelled, and says why.
     @Test func anExpiryAsTheWorkStartsCancelsItWithTheCause() async {
         let expiring = SendableBox<ExpiringWork?>(nil)
         expiring.mutate { $0 = ExpiringWork(afterStarting: { expiring.value?.expire() }) }
         let observed = SendableBox<CancellationCause?>(nil)
         await #expect(throws: CancellationError.self) {
             try await expiring.value?.run {
-                // Only a cancellation ends this, whether it arrives before
-                // the sleep starts or during it.
                 do { try await Task.sleep(for: .seconds(3600)) } catch {
                     observed.mutate { $0 = CancellationCause.current }
                     throw error
@@ -503,9 +471,6 @@ struct ExpiringWorkTests {
         #expect(observed.value == .systemExpiring)
     }
 
-    /// `beginBackgroundTask` returning `.invalid` is this gate with `granted`
-    /// false. UIKit is not linked into the macOS or Linux test runs; the
-    /// shell in `BackgroundWork` passes `identifier != .invalid` through here.
     @Test(.failureMode("design/08", "the system refuses a background assertion"))
     func aRefusedBackgroundGrantDoesNotRunTheWork() async {
         let ran = SendableBox(false)
@@ -531,9 +496,6 @@ struct ExpiringWorkTests {
     }
 
     @Test func aRefusalIsNotACancellation() async {
-        // The caller is not cancelled, nothing reads the error as a
-        // cancellation, and a caller that is cancelled still gets its own
-        // cancellation from work that did run.
         let error = await #expect(throws: BackgroundTimeRefused.self) {
             try await ExpiringWork().runIfGranted(false) { 1 }
         }
@@ -558,8 +520,6 @@ struct ExpiringWorkTests {
     }
 
     @Test func runsDoNotShareACause() async throws {
-        // One run cancelled by its caller must not make a later run's
-        // unrelated cancellation read differently, nor the reverse.
         let expiring = ExpiringWork()
         for _ in 0..<2 {
             let observed = SendableBox<CancellationCause?>(nil)
@@ -573,7 +533,7 @@ struct ExpiringWorkTests {
     }
 
     @Test(arguments: [
-        (Double.greatestFiniteMagnitude, nil),   // UIKit, in the foreground
+        (Double.greatestFiniteMagnitude, nil),
         (.infinity, nil), (.nan, nil), (0, nil), (-1, nil), (3601, nil),
         (29.5, Duration.milliseconds(29_500)), (3600, .seconds(3600)),
     ] as [(Double, Duration?)])

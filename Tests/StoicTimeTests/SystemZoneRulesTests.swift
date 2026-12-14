@@ -4,11 +4,6 @@ import StoicTesting
 import StoicTime
 import Testing
 
-/// The only tests that ask the system's zone rules, as design/26 lists
-/// them: known transitions of New York in 2027, Lord Howe's half-hour
-/// change, and a zone without daylight saving. They check the seam to
-/// Foundation, not the arithmetic, which every other test runs on scripted
-/// rules. None reads the machine's own zone or today's date.
 @Suite("System zone rules")
 struct SystemZoneRulesTests {
     private func onSystemRules<R>(_ body: () throws -> R) rethrows -> R {

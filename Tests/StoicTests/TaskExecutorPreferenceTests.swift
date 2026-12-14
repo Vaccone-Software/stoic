@@ -3,7 +3,6 @@ import Dispatch
 import StoicTesting
 import Testing
 
-/// A task executor on one Dispatch queue, so a probe can ask "am I on it?".
 final class QueueExecutor: TaskExecutor {
     let queue = DispatchQueue(label: "test.executor")
     let key = DispatchSpecificKey<Bool>()
@@ -15,8 +14,6 @@ final class QueueExecutor: TaskExecutor {
     func enqueue(_ job: consuming ExecutorJob) {
         let job = UnownedJob(job)
         let executor = unsafe asUnownedTaskExecutor()
-        // unsafe: the job is run exactly once, on this executor, as the
-        // runtime requires of every executor.
         queue.async { unsafe job.runSynchronously(on: executor) }
     }
 
@@ -31,7 +28,6 @@ struct TaskExecutorPreferenceTests {
         @Sendable func probe(_ name: String) { onExecutor.mutate { $0[name] = executor.isCurrent } }
 
         try await withAmbient({ $0.taskExecutor = executor }) {
-            // State work.
             enum Light: Hashable, Sendable { case off, on }
             let machine = StateMachine<Light, Light>(initial: .off, label: "light") { _, to in .to(to) }
             let ran = AsyncGate()
@@ -39,20 +35,17 @@ struct TaskExecutorPreferenceTests {
             machine.send(.on)
             await ran.wait()
 
-            // Superseding work.
             let slot = TaskSlot<Void, Never>(label: "probe")
             let owner = SlotOwner()
             let delivered = AsyncGate()
             await SlotCaller().run(slot, for: owner) { probe("slot work") } deliver: { _, _ in delivered.open() }
             await delivered.wait()
 
-            // A supervised child.
             let supervisor = Supervisor(label: "probe") {
                 Child("child", restart: .temporary) { _ in probe("supervised child") }
             }
             try await supervisor.run()
 
-            // Background work run until expiry.
             try await ExpiringWork().run { probe("expiring work") }
         }
         #expect(onExecutor.value == [

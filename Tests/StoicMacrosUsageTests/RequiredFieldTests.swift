@@ -125,7 +125,6 @@ struct RequiredFieldTests {
     }
 
     @Test func aWireModelReadsItsKeysExactlyUnlessToldOtherwise() {
-        // `Created_At` is not `created_at` to anyone else who reads the message.
         let respelled: JSONValue = ["id": 1, "name": "Ada", "Created_At": "2024-01-01T00:00:00Z"]
         #expect(Account.schema.decode(respelled).issues.map(\.code) == [.missingKey])
         #expect(Forgiving.schema.decode(["user_id": 3]).value == Forgiving(userId: 3))

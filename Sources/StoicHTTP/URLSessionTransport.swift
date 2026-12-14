@@ -1,6 +1,5 @@
 public import Foundation
 #if canImport(FoundationNetworking)
-// URLSession and HTTPURLResponse live here on Linux.
 public import FoundationNetworking
 #endif
 internal import Synchronization
@@ -53,7 +52,6 @@ internal import Synchronization
 ///   for one.
 public final class URLSessionTransport: HTTPTransport {
     private let session: URLSession
-    /// The session's delegate.
     let transfers: Transfers
     private let streamBufferBytes: Int
 
@@ -175,27 +173,16 @@ public final class URLSessionTransport: HTTPTransport {
     }
 }
 
-/// What the session's delegate hands one task's callbacks to.
 protocol TransferSink: AnyObject, Sendable {
-    /// The response head has arrived. `false` refuses it, and the task is
-    /// cancelled before a byte moves.
     func receive(_ response: URLResponse) -> Bool
-    /// Bytes have arrived. `false` means stop: the task is cancelled.
     func receive(_ data: Data) -> Bool
-    /// The task is over; `error` is `nil` if it finished.
     func complete(error: (any Error)?)
 }
 
-/// The session's delegate: hands each callback to the ``TransferSink``
-/// registered for its task, and forgets the sink when the task completes.
-/// Task identifiers are unique within a session.
 final class Transfers: NSObject, URLSessionDataDelegate, Sendable {
     private let byTask = Mutex<[Int: any TransferSink]>([:])
-    /// What streamed transfers did, which the tests read: how much a lagging
-    /// consumer made them hold, and how often they stopped the system reading.
     let streams = StreamStatistics()
 
-    /// Routes `task`'s callbacks to `transfer`; called before the task resumes.
     func register(_ transfer: any TransferSink, for task: URLSessionTask) {
         byTask.withLock { $0[task.taskIdentifier] = transfer }
     }
@@ -221,7 +208,6 @@ final class Transfers: NSObject, URLSessionDataDelegate, Sendable {
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        // `nil` declines the redirect: the 3xx and its body are the response.
         completionHandler(nil)
     }
 
@@ -231,7 +217,6 @@ final class Transfers: NSObject, URLSessionDataDelegate, Sendable {
     }
 }
 
-/// Collects one task's response, enforcing the byte limit as bytes arrive.
 final class Transfer: TransferSink {
     private struct State {
         var continuation: CheckedContinuation<HTTPResponse, any Error>?
@@ -240,7 +225,6 @@ final class Transfer: TransferSink {
     }
 
     private let limit: Int
-    /// The request's method: a `HEAD` transfers no body, whatever the status.
     private let method: HTTPMethod
     private let state: Mutex<State>
 
@@ -254,11 +238,6 @@ final class Transfer: TransferSink {
         state.withLock { $0.continuation = continuation }
     }
 
-    /// Keeps the response's head. Returns `false` when a body will be
-    /// transferred and the length it declares is already over the limit,
-    /// which settles the call before a byte moves. A `HEAD`, `204` or `304`
-    /// declares the size a `GET` would have sent and transfers nothing, so
-    /// that length is not a refusal; bytes that arrive are still counted.
     func receive(_ response: URLResponse) -> Bool {
         state.withLock { state -> Bool in
             let http = response as? HTTPURLResponse
@@ -270,8 +249,6 @@ final class Transfer: TransferSink {
         }
     }
 
-    /// Keeps what fits of `data`. Returns `false` once the limit is passed,
-    /// meaning the task is to be cancelled.
     func receive(_ data: Data) -> Bool {
         state.withLock { $0.body.append([UInt8](data)) }
     }
@@ -298,10 +275,6 @@ final class Transfer: TransferSink {
     }
 }
 
-/// Bytes collected up to a limit, and whether more were offered.
-///
-/// The whole of the limit logic, apart from the session: past the limit
-/// nothing more is kept, and `exceeded` is permanent.
 struct ByteBudget: Sendable {
     let limit: Int
     private(set) var bytes: [UInt8] = []
@@ -311,17 +284,11 @@ struct ByteBudget: Sendable {
         self.limit = limit
     }
 
-    /// Notes the length a server declared for a body that will be transferred
-    /// (negative when unknown). Returns `false` if it already exceeds the
-    /// limit. The caller skips this when no body follows: a `HEAD`, `204` or
-    /// `304` declares a size that will not arrive.
     mutating func declare(length: Int64) -> Bool {
         if length > Int64(limit) { exceeded = true }
         return !exceeded
     }
 
-    /// Keeps as much of `chunk` as fits. Returns `false` once the limit has
-    /// been passed, meaning the transfer should stop.
     mutating func append(_ chunk: [UInt8]) -> Bool {
         guard !exceeded else { return false }
         let room = limit - bytes.count

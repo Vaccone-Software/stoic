@@ -4,8 +4,6 @@ import StoicLintCore
 import StoicTesting
 import Testing
 
-/// The failure-mode rows of design/13 that live in the command line around the
-/// rules, proved by running the built `stoic-lint` the way the plugin does.
 @Suite("stoic-lint: the tool's failure modes", .serialized)
 struct ToolFailureModeTests {
     struct Result {
@@ -16,7 +14,6 @@ struct ToolFailureModeTests {
     static let root = URL(filePath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-    /// The built tool, whichever build layout produced this run.
     static var tool: URL? {
         let build = root.appending(path: ".build")
         var candidates = [build.appending(path: "out/Products/Debug"), build.appending(path: "debug")]
@@ -27,7 +24,6 @@ struct ToolFailureModeTests {
             .first { FileManager.default.isExecutableFile(atPath: $0.path()) }
     }
 
-    /// A scratch directory for one test.
     static func workspace() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appending(path: "stoic-lint-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -53,7 +49,6 @@ struct ToolFailureModeTests {
         try Data(text.utf8).write(to: url)
     }
 
-    /// One `try!` on line 2: a single, easily counted finding.
     static let offender = "func f() {\n    let x = try! read()\n}\n"
 
     @Test(.failureMode("design/13", "a path does not exist"))
@@ -82,7 +77,6 @@ struct ToolFailureModeTests {
         let directory = try Self.workspace()
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appending(path: "Bad.swift")
-        // A stray 0xFF byte in a comment on line 1; the finding is on line 3.
         var bytes = Data("// caf".utf8)
         bytes.append(0xFF)
         bytes.append(Data("\nfunc f() {\n    let x = try! read()\n}\n".utf8))
@@ -122,7 +116,6 @@ struct ToolFailureModeTests {
         #expect(failing.status == 1)
         #expect(!FileManager.default.fileExists(atPath: stamp.path()), "a failing run must not leave a stamp: the build would trust it")
 
-        // The control: once the finding is fixed, the same invocation writes it.
         try Self.write("let x = 1\n", to: file)
         let passing = try Self.run(["--output", stamp.path(), file.path()])
         #expect(passing.status == 0)
@@ -143,7 +136,6 @@ struct LintCoreFailureModeTests {
                 let x = try! read()
             }
             """
-        // The parser recovers; the violation after the damage is still found.
         #expect(rules(in: source).contains("force-try"))
     }
 

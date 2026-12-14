@@ -110,8 +110,6 @@ extension Schema {
     }
 }
 
-/// The versioning an object declares, or `nil` if it declares none, after
-/// checking that nothing contradicts it.
 func makeVersioning(
     version: Int?,
     key: String,
@@ -132,7 +130,6 @@ func makeVersioning(
     return Versioning(current: version, key: key, missing: missing, migrations: migrations)
 }
 
-/// How an object reads back the unknown keys it preserved.
 private func readPreserved<Root: Sendable>(
     _ keyPath: (any WritableKeyPath<Root, JSONObject> & Sendable)?
 ) -> (@Sendable (Root) -> JSONObject)? {

@@ -28,11 +28,11 @@ struct TaskLedgerTests {
             let machine = StateMachine<Int, Int>(initial: 0, label: "leaky") { _, next in .to(next) }
             machine.whileIn(1, label: "stuck") { _ in
                 started.open()
-                await gate.wait()   // ignores cancellation
+                await gate.wait()
             }
             machine.send(1)
-            await started.wait()   // a visit left before its work begins runs none
-            machine.send(2)   // leaves state 1; its work is cancelled but never stops
+            await started.wait()
+            machine.send(2)
             let leftover = await stoicTasksStillRunning(within: .milliseconds(50))
             #expect(leftover.map(\.label) == ["leaky.stuck"])
             gate.open()

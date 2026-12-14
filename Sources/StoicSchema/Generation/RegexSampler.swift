@@ -1,15 +1,3 @@
-/// Makes strings that match a regular expression, for the subset of the
-/// syntax that configuration patterns use: literals, `.`, character classes
-/// with ranges and negation, the escapes `\d \w \s` (and their capitals) and
-/// escaped punctuation, groups, alternation, the quantifiers `* + ? {n}
-/// {n,} {n,m}`, and anchors (which sample as nothing; the pattern is found
-/// anywhere in a string, so a string that matches the anchored form matches
-/// the unanchored one).
-///
-/// Anything else (lookaround, back-references, Unicode properties) makes
-/// ``init(pattern:)`` return `nil` and the generator treat the pattern as
-/// opaque. The sampler is a convenience for the generator, never the judge:
-/// whatever it makes is checked with the real `Regex` before use.
 struct RegexSampler: Sendable {
     indirect enum Node: Sendable {
         case empty
@@ -29,7 +17,6 @@ struct RegexSampler: Sendable {
         root = node
     }
 
-    /// One matching string. `short` prefers the fewest repetitions.
     func sample(using random: inout SplitMix64, short: Bool) -> String {
         var out = String.UnicodeScalarView()
         emit(root, into: &out, random: &random, short: short)
@@ -90,8 +77,6 @@ struct RegexSampler: Sendable {
         return "a"
     }
 
-    // MARK: Parsing
-
     private struct Parser {
         let scalars: [Unicode.Scalar]
         var position = 0
@@ -141,7 +126,6 @@ struct RegexSampler: Sendable {
                 default:
                     return node
                 }
-                // A lazy or possessive marker changes nothing about what matches.
                 if current == "?" || current == "+" { position += 1 }
                 node = .repeat(node, minimum: minimum, maximum: maximum)
             }
@@ -188,7 +172,6 @@ struct RegexSampler: Sendable {
             case "^", "$": return .empty
             case "(":
                 if current == "?" {
-                    // Only the non-capturing group is understood.
                     guard position + 1 < scalars.count, scalars[position + 1] == ":" else { return nil }
                     position += 2
                 }
@@ -238,7 +221,7 @@ struct RegexSampler: Sendable {
                 first = false
                 position += 1
                 var low = scalar.value
-                if scalar == "[" { return nil }  // POSIX classes and nested sets
+                if scalar == "[" { return nil }
                 if scalar == "\\" {
                     guard let escaped = parseEscape(inSet: true) else { return nil }
                     switch escaped {

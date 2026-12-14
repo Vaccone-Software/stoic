@@ -10,8 +10,6 @@ struct JournalCrashTests {
         try disk.createDirectory("/d")
     }
 
-    /// What recovery reconstructs: the snapshot's folded records (joined by
-    /// `|`) followed by the records after it.
     static func recovered(_ disk: SimulatedFileSystem) throws -> [String] {
         let journal = try Journal.open(at: path, fileSystem: disk)
         defer { _ = try? journal.close() }
@@ -23,9 +21,6 @@ struct JournalCrashTests {
         return records(of: replay)
     }
 
-    /// The journal invariant: recovery yields a prefix of what was appended,
-    /// at least as long as what was acknowledged, and the journal can be
-    /// appended to and reopened afterwards.
     static func invariant(appended: [String], preexisting: [String] = []) -> (SimulatedFileSystem, CrashContext) throws -> String? {
         { disk, context in
             let acknowledged = context.checkpointsReached(prefix: "ack:")
@@ -38,15 +33,11 @@ struct JournalCrashTests {
             guard found.count >= preexisting.count + acknowledged else {
                 return "recovered \(found) but \(preexisting.count + acknowledged) records were acknowledged"
             }
-            // Recovery repairs; the repaired journal must be usable and stable.
             let journal = try Journal.open(at: path, fileSystem: disk)
             try journal.append(bytes("after"))
             try journal.close()
             let again = try recovered(disk)
             guard again == found + ["after"] else { return "after recovery and one more append, found \(again), not \(found + ["after"])" }
-            // A crash tears a tail; it never damages the middle. A recovery
-            // that leaves its torn bytes in the file would show up here as
-            // damage with intact records after it.
             let reopened = try Journal.open(at: path, fileSystem: disk)
             defer { _ = try? reopened.close() }
             guard reopened.openReport.corruption.isEmpty, reopened.openReport.droppedBytes == 0 else {
@@ -56,13 +47,11 @@ struct JournalCrashTests {
         }
     }
 
-    /// The records a replay stands for, snapshot first.
     static func records(of replay: Journal.Replay) -> [String] {
         let folded = replay.snapshot.map { text($0.bytes).split(separator: "|").map(String.init) } ?? []
         return folded + replay.records.map { text($0.bytes) }
     }
 
-    /// A compaction's fold: the whole history so far, joined by `|`.
     static func fold(_ replay: Journal.Replay) -> [UInt8] {
         bytes(records(of: replay).joined(separator: "|"))
     }
@@ -112,9 +101,6 @@ struct JournalCrashTests {
         #expect(report.violations.isEmpty, "\(report.violations.prefix(3).map(\.description).joined(separator: "\n"))")
     }
 
-    /// A batch is one write, and a crash may keep any of its pages: the
-    /// records of a batch that spans pages come back all or not at all, and a
-    /// crash during it is never reported as damage in the middle.
     @Test(.failureMode("design/15", "a crash keeps some pages of a batch and not others"))
     func aBatchAcrossPagesIsAllOrNothingAtEveryCrashPoint() async throws {
         let batch = (0..<3).map { String(repeating: Character(String($0)), count: 3000) }
@@ -153,7 +139,6 @@ struct JournalCrashTests {
                 try journal.append(bytes("one"))
                 try journal.append(bytes("two"))
                 try journal.close()
-                // A third record, torn after 11 bytes, as a crash would have left it.
                 let torn = Array(Journal.frame(bytes("three"), sequence: 3).prefix(11))
                 let file = try disk.open(Self.path, mode: .readWrite)
                 try disk.write(file, torn, at: try disk.size(of: file))
@@ -222,15 +207,12 @@ struct JournalCrashTests {
         #expect(report.violations.isEmpty, "\(report.violations.prefix(3).map(\.description).joined(separator: "\n"))")
     }
 
-    // MARK: The harness must be able to fail here too
-
     @Test func aJournalThatDoesNotSyncItsDirectoryOnCreationLosesTheFirstRecords() async throws {
-        // The same appends, but the journal file's name is never made durable.
         let report = try await exploreCrashes(
             "journal without directory sync",
             setup: Self.prepare,
             operation: { disk in
-                let file = try disk.open(Self.path, mode: .readWriteCreate)   // created, directory never synced
+                let file = try disk.open(Self.path, mode: .readWriteCreate)
                 var end = 0
                 for (index, name) in ["x", "y"].enumerated() {
                     let frame = Journal.frame(bytes(name), sequence: UInt64(index + 1))
@@ -263,7 +245,7 @@ struct JournalCrashTests {
                     let frame = Journal.frame(bytes(name), sequence: UInt64(index + 1))
                     try disk.write(file, frame, at: end)
                     end += frame.count
-                    disk.checkpoint("ack:\(index + 1)")   // no fullSync
+                    disk.checkpoint("ack:\(index + 1)")
                 }
             },
             check: Self.invariant(appended: ["x", "y"])
@@ -273,10 +255,6 @@ struct JournalCrashTests {
     }
 
     @Test func aRecoveryThatDoesNotTruncateTheTailIsCaughtAsDamageInTheMiddle() throws {
-        // Scan the tail but leave it on disk, and append after it. The later
-        // record is found again by resynchronising, but the torn bytes now
-        // sit in the middle of the log and are reported there on every open:
-        // the invariant's "no damage after recovery" step is what catches it.
         let disk = SimulatedFileSystem()
         try disk.createDirectory("/d")
         let journal = try Journal.open(at: Self.path, fileSystem: disk)
@@ -286,7 +264,6 @@ struct JournalCrashTests {
         let end = try disk.size(of: file)
         try disk.write(file, Array(Journal.frame(bytes("torn"), sequence: 2).prefix(9)), at: end)
         try disk.fullSync(file)
-        // A broken recovery appends after the garbage instead of cutting it.
         let garbageEnd = try disk.size(of: file)
         try disk.write(file, Journal.frame(bytes("two"), sequence: 2), at: garbageEnd)
         try disk.fullSync(file)
@@ -296,10 +273,6 @@ struct JournalCrashTests {
         #expect(reopened.openReport.corruption.map(\.length) == [9], "the bytes that should have been cut are reported as damage")
     }
 
-    // MARK: Damage in the middle of the log
-
-    /// Five records, "one" … "five", with the third damaged (one byte of its
-    /// payload flipped) and durable.
     static func prepareWithDamage(_ disk: SimulatedFileSystem) throws {
         try Self.prepare(disk)
         let journal = try Journal.open(at: Self.path, fileSystem: disk)
@@ -333,8 +306,6 @@ struct JournalCrashTests {
             },
             recovery: { disk in _ = try Self.recovered(disk) },
             check: { disk, context in
-                // The damaged record never comes back; the others never go,
-                // and nothing acknowledged after the damage is lost.
                 let acknowledged = context.checkpointsReached(prefix: "ack:").compactMap { Int($0.dropFirst(4)) }.max() ?? 0
                 let found = try Self.recovered(disk)
                 let all = Self.survivors + ["six", "seven"]
@@ -369,8 +340,6 @@ struct JournalCrashTests {
                 guard found == Array(all.prefix(found.count)), found.count >= Self.survivors.count + acknowledged else {
                     return "recovered \(found), expected a prefix of \(all) holding \(Self.survivors.count + acknowledged) records"
                 }
-                // Once the log is cut, a copy of what was in it must exist,
-                // or the damaged bytes were destroyed unseen.
                 let copies = try disk.list(directory: "/d").filter { $0.hasPrefix("journal.corrupt-") }
                 if context.reached("compacted"), copies.isEmpty { return "the log was compacted but no copy of the damaged log was kept" }
                 return nil
@@ -382,7 +351,6 @@ struct JournalCrashTests {
 }
 
 extension CrashContext {
-    /// The labels of checkpoints with `prefix` reached by this crash point.
     func checkpointsReached(prefix: String) -> [String] {
         checkpoints.filter { $0.label.hasPrefix(prefix) && $0.operationCount <= crashPoint }.map(\.label)
     }

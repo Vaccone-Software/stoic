@@ -3,12 +3,8 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// When a reconciler's loop passes (design/30, Triggers, the schedule, and
-/// when a pass runs), in simulations: virtual time moves only when everything
-/// is asleep, so each pass runs exactly when it is due.
 @Suite("Reconciler loop")
 struct ReconcilerLoopTests {
-    /// What a side was asked, and when, on the simulation's clock.
     final class ReadLog: Sendable {
         private let reads = Mutex<[(at: Duration, scope: ReconcileScope<String>)]>([])
 
@@ -20,7 +16,6 @@ struct ReconcilerLoopTests {
         var scopes: [ReconcileScope<String>] { reads.withLock { $0.map(\.scope) } }
     }
 
-    /// Logs every read of `side` (the truth: one per pass that gets that far).
     static func logging(_ side: Side, on clock: TestClock) async -> ReadLog {
         let log = ReadLog()
         await side.intercept { call in
@@ -29,7 +24,6 @@ struct ReconcilerLoopTests {
         return log
     }
 
-    /// `body` while `reconciler` runs; the loop is cancelled after it.
     static func whileRunning<R: Sendable>(
         _ reconciler: Reconciler<String>, _ body: @Sendable () async throws -> R
     ) async throws -> R {
@@ -54,7 +48,6 @@ struct ReconcilerLoopTests {
             try await Self.whileRunning(reconciler) {
                 await reconciler.progress.wait(for: .passes, count: 3)
             }
-            // 30 s, then 60 s: an outage is not hammered.
             #expect(log.times == [.zero, .seconds(30), .seconds(90)])
             #expect(await derived.entries == entries(2))
         }
@@ -120,7 +113,7 @@ struct ReconcilerLoopTests {
             try await Self.whileRunning(reconciler) {
                 await reconciler.progress.wait(for: .sleeps, count: 1)
                 for name in ["a", "b", "c"] {
-                    reconciler.changed(name)   // a group sign-up of three, 0.5 s apart
+                    reconciler.changed(name)
                     try await Ambient.sleep(for: .milliseconds(500))
                 }
                 await reconciler.progress.wait(for: .passes, count: 2)
@@ -157,7 +150,6 @@ struct ReconcilerLoopTests {
             let derived = Side([:], label: "derived")
             let log = await Self.logging(truth, on: clock)
             let reconciler = Reconciler(SideSync(truth: truth, derived: derived), every: .fixed(Self.minute), policy: quickPolicy())
-            // A device suspended in the background: recorded, nothing runs.
             reconciler.changed(["a", "b"])
             reconciler.requestFullPass()
             try await Ambient.sleep(for: .seconds(30))
@@ -257,8 +249,6 @@ struct ReconcilerLoopTests {
             try await Self.whileRunning(reconciler) {
                 await reconciler.progress.wait(for: .passes, count: 4)
             }
-            // The start, the one pass the due moment caused, then the schedule,
-            // after which it may cause one pass again.
             #expect(log.times == [.zero, .zero, Self.minute, Self.minute])
             #expect(events.count("reconciler.due_ignored") == 2, "once per scheduled pass, never a spin")
         }
@@ -275,11 +265,9 @@ struct ReconcilerLoopTests {
                 scripted(truth: truth, derived: derived, next: { due }), every: .fixed(.seconds(1_000)), policy: quickPolicy())
             try await Self.whileRunning(reconciler) {
                 try await Ambient.sleep(for: .seconds(60))
-                clock.jumpWallClock(by: .seconds(1_800))   // a person sets the clock half an hour on
+                clock.jumpWallClock(by: .seconds(1_800))
                 await reconciler.progress.wait(for: .passes, count: 3)
             }
-            // The scheduled pass at 1,000 s recomputes the wait: the moment is
-            // 800 s away on the wall clock now, so it passes at 1,800 s, not 3,600.
             #expect(log.times == [.zero, .seconds(1_000), .seconds(1_800)])
         }
     }
@@ -324,7 +312,6 @@ struct ReconcilerLoopTests {
             try await Self.whileRunning(reconciler) {
                 await reconciler.progress.wait(for: .sleeps, count: 1)
                 try await Ambient.sleep(for: .milliseconds(100))
-                // A busy server: a key changes every 0.4 s, from 0.1 s to 10.1 s.
                 for index in 0..<26 {
                     reconciler.changed(key(index))
                     try await Ambient.sleep(for: .milliseconds(400))
@@ -369,7 +356,6 @@ struct ReconcilerLoopTests {
                 truth: { _, _ in ["a": 1] }, derived: { _, _ in [:] },
                 apply: { _, _ in
                     attempts.withLock { $0 += 1 }
-                    // As awaiting a cached task that was cancelled long ago does.
                     throw CancellationError()
                 })
             let reconciler = Reconciler(reconciliation, every: .fixed(.seconds(900)), policy: quickPolicy())
@@ -380,7 +366,6 @@ struct ReconcilerLoopTests {
             try await Self.whileRunning(reconciler) {
                 try await Ambient.sleep(for: .seconds(60))
             }
-            // 1 s, 2 s, 4 s, then 8 s apart: a correction on its backoff, never a pass every second.
             #expect(attempts.withLock { $0 } <= 12, "\(attempts.withLock { $0 }) attempts in a minute")
             #expect(reconciler.status.stuck.map(\.key) == ["a"])
             _ = clock

@@ -1,13 +1,6 @@
 #if STOIC_CRYPTO
 internal import StoicHTTP
 
-/// What lets a partial file be resumed: a way to ask the server whether the
-/// file is still the one the bytes came from.
-///
-/// A strong `ETag` is preferred, since it names the bytes; `Last-Modified` is
-/// the fallback, which `If-Range` also accepts. A weak `ETag` (`W/"…"`) says
-/// "equivalent", not "identical", and RFC 9110 forbids `If-Range` to use one:
-/// it is no validator, and a response with only one has none.
 struct Validator: Sendable, Equatable {
     enum Kind: String, Sendable {
         case etag
@@ -15,11 +8,8 @@ struct Validator: Sendable, Equatable {
     }
 
     var kind: Kind
-    /// The header's value exactly as the server sent it, which is also what
-    /// `If-Range` sends back.
     var value: String
 
-    /// The validator of a response, if it has one.
     init?(_ headers: HTTPHeaders) {
         if let etag = headers["ETag"]?.trimmed, !etag.isEmpty, !etag.hasPrefix("W/") {
             self.init(kind: .etag, value: etag)
@@ -45,26 +35,12 @@ extension String {
     }
 }
 
-/// The sidecar of a partial file, written beside it with `AtomicFile`, so that
-/// it is whole or absent and a damaged one fails its checksum: a record that
-/// cannot be read is a download that starts over.
-///
-/// ``synced`` is the point of it. Bytes of the partial file past the last
-/// `fullSync` may be lost, or zero-filled, by a power cut, and the file's own
-/// size cannot say which; so the record is written only after the data it
-/// vouches for is durable, and a resume trusts the partial file only up to it.
 struct ResumeRecord: Sendable, Equatable {
     static let header = "stoic-download 1"
 
-    /// Which download the partial file belongs to: a digest of the request's
-    /// target, the expected size and the digest. A different download at the
-    /// same path (a model's next revision) is not resumed from this one.
     var identity: String
     var validator: Validator?
-    /// How many bytes of the partial file are durable and verified to belong
-    /// to this download.
     var synced: Int
-    /// The whole file's size, when a response said it.
     var total: Int?
 
     func encoded() -> [UInt8] {
@@ -77,8 +53,6 @@ struct ResumeRecord: Sendable, Equatable {
         return Array(lines.joined(separator: "\n").utf8)
     }
 
-    /// The record `bytes` hold, or `nil` for anything that is not exactly one
-    /// (a later version's, a truncated one, garbage that happened to pass a checksum).
     init?(decoding bytes: [UInt8]) {
         let lines = String(decoding: bytes, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
         guard lines.count == 5, lines[0] == Self.header else { return nil }
@@ -115,14 +89,11 @@ struct ResumeRecord: Sendable, Equatable {
     }
 }
 
-/// A `Content-Range` response header: where the bytes of a `206` start, and
-/// the length of the whole file when the server says it (`*` when it does not).
 struct ContentRange: Sendable, Equatable {
     var start: Int
     var end: Int
     var total: Int?
 
-    /// `bytes 500-1999/2000`, or `bytes 500-1999/*`.
     init?(_ header: String?) {
         guard let header, header.hasPrefix("bytes ") else { return nil }
         let parts = header.dropFirst("bytes ".count).split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
@@ -140,7 +111,6 @@ struct ContentRange: Sendable, Equatable {
         }
     }
 
-    /// The length a `416` reports: `bytes */2000`.
     static func unsatisfiedTotal(_ header: String?) -> Int? {
         guard let header, header.hasPrefix("bytes */") else { return nil }
         return Int(header.dropFirst("bytes */".count))

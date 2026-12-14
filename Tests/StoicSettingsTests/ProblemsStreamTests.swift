@@ -13,7 +13,6 @@ import Darwin
 import Glibc
 #endif
 
-/// Reads `count` problem changes from a stream (or all of them, if it ends first), on a task of its own.
 func collectProblems(_ stream: AsyncStream<SettingsProblemChange>, count: Int) -> Task<[SettingsProblemChange], Never> {
     Task {
         var all: [SettingsProblemChange] = []
@@ -26,10 +25,6 @@ func collectProblems(_ stream: AsyncStream<SettingsProblemChange>, count: Int) -
     }
 }
 
-/// What a collector gathered. Waiting ends with the test: cancelled at its
-/// time limit, it cancels the collector, which returns what it has, so a
-/// change that never comes fails the test instead of hanging the bundle
-/// (`Task.value` alone does not wake for cancellation).
 func gathered<T: Sendable>(_ collector: Task<T, Never>) async -> T {
     await withTaskCancellationHandler {
         await collector.value
@@ -38,10 +33,6 @@ func gathered<T: Sendable>(_ collector: Task<T, Never>) async -> T {
     }
 }
 
-/// How an app learns that its file stopped parsing and parses again, without Observation.
-///
-/// A test that says "and nothing else" ends with a sentinel, as the changes' do: one more
-/// transition, which must be the next the stream holds.
 @Suite("Settings store: problems with the file")
 struct ProblemsStreamTests {
     static let good = #"{"version": 2, "speed": 700}"#
@@ -60,7 +51,6 @@ struct ProblemsStreamTests {
 
         try HandEditedTests.place(HandEditedTests.garbage, on: disk)
         try settings.reload()
-        // Announced by the time the reload has returned: this does not wait.
         let began = try #require(await problems.next())
         #expect(began.began)
         #expect(!began.ended)
@@ -86,11 +76,11 @@ struct ProblemsStreamTests {
         let collector = collectProblems(settings.problems(), count: 2)
         try HandEditedTests.place(HandEditedTests.garbage, on: disk)
         try settings.reload()
-        try HandEditedTests.place(HandEditedTests.garbage + " ", on: disk)   // the person saves the same typo, with a space more
+        try HandEditedTests.place(HandEditedTests.garbage + " ", on: disk)
         try settings.reload()
-        try settings.reload()                                                    // and the file as the store last saw it
+        try settings.reload()
         try HandEditedTests.place(Self.good, on: disk)
-        try settings.reload()                                                    // the sentinel: fixed
+        try settings.reload()
         let changes = await gathered(collector)
         #expect(changes.map(\.began) == [true, false])
         #expect(changes[1].ended, "the next after the first is the fix, so nothing was announced in between")
@@ -248,12 +238,6 @@ struct ProblemsStreamTests {
             try HandEditedTests.place(HandEditedTests.garbage, on: disk)
             await clock.waitForSleepers(count: 1)
             await clock.advance(by: .milliseconds(300))
-            // The reload for the garbage has run before the fix is written.
-            // `advance` returns once the watch is woken, not once it has run:
-            // a fix written before then is the latest change, the watch waits
-            // its debounce from it, the garbage is never reloaded for, and no
-            // problem begins (lost in 1 round of 76 to 329 under Address
-            // Sanitizer; it hung the 0.9.1 release run).
             await waitUntil(settings) { settings.fileProblem != nil }
             try HandEditedTests.place(Self.better, on: disk)
             await clock.waitForSleepers(count: 1)

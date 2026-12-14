@@ -1,27 +1,14 @@
 public import Foundation
 public import Stoic
 
-// Platform errors that classify themselves for retry.
-//
-// Without this, `retry`'s `.standard` classifier treats every URLError as
-// worth retrying — including a malformed URL or a rejected certificate,
-// which will fail the same way every time — and `.transientOnly` treats
-// none of them as transient. Linking StoicFoundation makes the common
-// Foundation and POSIX errors `Retryable`, so both classifiers make the
-// right call without each app writing the same table. StoicApple and
-// StoicHTTP link it, so adopting either brings the table with it.
-
 extension URLError: Retryable {
     public var retryDecision: RetryDecision {
         switch code {
-        // The network or the host is briefly unavailable.
         case .timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
              .dnsLookupFailed, .notConnectedToInternet, .resourceUnavailable,
              .backgroundSessionWasDisconnected, .badServerResponse, .callIsActive,
              .zeroByteResource, .cannotLoadFromNetwork:
             return .retry
-        // The request itself is wrong, or the user or policy said no:
-        // the same request will fail the same way.
         case .badURL, .unsupportedURL, .userAuthenticationRequired, .userCancelledAuthentication,
              .cancelled, .cannotDecodeRawData, .cannotDecodeContentData, .cannotParseResponse,
              .fileDoesNotExist, .fileIsDirectory, .noPermissionsToReadFile, .dataLengthExceedsMaximum,
@@ -45,8 +32,6 @@ extension URLError: Retryable {
         case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .notConnectedToInternet:
             return true
         default:
-            // A timeout, a lost connection or a bad response may come after
-            // the request was sent: whether the server acted is unknown.
             return false
         }
     }
@@ -59,8 +44,6 @@ extension POSIXError: Retryable {
              .ENETDOWN, .ENETUNREACH, .ENETRESET, .EHOSTDOWN, .EHOSTUNREACH, .EPIPE, .EBUSY, .ENOBUFS:
             return .retry
         default:
-            // Missing files, permissions, invalid arguments, a full or
-            // read-only disk: retrying cannot change them.
             return .stop
         }
     }
@@ -72,7 +55,6 @@ extension POSIXError: Retryable {
         case .ECONNREFUSED, .ENETUNREACH, .EHOSTUNREACH:
             return true
         default:
-            // A reset, an abort or a timeout can come after bytes were sent.
             return false
         }
     }
@@ -89,12 +71,6 @@ extension CocoaError: Retryable {
     }
 }
 
-// On Apple platforms Foundation stores `URLError`, `POSIXError` and
-// `CocoaError` in an `any Error` as their `NSError`: a protocol cast on it
-// finds none of the conformances above (a real URLSession failure is an
-// `NSURLError` too). The core asks an `NSError` for its Swift value, so the
-// table applies on every platform. An `NSError` in any other domain is not
-// one of these types, and classifies as it always did.
 extension NSError: BridgedClassification {
     package var bridgedRetryable: (any Retryable)? {
         switch domain {

@@ -154,8 +154,6 @@ public final class ScriptedAppAttestService: AppAttestService {
         return Data("assertion:\(number):\(keyID):\(Self.hex(clientDataHash))".utf8)
     }
 
-    /// Records the call, waits any delay queued for it, then throws any
-    /// failure queued for it.
     private func begin(_ operation: Operation, key: String?, hash: Data?) async throws {
         let delay = state.withLock { state -> Duration? in
             state.calls.append(Call(operation: operation, keyID: key, clientDataHash: hash.map(Array.init)))

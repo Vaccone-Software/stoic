@@ -91,11 +91,7 @@ extension Backend.Operation {
         let state = cache.enter(backend, ambient: ambient)
         defer { state.leave() }
 
-        // The enclosing attempt, if one is live: its key is this call's
-        // parent, and it is what this call settles when it gives up.
         let enclosing = RetryContext.active.flatMap { $0.isLive ? $0 : nil }
-        // An attempt of a `perform` on this same backend: that call is the
-        // backend's retry layer, and this one runs in its slot.
         let outer = enclosing?.frame.flatMap { $0.isLive && $0.state === state ? $0 : nil }
         let identity: OperationIdentity
         var ambiguous = false
@@ -103,8 +99,6 @@ extension Backend.Operation {
             identity = OperationIdentity(key: idempotencyKey, fileID: fileID, line: line)
         } else if let enclosing {
             identity = .performing(backend: backend.name, operation: name, in: enclosing, fileID: fileID, line: line)
-            // A child task of the attempt runs in no deterministic order, so
-            // its occurrence, and with it the key, is not reproducible.
             ambiguous = !enclosing.isCurrentTask
         } else {
             identity = OperationIdentity(fileID: fileID, line: line)
@@ -123,8 +117,6 @@ extension Backend.Operation {
         if call.entryDeadline != nil {
             return try await call.run(operation)
         }
-        // No deadline from the caller: the kind's and urgency's default, which
-        // every wait below honours and each attempt's timer enforces.
         let deadline = Deadline.after(call.policy.deadline, clock: ambient.clock)
         return try await Deadline.$stored.withValueTyped(deadline) { () async throws(OperationError<Failure>) -> R in
             try await call.run(operation)
@@ -133,9 +125,6 @@ extension Backend.Operation {
 }
 
 extension OperationCache {
-    /// The state of `backend` in `ambient`'s registry, entered: the caller
-    /// leaves it when its call ends. A declaration remembers the process
-    /// registry's state, so a call in production takes no registry lock.
     func enter(_ backend: Backend, ambient: Ambient) -> BackendState {
         let registry = ambient.backends
         if let cached = state.load(), cached.registry == registry.id, cached.enter() {
@@ -149,29 +138,17 @@ extension OperationCache {
     }
 }
 
-/// A `perform`'s attempt, as the attempts and operations inside it see it.
 struct PerformFrame: Sendable {
-    /// The backend whose slot the attempt holds.
     let state: BackendState
-    /// The `perform`, and its attempt.
     let operation: OperationIdentity
     let attempt: Int
-    /// Whether the attempt holds the backend's writer lane.
     let writes: Bool
 
-    /// Whether the attempt is still running.
     var isLive: Bool {
         operation.isLive(attempt: attempt)
     }
 }
 
-/// Whether the current task runs inside a live attempt of a `perform`.
-///
-/// What a layer of this package that retries for itself asks before it does
-/// (StoicHTTP's client): inside a declared operation's attempt it makes one
-/// attempt and says what it saw, because the operation is that backend's
-/// retry layer (design/22, Inside StoicHTTP). A task an attempt left running
-/// finds its context stale and is not inside it.
 package enum PerformAttempt {
     package static var isLive: Bool {
         guard let context = RetryContext.active, context.isLive, let frame = context.frame else { return false }
@@ -179,7 +156,6 @@ package enum PerformAttempt {
     }
 }
 
-/// One call of `perform`: what it found on entry, and its loop.
 private struct PerformCall {
     let declaration: Backend.Operation
     let policy: OperationPolicy
@@ -189,8 +165,6 @@ private struct PerformCall {
     let enclosing: RetryContext?
     let outer: PerformFrame?
     let ambiguous: Bool
-    /// The deadline in force on entry, the caller's (or an enclosing
-    /// attempt's): `nil` when `perform` applied its default.
     let entryDeadline: Deadline?
     let fileID: String
     let line: UInt
@@ -198,30 +172,22 @@ private struct PerformCall {
     var label: String { declaration.cache.label }
     var rank: Int { policy.urgency.rank }
 
-    /// How an attempt was cut off, if it was.
     enum Cut {
-        /// Its own attempt timeout fired: a transient failure.
         case ownTimeout
-        /// The call's deadline fired.
         case deadline
-        /// The caller was cancelled.
         case caller
     }
 
-    /// How the call ended, before it becomes an ``OperationError``.
     enum Ending: Error {
         case failed
         case rejected(Rejection)
         case cancelled
     }
 
-    /// What the call has learnt so far.
     struct Record<Failure: Error> {
         var attempts = 0
         var last: Failure?
-        /// The outcome of the last attempt that reached the backend.
         var reached: OperationError<Failure>.Outcome?
-        /// Whether an enclosing deadline or attempt timeout cut the call off.
         var cutByEnclosing = false
     }
 
@@ -239,7 +205,6 @@ private struct PerformCall {
         var number = 1
 
         while true {
-            // Refused before it starts: cancelled, or out of time.
             if Task.isCancelled {
                 throw finish(.cancelled, record)
             }
@@ -248,7 +213,6 @@ private struct PerformCall {
                 throw finish(.rejected(Rejection(.deadlineExceeded, label: label)), record)
             }
 
-            // The breaker: a dead backend is refused before it takes a slot.
             var ticket: CircuitBreaker.Ticket?
             if outer == nil, let breaker = state.breaker {
                 switch await admit(through: breaker) {
@@ -257,22 +221,18 @@ private struct PerformCall {
                 }
             }
 
-            // Admission: the writer lane, then the urgency's partition.
             let admission = await admit()
             guard case .success(let held) = admission else {
                 if let ticket, let breaker = state.breaker {
                     breaker.complete(ticket, verdict: .ignored("rejection"), random: ambient.random, instrumentation: ambient.instrumentation)
                 }
                 guard case .failure(let ending) = admission else { preconditionFailure("admission neither held nor refused") }
-                // A wait for a slot that the caller's deadline ended was cut
-                // off by it; this call gave up on nothing.
                 if case .rejected(let refusal) = ending, refusal.reason == .deadlineExceeded, entryDeadline != nil {
                     record.cutByEnclosing = true
                 }
                 throw finish(ending, record)
             }
 
-            // The attempt, under its timer.
             let attemptStart = clock.now
             let attempt = Attempt(number: number, elapsed: pacer.start.duration(to: attemptStart), operation: identity)
             let frame = PerformFrame(state: state, operation: identity, attempt: number, writes: held.writes)
@@ -313,17 +273,14 @@ private struct PerformCall {
             }
 
             let common: [Event.Field] = [.init("attempt", .int(number)), .init("error", .error(failure))]
-            // 0. Something inside the attempt gave up on it.
             if identity.isSettled(attempt: number) {
                 pacer.report("retry.stopped", common + [.init("reason", .string("inner_settled"), privacy: .public)])
                 throw finish(.failed, record)
             }
-            // 1. A defect.
             if containsDefect(failure) {
                 pacer.report("retry.defect", common, level: .error)
                 throw finish(.failed, record)
             }
-            // 2. The caller's cancellation, or a deadline that is the call's.
             if callerGone || cut == .caller {
                 if enclosingCut {
                     record.cutByEnclosing = true
@@ -336,18 +293,15 @@ private struct PerformCall {
                 record.cutByEnclosing = enclosingCut
                 throw finish(.rejected(Rejection(.deadlineExceeded, label: label)), record)
             }
-            // 3. Repeat safety.
             if !isEligible(nothingReached: nothingReached) {
                 pacer.report("retry.permanent", common + [.init("reason", .string("not_repeatable"), privacy: .public)])
                 throw finish(.failed, record)
             }
-            // 4–5. The failure's own decision, else the kind's.
             let decision = cut == .ownTimeout ? .retry : Self.decision(for: failure, kind: declaration.backend.kind)
             if decision == .stop {
                 pacer.report("retry.permanent", common)
                 throw finish(.failed, record)
             }
-            // Inside a call on the same backend: that call retries.
             if outer != nil {
                 pacer.report("retry.nested", common, level: .notice)
                 throw finish(.failed, record)
@@ -372,11 +326,6 @@ private struct PerformCall {
         }
     }
 
-    // MARK: The breaker
-
-    /// Through the breaker, waiting out an open one where nobody waits
-    /// (design/22, Breaker): at most three waits per call, never past the
-    /// deadline, consuming neither an attempt nor a budget token.
     nonisolated(nonsending) func admit(through breaker: CircuitBreaker) async -> Result<CircuitBreaker.Ticket, Ending> {
         var waits = 0
         while true {
@@ -392,7 +341,6 @@ private struct PerformCall {
             let remaining = Deadline.current?.remaining ?? .maximum
             let clock = ambient.clock
             if let retryAfter = rejection.retryAfter {
-                // Every caller was told the same instant: spread them out.
                 let wait = RetryPacer.jitteredUpward(
                     retryAfter, random: ambient.random, discriminator: UInt64(waits), fileID: fileID, line: line
                 )
@@ -405,7 +353,6 @@ private struct PerformCall {
                     return .failure(.cancelled)
                 }
             } else {
-                // Half-open with its probe out: wait for the probe's verdict.
                 let bound = min(breaker.halfOpenTimeout, remaining)
                 guard bound > .zero else {
                     return .failure(.rejected(Rejection(.circuitOpen, label: label)))
@@ -416,8 +363,6 @@ private struct PerformCall {
         }
     }
 
-    /// Returns when `breaker` leaves the state it refused in (half-open with
-    /// its probe out, or forced open), or after `bound`.
     static func waitForVerdict(of breaker: CircuitBreaker, clock: AnyClock, bound: Duration) async {
         let changes = breaker.stateChanges
         let refusing = breaker.state
@@ -435,25 +380,15 @@ private struct PerformCall {
         }
     }
 
-    // MARK: Admission
-
-    /// What an attempt holds while it runs.
     struct Held {
-        /// The partition's slot an attempt runs in.
         enum Slot {
-            /// None yet: the attempt is still being admitted.
             case none
-            /// Held by this call.
             case own
-            /// Borrowed from the enclosing call on the same backend.
             case borrowed
         }
 
         var slot = Slot.none
-        /// The writer lane, held by this call.
         var lane = false
-        /// Whether the attempt writes under the lane, its own or the
-        /// enclosing call's.
         var writes = false
     }
 
@@ -463,7 +398,6 @@ private struct PerformCall {
         if let outer {
             held.writes = writer || outer.writes
             if writer, !outer.writes, let lane = state.lane {
-                // A write under an outer read takes the lane.
                 if let refusal = await lane.acquire(rank: rank) { return .failure(ending(for: refusal)) }
                 held.lane = true
             }
@@ -471,15 +405,12 @@ private struct PerformCall {
                 held.slot = .borrowed
                 return .success(held)
             }
-            // Another nested call has the enclosing slot: take one of its own.
             Ambient.record(level: .debug) {
                 Event("operation.nested_admission", level: .debug, label: label, fields: [
                     .init("operation", .string(label), privacy: .public),
                 ], fileID: fileID, line: line)
             }
         } else if writer, let lane = state.lane {
-            // The lane before the slot, so writers waiting for the lane hold
-            // no slot that reads need.
             if let refusal = await lane.acquire(rank: rank) { return .failure(ending(for: refusal)) }
             held.lane = true
             held.writes = true
@@ -513,19 +444,11 @@ private struct PerformCall {
         return .rejected(Rejection(refusal.reason, label: label))
     }
 
-    // MARK: The attempt
-
-    /// Runs one attempt: inline when the caller's deadline already bounds it
-    /// and nothing needs a timer of its own, else under a timer at the
-    /// earlier of its attempt timeout and the deadline, in a child task on
-    /// the caller's actor.
     nonisolated(nonsending) func runAttempt<R, Failure: Error>(
         _ attempt: Attempt,
         _ operation: nonisolated(nonsending) (Attempt) async throws(Failure) -> R
     ) async -> (Result<R, Failure>, Cut?) {
         let deadline = Deadline.current
-        // A brief keyed or non-repeatable attempt finishes even if its caller
-        // goes, so an outcome about to be known is known.
         let shielded = declaration.length == .brief && (declaration.safety == .keyed || declaration.safety == .notRepeatable)
         let timeout = policy.attemptTimeout.map { Deadline.after($0, clock: ambient.clock) }
         let ownTimeoutFirst = timeout.map { timeout in deadline.map { timeout.isEarlier(than: $0) } ?? true } ?? false
@@ -553,9 +476,6 @@ private struct PerformCall {
         return (result, nil)
     }
 
-    // MARK: Classification
-
-    /// Step 3: whether repeat safety lets the failure be tried again.
     func isEligible(nothingReached: Bool) -> Bool {
         switch declaration.safety {
         case .readOnly, .idempotent:
@@ -563,14 +483,11 @@ private struct PerformCall {
         case .notRepeatable:
             return nothingReached
         case .keyed:
-            // A key Stoic made that no attempt sent, or that is not
-            // reproducible, makes the operation not repeatable.
             if !identity.keyWasGiven, !identity.keyWasRead || ambiguous { return nothingReached }
             return true
         }
     }
 
-    /// Steps 4 and 5: the failure's own decision, else the kind's.
     static func decision(for failure: any Error, kind: Backend.Kind) -> RetryDecision {
         if containsCancellation(failure) { return .stop }
         if let decision = standardDecision(for: failure) { return decision }
@@ -580,23 +497,17 @@ private struct PerformCall {
         }
     }
 
-    /// Whether `failure` proves nothing reached the backend.
     static func provesNothingReached(_ failure: any Error) -> Bool {
         if let retryable = retryableView(of: failure), retryable.neverReachedBackend { return true }
         if let retryable = retryableView(of: failure.unwrappedForClassification) { return retryable.neverReachedBackend }
         return false
     }
 
-    /// What a failed attempt that reached the backend says about its side.
     static func outcome<Failure: Error>(of failure: Failure, cut: Cut?, kind: Backend.Kind) -> OperationError<Failure>.Outcome {
         if cut != nil || containsDefect(failure) || containsCancellation(failure) { return .unknown }
         return decision(for: failure, kind: kind) == .stop ? .executed : .unknown
     }
 
-    /// What the backend's breaker records for a failed attempt: a failure
-    /// the classifier would retry counts against the backend; a permanent
-    /// one is the backend answering; one that never reached it, a cut by
-    /// the call's deadline and the caller's cancellation say nothing.
     static func verdict(for failure: any Error, cut: Cut?, nothingReached: Bool, kind: Backend.Kind) -> CircuitBreaker.Verdict {
         if containsDefect(failure) { return .ignored("defect") }
         if nothingReached { return .ignored("not_reached") }
@@ -612,18 +523,10 @@ private struct PerformCall {
         return .recorded(failed: decision(for: failure, kind: kind) != .stop)
     }
 
-    // MARK: Ending
-
-    /// The error for how the call ended, after settling the enclosing
-    /// attempt and reporting what needs reporting.
     func finish<Failure: Error>(_ ending: Ending, _ record: Record<Failure>) -> OperationError<Failure> {
         var ending = ending
         var record = record
         if case .cancelled = ending, Task.isCancelled, CancellationCause.current == .deadline {
-            // Cancelled by an enclosing deadline (an attempt timeout around
-            // this call, the caller's `withDeadline`): it ran out of time; it
-            // was not abandoned. `perform`'s own default never cancels the
-            // caller's task, so the deadline is not this call's.
             ending = .rejected(Rejection(.deadlineExceeded, label: label))
             record.cutByEnclosing = true
         }
@@ -643,14 +546,10 @@ private struct PerformCall {
             idempotencyKey: safety == .keyed ? identity.sentKey : nil, defersToEnclosing: outer != nil
         )
 
-        // Settle the enclosing attempt, so whoever runs it does not repeat
-        // what this call already retried, refused or gave up on.
         if let enclosing {
             let unsafeUnknown = outcome == .unknown && (safety == .notRepeatable || safety == .keyed && madeKey)
             let settles: Bool
             if outer != nil {
-                // One attempt inside the backend's retry layer: it settles only
-                // what its own safety would have stopped.
                 settles = safety == .notRepeatable && outcome != .notExecuted || safety == .keyed && madeKey && outcome == .unknown
             } else {
                 let cancelled: Bool
@@ -676,8 +575,6 @@ private struct PerformCall {
         return error
     }
 
-    /// A keyed operation whose key Stoic made and no attempt read sent no
-    /// key: a bug, and repeating it would be the double charge.
     func reportUnreadKey() {
         guard declaration.safety == .keyed, !identity.keyWasRead else { return }
         ambient.instrumentation.record(Event("operation.key_unread", level: .error, label: label, fields: [
@@ -686,10 +583,6 @@ private struct PerformCall {
     }
 }
 
-/// A failure the calling side decided, not the backend: an XPC peer that
-/// ended the run its request was on (design/25). The breaker counts it no
-/// more than it counts a cancellation. Package-level: a library's own
-/// errors say so; an app's say it with cancellation.
 package protocol CallerDecidedFailure: Error {
     var isCallerDecided: Bool { get }
 }

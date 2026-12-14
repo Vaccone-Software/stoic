@@ -72,8 +72,6 @@ extension StateGraph where Event: Hashable {
 }
 
 extension StateGraph {
-    /// A state and event pair to try, and whether the state's own timeout
-    /// sends the event.
     struct TimedAttempt<E: Hashable>: Hashable {
         let state: State
         let event: E
@@ -116,8 +114,6 @@ extension StateGraph {
     /// at 64 steps. Empty for a graph explored from a transition function.
     public var timedCycles: [[State]] {
         guard declarations != nil else { return [] }
-        // A state has one timeout and a transition is a function, so a
-        // state's timeout edges lead to one state: follow them.
         var next: [State: State] = [:]
         for edge in edges where edge.byTimeout { next[edge.from] = edge.to }
         var cycles: [[State]] = []

@@ -28,14 +28,8 @@ public struct Case<Root: Sendable>: Sendable {
     let tag: String
     let doc: String?
     let node: SchemaNode
-    /// Whether the payload's fields sit beside the discriminator (an
-    /// object payload) or under a key of their own (anything else).
     let isFlat: Bool
-    /// Reads the payload, given the union object without its discriminator
-    /// (flat) or the value under the value key (keyed).
     let decode: @Sendable (JSONValue, inout DecodeState) -> Root?
-    /// Writes the payload if `value` is this case: `nil` if it is another
-    /// case, `.some(nil)` if the case has a payload that writes as nothing.
     let encode: @Sendable (Root, inout EncodeState) -> JSONValue??
 
     /// A case that carries a payload.
@@ -67,9 +61,6 @@ public struct Case<Root: Sendable>: Sendable {
         self.tag = tag
         self.doc = doc
         node = schema.node
-        // Look through wrappers that do not convert the value. Stopping at
-        // `.object` alone would treat `documented()` as a keyed payload and
-        // change the wire format.
         isFlat = schema.node.objectUnderTransparentWrappers != nil
         decode = { json, state in
             guard let payload = schema.decoder(json, &state) else { return nil }
@@ -99,13 +90,6 @@ public struct Case<Root: Sendable>: Sendable {
 }
 
 extension SchemaNode {
-    /// The object this node writes, seen through wrappers that do not convert
-    /// the value (`documented(_:)`, and any other transparent transform).
-    ///
-    /// A union decides flat or keyed from this. The wrapper is not a different
-    /// payload, so an object under it is still written beside the discriminator.
-    /// A transform that converts the value is not seen through, and neither is
-    /// `lazy`: opening one while the union is being built would recurse.
     var objectUnderTransparentWrappers: ObjectNode? {
         switch self {
         case .object(let object):
@@ -118,12 +102,9 @@ extension SchemaNode {
     }
 }
 
-/// The payload of a case that carries nothing.
 struct Empty: Sendable {}
 
 extension Schema where Value == Empty {
-    /// An object with no fields: it rejects any key, so `{"type": "point",
-    /// "radus": 1}` says `radus` is unknown.
     static var empty: Schema<Empty> {
         Schema<Empty>.object(Empty.self, default: Empty(), unknownKeys: .reject) {}
     }

@@ -38,10 +38,8 @@ public struct JSONParser: Sendable {
     }
 
     private func makeCore(_ input: some Collection<UInt8>, trackRanges: Bool) throws(JSONParseError) -> ParserCore {
-        // Source ranges are 32-bit; see `JSONParseOptions.maxBytes`.
         let limit = min(max(options.maxBytes, 0), Int(UInt32.max) - 1)
         if input.count > limit {
-            // Copy only what is needed to say where the limit was crossed.
             let prefix = Array(input.prefix(limit))
             throw JSONParseError(
                 code: .sizeLimit,
@@ -68,10 +66,6 @@ extension JSONValue {
     }
 }
 
-// MARK: - The state machine
-
-/// Per-node source ranges, 32-bit to keep a million-element array's
-/// bookkeeping to tens of megabytes.
 struct RangeNode: Sendable {
     static let noKey = UInt32.max
 
@@ -79,13 +73,10 @@ struct RangeNode: Sendable {
     var end: UInt32
     var keyStart: UInt32
     var keyEnd: UInt32
-    /// Where this node's children begin in the document's child table.
     var childStart: UInt32
     var childCount: UInt32
 }
 
-/// A repeated key the parser resolved, as offsets: lines and columns are
-/// found only when somebody asks (see ``JSONDocument/repeatedKeys``).
 struct RepeatedKeyRecord: Sendable {
     var path: JSONPath
     var key: String
@@ -97,32 +88,25 @@ struct RepeatedKeyRecord: Sendable {
 struct ParserCore {
     enum Kind { case array, object }
 
-    /// An open array or object.
     struct Frame {
         var kind: Kind
         var openOffset: Int
         var elements: [JSONValue] = []
         var object = JSONObject()
-        /// Where each member's key began, parallel to the object's members.
         var keyOffsets: [Int] = []
-        /// Range nodes of the children, parallel to the elements or members.
         var childIDs: [UInt32] = []
 
         var pendingKey: String?
         var pendingKeyStart = 0
         var pendingKeyEnd = 0
-        /// The existing member the pending key repeats, if any.
         var pendingDuplicateSlot: Int?
 
         var count: Int { kind == .array ? elements.count : object.count }
     }
 
     private enum State {
-        /// A value is expected next.
         case value
-        /// An object key is expected next.
         case key
-        /// A value just finished inside a container.
         case afterValue
         case done
     }
@@ -147,10 +131,7 @@ struct ParserCore {
     private(set) var rootNode: UInt32 = 0
     private(set) var nodes: [RangeNode] = []
     private(set) var childTable: [UInt32] = []
-    /// The repeats a `.firstWins` or `.lastWins` policy resolved, up to
-    /// ``JSONDocument/repeatedKeyLimit``; none under `.reject`, which fails.
     private(set) var repeatedKeys: [RepeatedKeyRecord] = []
-    /// Which occurrence a repeat leaves in the value.
     var keptOnRepeat: JSONRepeatedKey.Kept { duplicateKeys == .firstWins ? .first : .last }
 
     init(bytes: [UInt8], options: JSONParseOptions, trackRanges: Bool) {
@@ -165,8 +146,6 @@ struct ParserCore {
         maxContainerCount = options.maxContainerCount
         self.trackRanges = trackRanges
     }
-
-    // MARK: Driver
 
     mutating func run() throws(JSONParseError) {
         if bytes.starts(with: [0xEF, 0xBB, 0xBF]) {
@@ -202,8 +181,6 @@ struct ParserCore {
             )
         }
     }
-
-    // MARK: Values
 
     private mutating func readValue() throws(JSONParseError) -> State {
         try skipTrivia()
@@ -276,7 +253,6 @@ struct ParserCore {
         frames.append(Frame(kind: kind, openOffset: position))
     }
 
-    /// Closes the container whose closing bracket is at `position`.
     private mutating func close() -> State {
         let frame = frames.removeLast()
         position += 1
@@ -301,7 +277,6 @@ struct ParserCore {
                 preconditionFailure("an object value was completed without a key")
             }
             if let slot = frames[top].pendingDuplicateSlot {
-                // `.reject` never gets here: it failed when the key was read.
                 if duplicateKeys == .lastWins {
                     frames[top].object.replaceValue(at: slot, with: value)
                     if trackRanges { frames[top].childIDs[slot] = node }
@@ -336,8 +311,6 @@ struct ParserCore {
         return UInt32(nodes.count - 1)
     }
 
-    // MARK: Structure
-
     private mutating func readKey() throws(JSONParseError) -> State {
         try skipTrivia()
         guard position < count else {
@@ -371,9 +344,6 @@ struct ParserCore {
                 )
             }
             frames[top].pendingDuplicateSlot = slot
-            // Resolved, not refused: the document remembers it, so a reader that
-            // chose to accept a repeat can still say that there was one. Bounded,
-            // for a hostile document of nothing but repeats.
             if trackRanges, repeatedKeys.count < JSONDocument.repeatedKeyLimit {
                 repeatedKeys.append(
                     RepeatedKeyRecord(
@@ -428,11 +398,6 @@ struct ParserCore {
         return kind == .array ? .value : .key
     }
 
-    // MARK: Trivia
-
-    /// Skips whitespace and, in `.jsonc`, comments. Comments are checked for
-    /// valid UTF-8 like any other text: a parser that skipped bytes it never
-    /// looked at would disagree with one that did.
     private mutating func skipTrivia() throws(JSONParseError) {
         while position < count {
             switch bytes[position] {
@@ -497,8 +462,6 @@ struct ParserCore {
         throw fail(.unterminatedComment, at: start, "this comment is never closed; expected '*/'")
     }
 
-    // MARK: Literals and numbers
-
     private func matches(_ literal: String, at offset: Int) -> Bool {
         var index = offset
         for expected in literal.utf8 {
@@ -552,10 +515,6 @@ struct ParserCore {
 
         let lexeme = String(decoding: bytes[start..<end], as: UTF8.self)
         let number = JSONNumber(validatedLexeme: lexeme)
-        // Converting is the expensive part, and a short lexeme without an
-        // exponent cannot leave the range of a Double (fewer than 309 digits
-        // never overflows, and no nonzero decimal of under 300 characters
-        // underflows to zero).
         var hasExponent = false
         for byte in bytes[start..<end] where byte == UInt8(ascii: "e") || byte == UInt8(ascii: "E") {
             hasExponent = true
@@ -572,16 +531,12 @@ struct ParserCore {
         return number
     }
 
-    // MARK: Strings
-
-    /// Reads the string whose opening quote is at `position`.
     private mutating func readString() throws(JSONParseError) -> String {
         let start = position
         position += 1
         scratch.removeAll(keepingCapacity: true)
 
         while true {
-            // A run of plain ASCII needs no per-byte decisions.
             let runStart = position
             while position < count {
                 let byte = bytes[position]
@@ -619,7 +574,6 @@ struct ParserCore {
         }
     }
 
-    /// Reads one escape sequence starting at the backslash at `position`.
     private mutating func readEscape(stringStart: Int) throws(JSONParseError) {
         let escapeStart = position
         guard position + 1 < count else {
@@ -675,7 +629,6 @@ struct ParserCore {
             default:
                 scalarValue = unit
             }
-            // Surrogates were excluded above, so this cannot fail.
             if let scalar = Unicode.Scalar(scalarValue) {
                 UTF8.encode(scalar) { scratch.append($0) }
             }
@@ -711,12 +664,6 @@ struct ParserCore {
         return value
     }
 
-    // MARK: UTF-8
-
-    /// The length of the well-formed UTF-8 sequence starting at `offset`
-    /// (the byte there is 0x80 or above), per Unicode Table 3-7. Rejects
-    /// overlong forms, encoded surrogates, anything above U+10FFFF, truncated
-    /// sequences and continuation bytes with no lead.
     private func sequenceLength(at offset: Int) throws(JSONParseError) -> Int {
         let lead = bytes[offset]
         let length: Int
@@ -754,8 +701,6 @@ struct ParserCore {
         fail(.invalidUTF8, at: offset, "invalid UTF-8: \(detail)")
     }
 
-    // MARK: Diagnostics
-
     private func fail(
         _ code: JSONParseError.Code,
         at offset: Int,
@@ -771,8 +716,6 @@ struct ParserCore {
         )
     }
 
-    /// An "unexpected character" error, or an invalid-UTF-8 error if the
-    /// bytes there are not text at all.
     private func unexpected(at offset: Int, expected: String) -> JSONParseError {
         if bytes[offset] >= 0x80 {
             do throws(JSONParseError) {
@@ -798,8 +741,6 @@ struct ParserCore {
         return JSONPath(components)
     }
 
-    /// The character at `offset` for a message: `'x' (U+0078)`, or just the
-    /// code point for control characters, which print as nothing useful.
     private func describe(at offset: Int) -> String {
         let lead = bytes[offset]
         var length = 1

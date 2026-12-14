@@ -6,7 +6,6 @@
 /// semantic versioning says: numbers numerically, below words, which compare
 /// by their characters; a shorter list of equal identifiers comes first.
 public struct ReleaseVersion: Sendable, Hashable, Comparable, CustomStringConvertible {
-    /// The numbers, padded to four.
     private let numbers: [Int]
     private let prerelease: [String]
     /// The text it was read from.
@@ -50,7 +49,6 @@ public struct ReleaseVersion: Sendable, Hashable, Comparable, CustomStringConver
 
     public static func < (lhs: ReleaseVersion, rhs: ReleaseVersion) -> Bool {
         if lhs.numbers != rhs.numbers { return lhs.numbers.lexicographicallyPrecedes(rhs.numbers) }
-        // A release comes after its pre-releases.
         switch (lhs.prerelease.isEmpty, rhs.prerelease.isEmpty) {
         case (true, true), (true, false): return false
         case (false, true): return true

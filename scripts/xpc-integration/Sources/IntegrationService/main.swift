@@ -5,8 +5,6 @@ import Stoic
 import StoicXPC
 import Synchronization
 
-/// Set by `refuseToExit`: the exit the app asks for then never happens, so
-/// the app has to kill the process.
 let refusesToExit = Atomic<Bool>(false)
 
 let host = XPCHost(build: Build.id, policy: XPCHostPolicy(watchdogGrace: .seconds(2), exit: { code in

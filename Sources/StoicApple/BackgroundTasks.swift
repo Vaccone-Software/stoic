@@ -2,12 +2,6 @@ public import Foundation
 internal import Stoic
 internal import Synchronization
 
-// Background tasks (design/21): the part of `BGTaskScheduler` that every app
-// writes and most get wrong — register once, before launch finishes; run
-// the work inside the time the system grants; stop when it expires; tell the
-// system you are done exactly once; ask for the next run. The framework sits
-// behind two small protocols so none of it needs a device to test.
-
 /// A request for the system to launch the app in the background.
 public struct BackgroundTaskRequest: Sendable, Hashable {
     public enum Kind: Sendable, Hashable {
@@ -205,10 +199,6 @@ public final class BackgroundJob: Sendable {
         }
         guard first else { throw .alreadyRegistered }
         let accepted = scheduler.register(identifier: identifier) { [self] task in
-            // The system may expire the task the instant this closure returns,
-            // and the unstructured task below may not have started by then.
-            // The handler and the guard have to be in place first, or an
-            // expiry in that gap never calls `setTaskCompleted`.
             let armed = arm(task)
             Task { await run(armed) }
         }
@@ -234,17 +224,11 @@ public final class BackgroundJob: Sendable {
         await run(arm(task))
     }
 
-    /// The expiration handler and the once-only completion, installed together.
     private struct ArmedTask: Sendable {
         let expiring: ExpiringWork
         let completion: Completion
     }
 
-    /// Sets the expiration handler and the guard that completes `task` once.
-    ///
-    /// Synchronous on purpose. `BGTaskScheduler` can expire the task the
-    /// moment the launch handler returns, and it kills the app if
-    /// `setTaskCompleted` has not been called.
     private func arm(_ task: any BackgroundTaskHandle) -> ArmedTask {
         let expiring = ExpiringWork()
         let completion = Completion(task)
@@ -255,8 +239,6 @@ public final class BackgroundJob: Sendable {
         return ArmedTask(expiring: expiring, completion: completion)
     }
 
-    /// The work of a launch, once `arm` has run. It does not install the
-    /// handler: the caller already has, before it could suspend.
     private func run(_ armed: ArmedTask) async -> BackgroundRunReport {
         let reschedule: Result<Void, BackgroundTaskError>
         do throws(BackgroundTaskError) {
@@ -282,12 +264,9 @@ public final class BackgroundJob: Sendable {
     }
 }
 
-/// Completes a task exactly once, and remembers how.
 private final class Completion: Sendable {
     private enum State {
         case open
-        /// The task has been completed, by whichever of the work's end and an
-        /// expiry came first. `success` is what the system was told.
         case completed(success: Bool, expired: Bool)
     }
 
@@ -298,7 +277,6 @@ private final class Completion: Sendable {
         self.task = task
     }
 
-    /// Whether the system has taken the time back, whatever completed the task.
     var expired: Bool {
         state.withLock { state in
             switch state {
@@ -308,9 +286,6 @@ private final class Completion: Sendable {
         }
     }
 
-    /// Tells the system, unless something already has. An expiry is recorded
-    /// even when the task was completed first. Returns the `success` the
-    /// system was told, whichever call told it.
     @discardableResult
     func complete(success: Bool, expired: Bool) -> Bool {
         let (told, first) = state.withLock { state -> (Bool, Bool) in
@@ -335,8 +310,6 @@ extension Duration {
 }
 
 extension Date {
-    /// `moment` as a `Date`, for `BGTaskRequest`. (StoicTime has the public
-    /// conversion; StoicApple does not depend on it for one line.)
     fileprivate init(_ moment: Moment) {
         let (seconds, attoseconds) = moment.sinceEpoch.components
         self.init(timeIntervalSince1970: Double(seconds) + Double(attoseconds) * 1e-18)

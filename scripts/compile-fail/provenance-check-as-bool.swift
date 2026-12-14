@@ -1,7 +1,4 @@
 // expect-error: cannot convert value of type 'PermissionCheck<Edit>' to expected condition type 'Bool'
-//
-// A permission check has three outcomes and no `Bool`: "unknown" cannot be
-// read as "denied" or "allowed" (design/28).
 import Stoic
 
 enum Edit: Permission {

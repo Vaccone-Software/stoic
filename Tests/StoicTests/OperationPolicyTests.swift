@@ -2,8 +2,6 @@
 import StoicTesting
 import Testing
 
-/// `policy(at:)`: the derivation of design/22 as a table, so a changed
-/// default is a reviewed diff.
 @Suite("Operation policies")
 struct OperationPolicyTests {
     static let kinds: [(String, Backend)] = [
@@ -55,7 +53,6 @@ struct OperationPolicyTests {
     func aConflictingDeclarationIsReportedAndTheFirstWins() async throws {
         let first = await withTestAmbient(clock: TestClock()) { Backend.remote("policy.conflict", capacity: 6) }
         let events = RecordingInstrumentation()
-        // Another test, another ambient: the table is the process's.
         let second = SendableBox<Backend?>(nil)
         await withKnownIssue {
             let declared = await withTestAmbient(clock: TestClock(), events: events) { Backend.local("policy.conflict") }
@@ -69,7 +66,6 @@ struct OperationPolicyTests {
         #expect(reported.text("backend") == "policy.conflict")
         #expect(reported.text("kind") == "local")
         #expect(reported.number("capacity") == 4)
-        // The same declaration again is no conflict.
         let quiet = RecordingInstrumentation()
         _ = await withTestAmbient(clock: TestClock(), events: quiet) { Backend.remote("policy.conflict", capacity: 6) }
         #expect(quiet.events(named: "operation.backend_conflict").isEmpty)

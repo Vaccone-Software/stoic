@@ -7,13 +7,10 @@ import Testing
 struct AbandoningTests {
     enum Failure: Error, Equatable { case boom }
 
-    /// A label unique to one test run: the ledger is process-wide, and a
-    /// repeated test must not inherit the previous run's abandoned work.
     static func uniqueLabel(_ base: String) -> String {
         "\(base).\(IdempotencyKey.random().rawValue.prefix(8))"
     }
 
-    /// A blocking call that returns only when released: the wedged system call.
     final class Wedge: Sendable {
         let semaphore = DispatchSemaphore(value: 0)
         func block() { semaphore.wait() }   // stoic:allow(blocking-in-async): models a wedged synchronous call, on a Dispatch thread
@@ -107,16 +104,12 @@ struct AbandoningTests {
                         }
                     }
                 }
-                // Two running calls wait on their timers, ten on a slot.
                 await clock.waitForSleepers(count: 12)
                 await clock.advance(by: .seconds(1))
                 return try await group.reduce(into: [Rejection.Reason?]()) { $0.append($1) }
             }
         }
-        // Abandonment is recorded before each call returns, so this count is exact.
         #expect(AbandonedWork.current.filter { $0.label == label }.count == 2, "only `limit` operations may occupy threads")
-        // The operations themselves run on Dispatch threads: let any that
-        // were (wrongly) dispatched get there before counting.
         #expect(await eventually { started.value >= 2 })
         try await Task.sleep(for: .milliseconds(50))
         #expect(started.value == 2)
@@ -139,7 +132,7 @@ struct AbandoningTests {
                 }
             }
         }
-        await clock.waitForSleepers(count: 2)   // the enclosing deadline and the abandoning call's own
+        await clock.waitForSleepers(count: 2)
         await clock.advance(by: .seconds(1))
         do {
             _ = try await task.value
@@ -149,8 +142,6 @@ struct AbandoningTests {
         }
     }
 
-    /// The same through a task scope, whose cancellation handler once
-    /// recorded "the user cancelled" over the enclosing deadline's cause.
     @Test(.failureMode("design/01", "an enclosing deadline cancels an abandoning call"))
     func anEnclosingDeadlineSeenThroughATaskScopeIsStillDeadlineExceeded() async throws {
         let clock = TestClock()
@@ -184,7 +175,7 @@ struct AbandoningTests {
         let ran = SendableBox(false)
         let label = Self.uniqueLabel("cancelled.first")
         let task = Task {
-            try? await Task.sleep(for: .seconds(3600))   // returns at once: the task is cancelled
+            try? await Task.sleep(for: .seconds(3600))
             return try await abandoningAfter(.seconds(5), label: label) { () throws(Failure) -> Int in
                 ran.mutate { $0 = true }
                 return 1
@@ -197,7 +188,7 @@ struct AbandoningTests {
         } catch let error as PolicyError<Failure> {
             #expect(error.rejection?.reason == .cancelled)
         }
-        try await Task.sleep(for: .milliseconds(50))   // time for a wrongly dispatched operation to run
+        try await Task.sleep(for: .milliseconds(50))
         #expect(ran.value == false)
     }
 
@@ -219,7 +210,7 @@ struct AbandoningTests {
                 }
             }
         }
-        try await Task.sleep(for: .milliseconds(50))   // time for a wrongly dispatched operation to run
+        try await Task.sleep(for: .milliseconds(50))
         #expect(ran.value == false)
     }
 
@@ -246,14 +237,12 @@ struct AbandoningTests {
     }
 
     @Test func aLabelsSlotsAreReclaimedWhenItsLastOperationEnds() async throws {
-        // Labels built at runtime (a device name) must not accumulate.
         let labels = (0..<50).map { Self.uniqueLabel("dynamic.\($0)") }
         for label in labels {
             _ = try await abandoningAfter(.seconds(5), label: label) { () throws(Failure) -> Int in 1 }
         }
         #expect(labels.allSatisfy { !AbandonedWork.ledger.holdsSlots(label: $0) })
 
-        // A failing operation releases them too.
         let failing = Self.uniqueLabel("dynamic.failing")
         _ = try? await abandoningAfter(.seconds(5), label: failing) { () throws(Failure) -> Int in throw .boom }
         #expect(!AbandonedWork.ledger.holdsSlots(label: failing))
@@ -272,7 +261,6 @@ struct AbandoningTests {
             await clock.waitForSleepers(count: 1)
             await clock.advance(by: .seconds(1))
             _ = try? await attempt
-            // Abandoned, still on its thread: the budget it occupies must stay.
             #expect(AbandonedWork.ledger.holdsSlots(label: label))
             do {
                 _ = try await abandoningAfter(.seconds(1), label: label, limit: 1) { () throws(Failure) -> Int in 2 }

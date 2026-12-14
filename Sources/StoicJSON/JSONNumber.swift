@@ -24,7 +24,6 @@ public struct JSONNumber: Sendable, Hashable, Comparable, CustomStringConvertibl
     /// values, in canonical form).
     public let lexeme: String
 
-    /// Wraps a lexeme that is already known to match the JSON grammar.
     init(validatedLexeme: String) {
         lexeme = validatedLexeme
     }
@@ -61,14 +60,10 @@ public struct JSONNumber: Sendable, Hashable, Comparable, CustomStringConvertibl
             lexeme = value.sign == .minus ? "-0" : "0"
             return
         }
-        // `Double.description` is the shortest round-trip form; reading its
-        // digits back and re-laying them out gives the JSON spelling.
         lexeme = NumberParts(lexeme: value.description).canonicalLexeme()
     }
 
     public var description: String { lexeme }
-
-    // MARK: Views
 
     /// Whether the number was written as an integer: no fraction and no
     /// exponent. `1.0` and `1e2` are not integers in this sense, even though
@@ -146,14 +141,11 @@ public struct JSONNumber: Sendable, Hashable, Comparable, CustomStringConvertibl
         }
         let parts = parts
         if parts.digits.isEmpty { return lexeme.utf8.first == UInt8(ascii: "-") ? -0.0 : 0 }
-        // 10^309 overflows; anything below 10^-324 rounds to zero.
         guard parts.exponent <= 308, parts.exponent >= -324 else { return nil }
         guard let value = Double(parts.roundingLexeme()), value.isFinite, value != 0 else { return nil }
         return value
     }
 
-    /// The longest lexeme converted as written; past it, ``double`` goes
-    /// through ``NumberParts/roundingLexeme()``.
     private static let directConversionLimit = 800
 
     /// Whether ``double`` carries the written number without losing a digit.
@@ -184,8 +176,6 @@ public struct JSONNumber: Sendable, Hashable, Comparable, CustomStringConvertibl
 
     var parts: NumberParts { NumberParts(lexeme: lexeme) }
 
-    // MARK: Equality
-
     public static func == (lhs: JSONNumber, rhs: JSONNumber) -> Bool {
         lhs.lexeme == rhs.lexeme || lhs.parts == rhs.parts
     }
@@ -193,8 +183,6 @@ public struct JSONNumber: Sendable, Hashable, Comparable, CustomStringConvertibl
     public func hash(into hasher: inout Hasher) {
         hasher.combine(parts)
     }
-
-    // MARK: Order
 
     /// Numeric order on the digits, exact however many there are.
     public static func < (lhs: JSONNumber, rhs: JSONNumber) -> Bool {
@@ -211,27 +199,13 @@ public struct JSONNumber: Sendable, Hashable, Comparable, CustomStringConvertibl
     }
 }
 
-// MARK: - Decimal normal form
-
-/// A number reduced to sign, significant digits and exponent, so that two
-/// spellings of one value compare equal and any value can be laid out
-/// canonically without going through a `Double`.
 struct NumberParts: Hashable {
-    /// Never true for zero, so `-0` and `0` are one value.
     var negative: Bool
-    /// Significant digits (0...9), without leading or trailing zeros.
-    /// Empty for zero.
     var digits: [UInt8]
-    /// Decimal exponent of the first digit: the value is
-    /// `d.ddd × 10^exponent`. Zero for zero.
     var exponent: Int
 
-    /// Exponents beyond this are saturated; far past anything a `Double`
-    /// holds, and small enough that adding a digit count cannot overflow.
-    /// Only a lexeme on its way to being refused as out of range gets here.
     private static let exponentCap = 1 << 40
 
-    /// Reads a lexeme that matches the JSON number grammar.
     init(lexeme: String) {
         var negative = false
         var digits: [UInt8] = []
@@ -255,7 +229,6 @@ struct NumberParts: Hashable {
             }
         }
 
-        // value = 0.d1d2d3... × 10^pointPosition
         var pointPosition = integerDigits + (exponentNegative ? -exponentValue : exponentValue)
         var leading = 0
         while leading < digits.count, digits[leading] == 0 { leading += 1 }
@@ -274,15 +247,12 @@ struct NumberParts: Hashable {
         exponent = pointPosition - 1
     }
 
-    /// The number of digits before the decimal point if the value is a whole
-    /// number, else `nil`. Zero counts as whole (with no digits).
     var integralMagnitudeDigitCount: Int? {
         if digits.isEmpty { return 0 }
         guard exponent >= 0, digits.count <= exponent + 1 else { return nil }
         return exponent + 1
     }
 
-    /// The absolute value of a whole number, if it fits in 64 bits.
     var integralMagnitude: UInt64? {
         guard let count = integralMagnitudeDigitCount else { return nil }
         if count == 0 { return 0 }
@@ -298,9 +268,6 @@ struct NumberParts: Hashable {
         return magnitude
     }
 
-    /// -1, 0 or 1. Signs first, then the position of the first digit, then
-    /// the digits themselves: normal forms compare like that without any
-    /// arithmetic.
     static func compare(_ a: NumberParts, _ b: NumberParts) -> Int {
         let signA = a.digits.isEmpty ? 0 : (a.negative ? -1 : 1)
         let signB = b.digits.isEmpty ? 0 : (b.negative ? -1 : 1)
@@ -319,13 +286,6 @@ struct NumberParts: Hashable {
         return order * signA
     }
 
-    /// Whether the value is a whole multiple of `step`.
-    ///
-    /// A multiple of a step whose last digit is in the 10^p place is an
-    /// integer times 10^p, so its own last digit cannot be further right.
-    /// Counted in units of 10^p both are integers (the step its digits, the
-    /// value its digits and some zeros), and long division a digit at a time
-    /// keeps only the remainder, so no number is ever built.
     func isMultiple(of step: NumberParts) -> Bool {
         if digits.isEmpty { return true }
         if step.digits.isEmpty { return false }
@@ -338,15 +298,8 @@ struct NumberParts: Hashable {
         return remainder.isZero
     }
 
-    /// Significant digits enough to round any decimal to the nearest
-    /// `Double`: a halfway point between two doubles has at most 767.
     private static let roundingDigits = 800
 
-    /// A short lexeme that rounds to the same `Double` as the whole number:
-    /// its first ``roundingDigits`` digits and, if any were cut, a final `1`.
-    /// No halfway point lies strictly between the cut number and the whole
-    /// one, and the `1` keeps the cut number off a halfway point it might
-    /// equal, so the two round alike.
     func roundingLexeme() -> String {
         var out: [UInt8] = []
         if negative { out.append(UInt8(ascii: "-")) }
@@ -358,7 +311,6 @@ struct NumberParts: Hashable {
         return String(decoding: out, as: UTF8.self)
     }
 
-    /// RFC 8785 (ECMAScript `Number::toString`) layout of the digits.
     func canonicalLexeme() -> String {
         if digits.isEmpty { return "0" }
         var out: [UInt8] = []
@@ -394,17 +346,10 @@ struct NumberParts: Hashable {
     }
 }
 
-/// The remainder of a long division by a fixed divisor, fed the dividend one
-/// decimal digit at a time.
-///
-/// A divisor of up to 37 digits keeps the remainder in a `UInt128` (ten times
-/// it plus a digit still fits); a longer one, which only a hand-built step
-/// has, keeps it as digits and subtracts.
 private struct Remainder {
     private let divisor: [UInt8]
     private let small: UInt128?
     private var value: UInt128 = 0
-    /// The remainder as digits, most significant first, no leading zeros.
     private var digits: [UInt8] = []
 
     init(dividingBy divisor: [UInt8]) {
@@ -426,7 +371,6 @@ private struct Remainder {
             return
         }
         if !digits.isEmpty || digit != 0 { digits.append(digit) }
-        // Below ten times the divisor, so at most nine subtractions.
         while !Self.isLess(digits, divisor) { Self.subtract(divisor, from: &digits) }
     }
 
@@ -457,22 +401,11 @@ private struct Remainder {
     }
 }
 
-// MARK: - Grammar
-
-/// Why a number failed to scan: the byte offset of the problem and what was
-/// expected there.
 struct NumberScanFailure: Error {
     var offset: Int
     var reason: String
 }
 
-/// Scans one JSON number starting at `start`, returning the offset just past
-/// it. The grammar is RFC 8259's, with nothing extra:
-/// `-? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?`.
-///
-/// A number must not run straight into a letter or a dot (`0x10`, `1.5.3`,
-/// `1e5e3`): those are malformed numbers, and saying so is a better
-/// diagnostic than a stray-character error one byte later.
 func scanJSONNumber(_ bytes: [UInt8], from start: Int) -> Result<Int, NumberScanFailure> {
     let count = bytes.count
     var index = start

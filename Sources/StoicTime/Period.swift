@@ -80,7 +80,6 @@ extension Period: CustomStringConvertible {
         }
         var period = Period()
         var parts = 0
-        // The designators in the order ISO 8601 requires them.
         var remaining: [UInt8] = Array("YMWD".utf8)
         while !scanner.isAtEnd {
             if scanner.next == UInt8(ascii: "T") {

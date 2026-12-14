@@ -54,20 +54,12 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
 
     private let path: String
     private let journal: Journal
-    /// The effects' outbox; internal, so the crash tests can read it.
     let outbox: Outbox<LifecycleDelivery<L, ID>>
-    /// A defect the crash tests build in on purpose, to prove the harness
-    /// catches it; `nil` everywhere else.
     private let defect: Defect?
 
-    /// The ways a store could get its commit wrong, which the crash tests
-    /// must catch.
     enum Defect: Sendable {
-        /// Hands effects to the outbox before the commit is appended.
         case enqueueBeforeAppend
-        /// Appends the head and its entries as two records.
         case headAndEntriesApart
-        /// Opens the outbox without remembering settled keys.
         case forgetSettled
     }
     private let compactionThreshold: Int
@@ -76,19 +68,13 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
 
     private enum HandOff {
         case idle
-        /// With the callers waiting for it to finish.
         case running(waiters: [CheckedContinuation<Void, Never>])
     }
 
-    /// Everything the journal holds, decoded where this build can.
     struct Contents {
         var slots: [ID: Slot] = [:]
-        /// Ids in the order they were inserted.
         var order: [ID] = []
-        /// Commits whose effects are not yet known to be in the outbox, in
-        /// commit order.
         var handOff: [(sequence: UInt64, effects: [LifecycleStoreFormat.Effect])] = []
-        /// The latest moment seen, and the one last made durable.
         var seen = Moment.epoch
         var durableSeen = Moment.epoch
         var durableHandedOff: UInt64 = 0
@@ -96,7 +82,6 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
 
     enum Slot {
         case kept(L.Record, [L.Entry])
-        /// Documents this build cannot decode, kept as they were written.
         case undecodable(id: [UInt8], head: [UInt8], entries: [[UInt8]])
     }
 
@@ -112,8 +97,6 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
         self.state = state
         self.openReport = openReport
     }
-
-    // MARK: Opening
 
     /// Opens the store at `path` (a journal there, its outbox at
     /// `path.effects`), recovers what the last run left, and hands to the
@@ -145,8 +128,6 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
             compactionThreshold: compactionThreshold, journalOptions: journalOptions, defect: nil)
     }
 
-    /// ``open(at:fileSystem:delivery:rememberSettled:compactionThreshold:journalOptions:)``
-    /// with a defect built in, for the crash tests that must fail.
     static func open(
         at path: String, fileSystem: any FileSystem, delivery: DeliveryPolicy, rememberSettled: Int,
         compactionThreshold: Int, journalOptions: Journal.Options, defect: Defect?
@@ -189,7 +170,6 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
         return store
     }
 
-    /// The store's contents, rebuilt from the snapshot and the log.
     private static func recover(_ replay: Journal.Replay, path: String) throws(StoreError) -> (Contents, [ID]) {
         var state = Contents()
         var handedOff: UInt64 = 0
@@ -227,7 +207,6 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
                 break
             }
         }
-        // A commit at or before the durable mark had its effects handed over.
         state.handOff.removeAll { $0.sequence <= handedOff }
         state.durableHandedOff = handedOff
         for id in state.order {
@@ -245,8 +224,6 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
         return id
     }
 
-    /// A record from its documents: decoded, or kept as bytes if any part
-    /// does not decode.
     private static func slot(id: [UInt8], head: [UInt8], entries: [[UInt8]]) -> Slot {
         guard let record = LifecycleStoreFormat.decode(L.Record.self, from: head) else {
             return .undecodable(id: id, head: head, entries: entries)
@@ -262,8 +239,6 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
         return .kept(record, history)
     }
 
-    /// The record after a commit's documents: decoded if it and everything
-    /// before it decode, else all of it kept as bytes.
     private static func following(
         _ slot: Slot?, id: [UInt8], head: [UInt8], entries: [[UInt8]]
     ) throws(StoreError) -> Slot {
@@ -272,21 +247,14 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
             if case .kept(let record, let added) = Self.slot(id: id, head: head, entries: entries) {
                 return .kept(record, history + added)
             }
-            // The history this build decoded, written back as it was decoded,
-            // ahead of what it cannot read. It decoded from this form, so it
-            // encodes to it; if it ever did not, opening fails rather than
-            // drop an entry.
             let earlier = try history.map { (entry) throws(StoreError) in try LifecycleStoreFormat.encode(entry, "an entry") }
             return .undecodable(id: id, head: head, entries: earlier + entries)
         case .undecodable(_, _, let earlier):
             return .undecodable(id: id, head: head, entries: earlier + entries)
         case nil:
-            // A commit whose insert the log lost: kept, never guessed at.
             return .undecodable(id: id, head: head, entries: entries)
         }
     }
-
-    // MARK: LifecycleStore
 
     public func load(_ id: ID) throws(StoreError) -> L.Record? {
         switch state.slots[id] {
@@ -327,7 +295,6 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
     ///   that does not follow the stored record; the journal's error if the
     ///   append fails, in which case nothing changed.
     public func commit(_ change: L.Change, to id: ID) async throws(StoreError) -> LifecycleCommit<L> {
-        // Hand-offs go in commit order: an earlier one still owed goes first.
         await handOff()
         if defect == .enqueueBeforeAppend {
             for effect in change.effects {
@@ -399,7 +366,6 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
         } else {
             sequence = try journal.append(payload)
         }
-        // Committed from here on, whatever follows.
         noteDurable(seen: seen, handedOff: mark)
         if case .kept(_, let history) = state.slots[id] {
             state.slots[id] = .kept(change.record, history + change.entries)
@@ -407,8 +373,6 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
         if !effects.isEmpty { state.handOff.append((sequence, effects)) }
         return .committed
     }
-
-    // MARK: Reading the store
 
     /// Every record this build can decode, in the order they were inserted.
     public func records() -> [(id: ID, record: L.Record)] {
@@ -441,8 +405,6 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
             return false
         }
     }
-
-    // MARK: Settling
 
     /// Commits every timeout due at the store's moment for `now`: the
     /// settling change of every record whose `LifecycleRecord.Written.dueAt`
@@ -506,8 +468,6 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
         return changes.count
     }
 
-    // MARK: Effects
-
     /// Hands every owed effect to the outbox, then delivers what is pending
     /// there, in order, at least once, each under its key: the outbox's
     /// `deliverPending(using:)`, with its rules for results, retries and
@@ -523,15 +483,10 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
         return try await outbox.deliverPending { entry in try await deliver(entry.item) }
     }
 
-    /// The journal sequence up to which every commit's effects are in the
-    /// outbox: written into each append, and so made durable with it.
     private var handedOffMark: UInt64 {
         state.handOff.first.map { $0.sequence - 1 } ?? journal.lastSequence
     }
 
-    /// Hands owed effects to the outbox, in commit order, until none is
-    /// owed or one fails (`lifecycle.handoff_deferred`). One hand-off runs
-    /// at a time; a caller that finds one running waits for it to finish.
     func handOff() async {
         if case .running(let waiters) = handingOff {
             await withCheckedContinuation { handingOff = .running(waiters: waiters + [$0]) }
@@ -559,8 +514,6 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
             state.handOff.removeFirst()
         }
     }
-
-    // MARK: Maintenance
 
     /// Removes every record that is final as read at the store's moment for
     /// now, whose final state was entered before `finishedBefore`, with its
@@ -609,17 +562,12 @@ public actor JournaledLifecycleStore<L: Lifecycle, ID: Hashable & Sendable & Cod
         try Journal.remove(at: path, fileSystem: fileSystem) + Journal.remove(at: path + ".effects", fileSystem: fileSystem)
     }
 
-    /// Notes what an append that just became durable carried.
     private func noteDurable(seen: Moment, handedOff: UInt64) {
         state.seen = max(state.seen, seen)
         state.durableSeen = max(state.durableSeen, seen)
         state.durableHandedOff = max(state.durableHandedOff, handedOff)
     }
 
-    /// Folds heads and histories into a snapshot once the log is long and
-    /// nothing is owed to the outbox, so the snapshot never carries effects.
-    /// A failure loses nothing (the log is still whole): reported, not
-    /// thrown.
     private func compactIfNeeded() {
         guard journal.byteCount > compactionThreshold, state.handOff.isEmpty else { return }
         do throws(StoreError) {

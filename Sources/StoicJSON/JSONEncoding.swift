@@ -43,11 +43,6 @@ extension JSONValue {
     }
 }
 
-/// Writes JSON text.
-///
-/// Recursive over the value's depth. A parsed value is at most as deep as
-/// ``JSONParseOptions/maxDepth``; a value assembled in code is the caller's
-/// to keep reasonably shallow.
 struct JSONWriter {
     private let style: JSONEncodingStyle
     private let indent: Int
@@ -107,8 +102,6 @@ struct JSONWriter {
         }
         var members = Array(object)
         if isCanonical {
-            // RFC 8785 sorts by UTF-16 code units, which differs from UTF-8
-            // byte order for code points above U+FFFF versus U+E000...U+FFFF.
             members.sort { $0.key.utf16.lexicographicallyPrecedes($1.key.utf16) }
         }
         output.append(UInt8(ascii: "{"))
@@ -129,8 +122,6 @@ struct JSONWriter {
         output.append(UInt8(ascii: "\n"))
         output.append(contentsOf: repeatElement(UInt8(ascii: " "), count: indent * depth))
     }
-
-    // MARK: Strings
 
     private static let hexDigits = Array("0123456789abcdef".utf8)
 

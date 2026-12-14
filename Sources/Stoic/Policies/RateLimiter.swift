@@ -52,16 +52,12 @@ public final class RateLimiter: Policy, CustomStringConvertible {
     public let queueLimit: Int?
 
     private let clock: AnyClock
-    // Credit units in one permit: the interval in attoseconds. A refill of
-    // `d` attoseconds adds `d × rate` units, exactly.
     private let unit: Int128
     private let capacity: Int128
 
     private struct Waiter {
         let id: UInt64
         let cost: Int128
-        // Set while the waiter is parked behind others, so it can be woken
-        // when it reaches the head or leaves.
         var continuation: CheckedContinuation<Void, Never>?
     }
 
@@ -70,11 +66,7 @@ public final class RateLimiter: Policy, CustomStringConvertible {
         var refilledAt: AnyClock.Instant
         var nextID: UInt64 = 0
         var queue: [Waiter] = []
-        // The cost of everyone in `queue`, kept so that an arrival can work
-        // out its wait without walking the queue.
         var queuedCost: Int128 = 0
-        // Waiters that were removed by a cancellation, with the reason, until
-        // the waiter's own task collects it.
         var departed: [UInt64: Rejection] = [:]
     }
 
@@ -193,7 +185,6 @@ public final class RateLimiter: Policy, CustomStringConvertible {
                 state.credit -= cost
                 return .granted
             }
-            // When would I be served? After everyone ahead, and me.
             let needed = state.queuedCost + cost - state.credit
             let wait = timeToEarn(needed)
             if let queueLimit, state.queue.count >= queueLimit {
@@ -246,8 +237,6 @@ public final class RateLimiter: Policy, CustomStringConvertible {
         } catch {
             throw .rejected(error)
         }
-        // Time waiting for a permit is not the dependency's: a breaker
-        // outside measures from now.
         DispatchMark.dispatched()
         do throws(Failure) {
             return try await operation()
@@ -256,8 +245,6 @@ public final class RateLimiter: Policy, CustomStringConvertible {
         }
     }
 
-    // MARK: - Waiting
-
     private enum Step {
         case granted(CheckedContinuation<Void, Never>?)
         case rejected(Rejection)
@@ -265,12 +252,6 @@ public final class RateLimiter: Policy, CustomStringConvertible {
         case park
     }
 
-    /// Waits until waiter `id` has been served (`nil`) or has left (why).
-    ///
-    /// The waiter at the head of the queue is the only one that sleeps. It
-    /// recomputes what it still needs each time it wakes, so a late wake-up,
-    /// or a waiter ahead of it leaving, can never cost tokens or grant ones
-    /// that were not earned; everyone else parks until they reach the head.
     private nonisolated(nonsending) func waitForTurn(_ id: UInt64) async -> Rejection? {
         while true {
             let now = clock.now
@@ -279,8 +260,6 @@ public final class RateLimiter: Policy, CustomStringConvertible {
                     return .rejected(rejection)
                 }
                 guard let index = state.queue.firstIndex(where: { $0.id == id }) else {
-                    // Neither queued nor departed: cannot happen, but a waiter
-                    // must never wait on nothing.
                     return .rejected(Rejection(.cancelled, label: label))
                 }
                 guard index == 0 else { return .park }
@@ -304,8 +283,6 @@ public final class RateLimiter: Policy, CustomStringConvertible {
                 do {
                     try await clock.sleep(until: now.advanced(by: wait), tolerance: nil)
                 } catch {  // stoic:allow(swallowed-cancellation): turned into a rejection the next turn returns
-                    // Cancelled while sleeping: the cancellation handler is
-                    // removing this waiter; collect that on the next turn.
                     leave(id, because: Rejection(.cancelled, label: label))
                 }
             case .park:
@@ -314,7 +291,6 @@ public final class RateLimiter: Policy, CustomStringConvertible {
         }
     }
 
-    /// Suspends waiter `id` until it reaches the head of the queue or leaves.
     private nonisolated(nonsending) func park(_ id: UInt64) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let resumeNow = state.withLock { state -> Bool in
@@ -328,12 +304,9 @@ public final class RateLimiter: Policy, CustomStringConvertible {
         }
     }
 
-    /// Takes waiter `id` out of the queue, if it is still waiting, and wakes
-    /// whoever that changes the head for.
     private func leave(_ id: UInt64, because rejection: Rejection) {
         let wake = state.withLock { state -> [CheckedContinuation<Void, Never>] in
             guard let index = state.queue.firstIndex(where: { $0.id == id }) else {
-                // Already served, or already gone: nothing to take back.
                 return []
             }
             let removed = state.queue.remove(at: index)
@@ -347,15 +320,11 @@ public final class RateLimiter: Policy, CustomStringConvertible {
         for continuation in wake { continuation.resume() }
     }
 
-    /// The parked continuation of the waiter now at the head, if it is parked.
     private func takeHeadContinuation(_ state: inout State) -> CheckedContinuation<Void, Never>? {
         guard !state.queue.isEmpty else { return nil }
         return state.queue[0].continuation.take()
     }
 
-    // MARK: - Arithmetic
-
-    /// Adds what has been earned since the last refill, up to the bucket's size.
     private func refill(_ state: inout State, now: AnyClock.Instant) {
         let elapsed = state.refilledAt.duration(to: now)
         guard elapsed > .zero else { return }
@@ -365,7 +334,6 @@ public final class RateLimiter: Policy, CustomStringConvertible {
         state.credit = (gainOverflow || sumOverflow) ? capacity : min(capacity, sum)
     }
 
-    /// How long until `deficit` credit units have been earned, rounded up.
     private func timeToEarn(_ deficit: Int128) -> Duration {
         guard deficit > 0 else { return .zero }
         let rate = Int128(rate)

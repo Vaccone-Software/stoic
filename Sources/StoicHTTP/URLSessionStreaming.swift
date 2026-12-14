@@ -1,12 +1,9 @@
 internal import Foundation
 #if canImport(FoundationNetworking)
-// URLSession and HTTPURLResponse live here on Linux.
 internal import FoundationNetworking
 #endif
 internal import Synchronization
 
-/// What the streamed transfers of one transport did. The tests read it: a
-/// bound that is only claimed is a bound nobody has seen hold.
 final class StreamStatistics: Sendable {
     private struct Counts {
         var peakBufferedBytes = 0
@@ -16,12 +13,8 @@ final class StreamStatistics: Sendable {
 
     private let counts = Mutex(Counts())
 
-    /// The most body bytes any streamed transfer has held for its consumer.
     var peakBufferedBytes: Int { counts.withLock { $0.peakBufferedBytes } }
-    /// How often a transfer stopped taking bytes from the system, its buffer
-    /// full, for want of a consumer (Apple platforms).
     var suspensions: Int { counts.withLock { $0.suspensions } }
-    /// How often a consumer's read let it take bytes again.
     var resumptions: Int { counts.withLock { $0.resumptions } }
 
     func noteBuffered(_ bytes: Int) {
@@ -32,51 +25,22 @@ final class StreamStatistics: Sendable {
     func noteResumption() { counts.withLock { $0.resumptions += 1 } }
 }
 
-/// One streamed response on Linux: the buffer between a data task's delegate
-/// callbacks and the task reading the body. (Apple platforms pull the body
-/// from `bytes(for:)` instead: `PulledTransfer`.)
-///
-/// The buffer is not bounded. swift-corelibs-foundation restarts a suspended
-/// data task from its first byte when it is resumed (the behaviour Apple's
-/// documentation describes for every task that is not a download), which
-/// would hand the consumer the body again from zero, and it has no
-/// `bytes(for:)`; so the task is never suspended, and the buffer holds what
-/// the consumer has not yet taken (design/19, Streaming).
-///
-/// The consumer is told of the end, or of a failure, only after it has taken
-/// every chunk that arrived first: bytes that reached the buffer are valid
-/// whatever happened next.
 final class StreamTransfer: TransferSink {
     private enum End {
         case finished
         case failed(any Error)
     }
 
-    /// Who is parked in a continuation, waiting on the transfer. One slot, so
-    /// the head and a reader are never both waiting: the head is awaited before
-    /// the task resumes, and the body is read only once the head has arrived.
     private enum Parked {
         case nobody
-        /// The caller of `awaitHead`, until the head arrives or the transfer ends.
         case head(CheckedContinuation<HTTPURLResponse, any Error>)
-        /// The consumer, waiting for a chunk or the end. The buffer is empty:
-        /// a reader parks because there was nothing to take, and what arrives
-        /// meanwhile goes to it.
         case reader(CheckedContinuation<[UInt8]?, any Error>)
     }
 
-    /// Where the transfer is, apart from who is waiting on it.
     private enum Phase {
-        /// Bytes can still arrive.
         case live
-        /// Over, and the consumer not yet told: it is told once it has taken
-        /// every chunk that arrived first.
         case ending(End)
-        /// The consumer has been told of the end or of the failure; reads
-        /// that follow return the end.
         case endDelivered
-        /// The consumer gave up. Reads throw `CancellationError`, even after
-        /// the end was delivered, and nothing that arrives is kept.
         case abandoned
 
         var isAbandoned: Bool {
@@ -88,30 +52,23 @@ final class StreamTransfer: TransferSink {
         var task: URLSessionDataTask?
         var parked = Parked.nobody
         var chunks: [[UInt8]] = []
-        /// Index of the oldest chunk not yet taken; the array is compacted
-        /// when enough have gone.
         var first = 0
         var buffered = 0
         var received = 0
         var phase = Phase.live
 
-        /// The caller waiting for the head, taken out of its slot.
         mutating func takeHead() -> CheckedContinuation<HTTPURLResponse, any Error>? {
             guard case .head(let continuation) = parked else { return nil }
             parked = .nobody
             return continuation
         }
 
-        /// The reader waiting for a chunk, taken out of its slot.
         mutating func takeReader() -> CheckedContinuation<[UInt8]?, any Error>? {
             guard case .reader(let continuation) = parked else { return nil }
             parked = .nobody
             return continuation
         }
 
-        /// Ends the transfer because the head was refused. A refusal replaces
-        /// the reason of an ending the consumer has not yet been told of, and
-        /// does nothing once it has been told, or has gone.
         mutating func refuseHead(with failure: any Error) {
             switch phase {
             case .live, .ending: phase = .ending(.failed(failure))
@@ -122,7 +79,6 @@ final class StreamTransfer: TransferSink {
 
     private let limit: Int
     private let statistics: StreamStatistics
-    /// The request's method: a `HEAD` transfers no body, whatever the status.
     private let method: HTTPMethod
     private let state = Mutex(State())
 
@@ -136,11 +92,6 @@ final class StreamTransfer: TransferSink {
         state.withLock { $0.task = task }
     }
 
-    /// Waits for the head. Called once, before the task resumes: a head that
-    /// arrives before anyone waits for it has nobody to go to. Nothing here can
-    /// tell that from a head that has not come yet, so the order is the caller's
-    /// to keep. A second wait, or one after a reader has parked, would drop a
-    /// continuation, and is refused.
     func awaitHead(_ continuation: CheckedContinuation<HTTPURLResponse, any Error>) {
         let abandoned = state.withLock { state -> Bool in
             if state.phase.isAbandoned { return true }
@@ -155,8 +106,6 @@ final class StreamTransfer: TransferSink {
         if abandoned { continuation.resume(throwing: CancellationError()) }
     }
 
-    // MARK: The session's side
-
     func receive(_ response: URLResponse) -> Bool {
         enum Verdict {
             case head(HTTPURLResponse)
@@ -169,9 +118,6 @@ final class StreamTransfer: TransferSink {
                 state.refuseHead(with: failure)
                 return (continuation, .refused(failure))
             }
-            // A HEAD, 204 or 304 transfers no body. Content-Length is the size
-            // a GET would have sent, not bytes about to arrive. Bytes that do
-            // arrive are still counted in `receive(_: Data)`.
             let declaresABody = ResponseBody.willBeTransferred(method: method, status: http.statusCode)
             if declaresABody, response.expectedContentLength > Int64(limit) {
                 let failure = HTTPTransportError.responseTooLarge(limit: limit)
@@ -197,7 +143,6 @@ final class StreamTransfer: TransferSink {
             case failure(CheckedContinuation<[UInt8]?, any Error>)
         }
         let (keepGoing, delivery) = state.withLock { state -> (Bool, Delivery) in
-            // Whatever follows an abandoned or ended transfer is dropped.
             guard case .live = state.phase else { return (false, .none) }
             var bytes = [UInt8](data)
             let room = limit - state.received
@@ -209,7 +154,6 @@ final class StreamTransfer: TransferSink {
             var delivery = Delivery.none
             if !bytes.isEmpty {
                 if let waiter = state.takeReader() {
-                    // A waiting consumer means an empty buffer: it takes the chunk directly.
                     delivery = .chunk(waiter, bytes)
                 } else {
                     state.chunks.append(bytes)
@@ -241,8 +185,6 @@ final class StreamTransfer: TransferSink {
             state.task = nil
             let head = state.takeHead()
             let headFailure: any Error = state.phase.isAbandoned ? CancellationError() : (error ?? URLError(.badServerResponse))
-            // The first ending stands: a refusal or a limit passed has already
-            // said why the transfer is over.
             if case .live = state.phase {
                 state.phase = .ending(error.map { .failed($0) } ?? .finished)
             }
@@ -264,18 +206,12 @@ final class StreamTransfer: TransferSink {
         }
     }
 
-    // MARK: The consumer's side
-
-    /// Whether a reader is parked, waiting for a chunk or the end. The tests
-    /// read it: a chunk that arrives once the reader is parked goes straight
-    /// to it, and nothing else says the reader has got that far.
     var isWaitingForChunk: Bool {
         state.withLock { state in
             if case .reader = state.parked { true } else { false }
         }
     }
 
-    /// The next chunk, or `nil` at the end of the body.
     func next() async throws -> [UInt8]? {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[UInt8]?, any Error>) in
@@ -330,9 +266,6 @@ final class StreamTransfer: TransferSink {
         }
     }
 
-    /// Ends the transfer from the consumer's side: the data task is
-    /// cancelled, what was buffered is dropped, and a reader that is waiting
-    /// or comes later gets `CancellationError`. Harmless after the end.
     func abandon() {
         let (task, parked) = state.withLock { state -> (URLSessionDataTask?, Parked) in
             guard !state.phase.isAbandoned else { return (nil, .nobody) }

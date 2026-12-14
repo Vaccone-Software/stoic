@@ -2,10 +2,6 @@
 import StoicTesting
 import Testing
 
-/// design/04: "for any random interleaving of acquire, fork, throw and
-/// cancel, every acquired resource is released exactly once, in reverse
-/// order" and "thousands of scopes under random cancellation; the resource
-/// counter returns to zero."
 @Suite("Scopes: random scripts and leaks")
 struct ScopePropertyTests {
     struct Boom: Error {}
@@ -14,8 +10,8 @@ struct ScopePropertyTests {
         case acquire(shielded: Bool, yields: Int)
         case failingAcquire
         case fork(Fork)
-        case fail                 // the body throws
-        case pause(Int)           // yields
+        case fail
+        case pause(Int)
 
         enum Fork: Sendable { case sleeps, failsAfter(Int), quick }
 
@@ -52,8 +48,6 @@ struct ScopePropertyTests {
         let violations = SendableBox<[String]>([])
     }
 
-    /// Runs `script` in a task scope, cancelling the whole thing after
-    /// `cancelAfter` yields (if any). Returns how the scope ended.
     static func execute(_ script: [Step], cancelAfter: Int?, ledger: Ledger) async -> String {
         let outer = SendableBox<Task<String, Never>?>(nil)
         let task = Task { () async -> String in
@@ -158,7 +152,7 @@ struct ScopePropertyTests {
             for _ in 0..<perWave {
                 let resources = Int.random(in: 1...3, using: &generator)
                 let forks = Int.random(in: 0...2, using: &generator)
-                let outcome = Int.random(in: 0..<3, using: &generator)   // finish, throw, wait to be cancelled
+                let outcome = Int.random(in: 0..<3, using: &generator)
                 tasks.append(Task {
                     _ = try? await withTaskScope { scope in
                         for _ in 0..<resources {
@@ -181,7 +175,6 @@ struct ScopePropertyTests {
                     tasks[Int.random(in: 0..<tasks.count, using: &generator)].cancel()
                 }
             }
-            // Whatever is still waiting to be cancelled gets cancelled now.
             await Task.yield()
             for task in tasks { task.cancel() }
             for task in tasks { await task.value }

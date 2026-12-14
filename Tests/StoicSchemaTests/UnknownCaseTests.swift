@@ -3,17 +3,14 @@ import StoicSchema
 import StoicTesting
 import Testing
 
-/// A closed set with a case for "something newer than this client".
 enum Stage: String, CaseIterable, Sendable, Equatable {
     case draft, live, retired, unknown
 }
 
-/// The same with a number on the wire.
 enum Level: Int, CaseIterable, Sendable, Equatable {
     case low = 1, high = 2, other = 0
 }
 
-/// A case that keeps what it did not understand.
 enum Tier: Sendable, Equatable {
     case free, paid
     case unknown(String)
@@ -36,7 +33,6 @@ enum Tier: Sendable, Equatable {
         })
 }
 
-/// An object holding all three, so a warning sits beside an error.
 struct Listing: Sendable, Equatable {
     var stage: Stage
     var level: Level

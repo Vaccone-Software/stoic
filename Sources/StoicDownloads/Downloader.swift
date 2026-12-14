@@ -125,10 +125,6 @@ public struct Downloader: Sendable {
         return try await performing { () async throws(Stop) -> DownloadBundleResult in try await transfer.run() }
     }
 
-    // MARK: The operation
-
-    /// Runs `body` as an attempt of the declared operation, if there is one,
-    /// and says what stopped it as the public API does.
     private func performing<Value>(_ body: () async throws(Stop) -> Value) async throws -> Value {
         guard let operation else {
             do throws(Stop) {

@@ -4,7 +4,6 @@ import StoicSchema
 import StoicTesting
 import Testing
 
-/// An API model that holds one of each Foundation leaf, in every format.
 struct Wire: Sendable, Equatable {
     var created = Date(timeIntervalSince1970: 0)
     var seen = Date(timeIntervalSince1970: 0)
@@ -27,7 +26,6 @@ struct Wire: Sendable, Equatable {
     }
 }
 
-/// A secret date.
 struct Held: Sendable { var at = Date(timeIntervalSince1970: 0) }
 
 private func instant(_ text: String) -> Date? {
@@ -37,7 +35,7 @@ private func instant(_ text: String) -> Date? {
 @Suite("Dates")
 struct DateSchemaTests {
     @Test func rfc3339IsReadWithFractionsAndOffsets() {
-        let noon = Date(timeIntervalSince1970: 1_714_566_600)  // 2024-05-01T12:30:00Z
+        let noon = Date(timeIntervalSince1970: 1_714_566_600)
         #expect(instant("2024-05-01T12:30:00Z") == noon)
         #expect(instant("2024-05-01T14:30:00+02:00") == noon)
         #expect(instant("2024-05-01T14:30:00+0200") == noon)

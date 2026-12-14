@@ -5,7 +5,6 @@ import Testing
 
 @testable import StoicSchema
 
-/// Per-app switches a person fills in by hand: one wrong line must not cost the table.
 struct AppSwitches: Sendable, Equatable {
     var ignored: [String: Bool] = [:]
     var limits: [String: Int] = [:]

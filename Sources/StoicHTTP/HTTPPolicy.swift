@@ -239,16 +239,9 @@ public struct HTTPPolicy: Sendable {
 }
 
 extension HTTPPolicy {
-    /// The options a response is decoded with when the call names none.
     var responseDecodeOptions: DecodeOptions {
         if let decodeOptions { return decodeOptions }
         var options = DecodeOptions.strict
-        // Raise the parser's limits to what a response of `maxResponseBytes`
-        // can legitimately hold, as `maxBytes` is raised to it. A string
-        // cannot be longer than the body; an array cannot have more elements
-        // than two bytes each (`0,`) allow, nor an object more members than
-        // five (`"":0,`). The limits stop a small document from costing a
-        // lot; the client's byte limit already bounds how big this one is.
         options.parse.maxBytes = max(options.parse.maxBytes, maxResponseBytes)
         options.parse.maxStringBytes = max(options.parse.maxStringBytes, maxResponseBytes)
         options.parse.maxContainerCount = max(options.parse.maxContainerCount, maxResponseBytes / 2 + 1)

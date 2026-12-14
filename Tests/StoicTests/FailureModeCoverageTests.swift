@@ -1,19 +1,11 @@
 import Foundation
 import Testing
 
-/// Every row of every failure-mode table in `design/` must be proved by a
-/// test marked `.failureMode(document, row)`. Rows not yet covered are
-/// listed in `design/failure-modes.baseline`, which may only shrink.
-///
-/// A failure-mode table is either any table under a "## Failure modes"
-/// heading, or, wherever it sits, any table whose header row opens with
-/// "What happens if" (design/15 keeps its tables under "## As built").
 @Suite("Failure-mode coverage")
 struct FailureModeCoverageTests {
     static let root = URL(filePath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-    /// `design/NN` → the first column of each row of its failure-mode tables.
     static func rows() throws -> Set<String> {
         var rows: Set<String> = []
         let design = root.appending(path: "design")
@@ -28,7 +20,6 @@ struct FailureModeCoverageTests {
                 guard line.hasPrefix("|") else { inTable = false; continue }
                 let cell = normalized(line.split(separator: "|", omittingEmptySubsequences: false)[1])
                 let isHeader = cell.lowercased().hasPrefix("what happens if")
-                // The first line of a table is its header row.
                 if !inTable { inTable = true; isFailureTable = isHeader }
                 guard inSection || isFailureTable, !line.hasPrefix("| -"), !isHeader, !cell.isEmpty else { continue }
                 rows.insert("\(document) | \(cell)")
@@ -37,7 +28,6 @@ struct FailureModeCoverageTests {
         return rows
     }
 
-    /// Every `.failureMode("…", "…")` written in a test.
     static func claimed() throws -> Set<String> {
         let pattern = try Regex(#"\.failureMode\(\s*"([^"]+)"\s*,\s*"((?:[^"\\]|\\.)+)"\s*\)"#)
         var claimed: Set<String> = []

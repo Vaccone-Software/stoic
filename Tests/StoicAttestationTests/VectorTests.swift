@@ -5,10 +5,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// Vectors/app-attest-v1.json: an enrolment and signed requests the stand-in
-/// made once, with their exact signature bases and client data hashes, and
-/// negative cases with the failure each must produce. A verifier in another
-/// language is held to the same bytes; so is StoicAttestedHTTP's signer.
 struct VectorFile: Codable, Sendable {
     struct Request: Codable, Sendable {
         var name: String
@@ -23,7 +19,6 @@ struct VectorFile: Codable, Sendable {
         var base: String
         var clientDataHash: String
         var headers: [[String]]
-        /// The `AssertionFailure.check` it must fail with; `nil` when it verifies.
         var failure: String?
     }
 
@@ -48,8 +43,6 @@ struct VectorFile: Codable, Sendable {
 
 @Suite("App Attest: the committed vectors")
 struct VectorTests {
-    /// Writes the vectors when STOIC_RECORD_VECTORS=1; they are committed, and
-    /// from then on only read.
     @Test func recordTheVectorsWhenAsked() async throws {
         guard ProcessInfo.processInfo.environment["STOIC_RECORD_VECTORS"] == "1" else { return }
         let rig = try AttestationRig()

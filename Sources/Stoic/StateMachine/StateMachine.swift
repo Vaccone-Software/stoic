@@ -105,15 +105,12 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
 
     private struct Activity: Sendable {
         let label: String
-        // The state it was registered for, or nil for a predicate.
         let state: State?
         let shutdownTimeout: Duration
         let matches: @Sendable (State) -> Bool
         let work: @Sendable (Sender) async -> Void
     }
 
-    /// One visit's running work, how long it may take to stop, and the
-    /// scopes it was started in, which count it if it is abandoned.
     private struct Running: Sendable {
         let task: Task<Void, Never>
         let label: String
@@ -124,44 +121,27 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
     private struct Core {
         var state: State
         var visit: UInt64 = 0
-        // A ring once full: `historyHead` is the oldest record's index.
         var history: [Record] = []
         var historyHead = 0
         var stateWork: [Running] = []
         var timer: Task<Void, Never>?
-        // Ends once the work of every earlier visit has stopped or been
-        // abandoned: a new visit's work waits for it before it begins.
         var exit: Task<Void, Never>?
         var isShutDown = false
         var activities: [Activity] = []
         var observers: [UInt64: AsyncStream<State>.Continuation] = [:]
         var nextObserver: UInt64 = 0
-        // States entered but not yet yielded, each with the observers there
-        // were when it was entered.
         var outbox: [(state: State, observers: [AsyncStream<State>.Continuation])] = []
-        // A lifecycle's effects, in transition order, not yet performed, and
-        // whether a caller is performing them now.
         var effects: [@Sendable () -> Void] = []
         var performing = false
     }
 
-    /// The transition function, and what a lifecycle's step owes besides:
-    /// its effects, performed outside the lock in transition order.
     typealias Step = @Sendable (State, Event) -> (Transition<State, Event>, effects: (@Sendable () -> Void)?)
 
     private let step: Step
     private let clock: AnyClock
     private let core: Mutex<Core>
-    // Keeps yields to observers in transition order. A stream holds its own
-    // lock while it runs its `onTermination` handler, and the handler takes
-    // `core`, so `core` is never held while yielding. Lock order:
-    // `publishing`, then `core`, never the reverse; nothing a stream can
-    // call takes `publishing`.
     private let publishing = Mutex(())
     private let registrar = ObservationRegistrar()
-    // Built once: a key path into a generic class is otherwise rebuilt at run
-    // time, demangling its generic arguments, every time its literal is
-    // evaluated — most of what a transition cost.
     private let stateKeyPath: any KeyPath<StateMachine, State> & Sendable = \.state
     private let historyKeyPath: any KeyPath<StateMachine, [Record]> & Sendable = \.history
 
@@ -180,8 +160,6 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
         self.core = Mutex(Core(state: initial))
     }
 
-    /// A machine whose steps may owe effects: a lifecycle's
-    /// (`init(_:initial:label:historyLimit:clock:perform:)`).
     init(initial: State, label: String, historyLimit: Int, clock: AnyClock?, step: @escaping Step) {
         self.label = label
         precondition(historyLimit >= 0, "StateMachine \(label): historyLimit must not be negative")
@@ -191,8 +169,6 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
         self.core = Mutex(Core(state: initial))
     }
 
-    /// Arms `timeout` for the initial state's visit: a lifecycle's initial
-    /// state times out like any state it enters.
     func armInitialTimeout(_ timeout: StateTimeout<Event>) {
         core.withLock { core in
             guard core.visit == 0, core.timer == nil, !core.isShutDown else { return }
@@ -311,7 +287,6 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
             return (leaving, core.exit, observers)
         }
         for task in leaving { task.cancel() }
-        // The last states entered reach the observers before the end does.
         publish()
         for observer in observers { observer.finish() }
         await exit?.value
@@ -334,17 +309,12 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
             continuation.finish()
             return stream
         }
-        // An observer that stops listening is forgotten, so views that
-        // subscribe on every appearance cannot slow every transition down.
         continuation.onTermination = { [weak self] _ in
             self?.core.withLock { _ = $0.observers.removeValue(forKey: id) }
         }
         return stream
     }
 
-    /// Yields every state entered and not yet yielded, in order, to the
-    /// observers it was entered with: called outside `core`, by whoever
-    /// entered it.
     private func publish() {
         publishing.withLock { _ in
             while true {
@@ -360,12 +330,9 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
         }
     }
 
-    /// How many `states()` streams are still being listened to.
     var observerCount: Int {
         core.withLock { $0.observers.count }
     }
-
-    // MARK: Internals
 
     private enum Outcome {
         case none
@@ -374,14 +341,10 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
         case moved(Record)
     }
 
-    /// Runs one of the caller's closures that the machine calls under its lock.
     private static func inTransition<R>(_ body: () -> R) -> R {
         MachineContext.$transitioning.withValue(true, operation: body)
     }
 
-    /// A transition function or predicate that used a machine would take a
-    /// lock its own thread already holds: a precondition failure that says
-    /// so, rather than the lock's own abort.
     private func checkNotInTransition() {
         precondition(
             !MachineContext.transitioning,
@@ -412,13 +375,7 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
                 return .moved(enter(next, timeout: timeout, cause: event, core: &core))
             }
         }
-        // The old visit's work is cancelled after the lock is released:
-        // cancellation runs the work's cancellation handlers on this thread,
-        // at once, and one that touches the machine must not find it locked.
         for task in leaving { task.cancel() }
-        // Observers and events are notified outside the lock: neither an
-        // observation callback, an instrumentation sink, nor an observer that
-        // stops listening may be able to deadlock the machine.
         if observed { publish() }
         if case .moved = outcome {
             registrar.withMutation(of: self, keyPath: stateKeyPath) {}
@@ -456,13 +413,6 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
         }
     }
 
-    /// Performs the effects transitions owe, once each, in transition order,
-    /// outside the lock and after the states that owe them are published.
-    ///
-    /// One caller performs at a time and drains every effect queued while it
-    /// does, its own and other senders': so effects keep transition order
-    /// across threads, and an effect that sends the machine an event queues
-    /// that event's effects behind its own rather than deadlocking.
     private func performEffects() {
         let claimed = core.withLock { core -> Bool in
             guard !core.performing, !core.effects.isEmpty else { return false }
@@ -471,8 +421,6 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
         }
         guard claimed else { return }
         while true {
-            // A state entered by another sender may still be unpublished:
-            // its observers hear of it before its effects run.
             publish()
             let batch = core.withLock { core -> [@Sendable () -> Void] in
                 if core.effects.isEmpty { core.performing = false }
@@ -484,9 +432,6 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
         }
     }
 
-    /// Ends the current visit's work: returns its tasks, for the caller to
-    /// cancel once the lock is released, and makes the next visit's work wait
-    /// until they have stopped or been abandoned.
     private func leave(_ core: inout Core) -> [Task<Void, Never>] {
         var leaving: [Task<Void, Never>] = []
         if let timer = core.timer {
@@ -500,7 +445,6 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
         let previous = core.exit
         let clock = clock
         let label = label
-        // Each piece's time to stop counts from the moment its visit ended.
         let leftAt = clock.now
         core.exit = Task.stoic {
             await previous?.value
@@ -509,9 +453,6 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
         return leaving
     }
 
-    /// Waits for each piece of a visit's work to stop, abandoning one that
-    /// overruns its `shutdownTimeout`: listed in `AbandonedWork` until it
-    /// ends, reported, and not waited for.
     private static func awaitStop(of running: [Running], leftAt: AnyClock.Instant, clock: AnyClock, machine: String) async {
         for work in running {
             let deadline = leftAt.advanced(by: work.shutdownTimeout)
@@ -536,7 +477,6 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
         }
     }
 
-    /// Moves to `next`, after ``leave(_:)``, and starts the new visit's work.
     private func enter(_ next: State, timeout: StateTimeout<Event>?, cause event: Event, core: inout Core) -> Record {
         let record = Record(from: core.state, event: event, to: next, at: clock.now)
         core.visit += 1
@@ -551,7 +491,6 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
             core.outbox.append((next, core.observers.valuesInKeyOrder))
         }
 
-        // Enter: start the new visit's work and its timer.
         let visit = core.visit
         for activity in core.activities where Self.inTransition({ activity.matches(next) }) {
             core.stateWork.append(start(activity, visit: visit, after: core.exit))
@@ -562,12 +501,8 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
         return record
     }
 
-    /// The timer of a visit's timeout: it sends the event if the visit is
-    /// still current when the time is up.
     private func makeTimer(_ timeout: StateTimeout<Event>, visit: UInt64) -> Task<Void, Never> {
         let clock = clock
-        // The timer's instant is fixed at entry, not when its task first
-        // runs: advancing a test clock right after a transition must fire it.
         let fireAt = clock.now.advanced(by: timeout.after)
         let sender = makeSender(visit: visit)
         return TaskLedger.task(.stateTimeout, label: label) {
@@ -586,16 +521,10 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
         let work = activity.work
         let context = MachineContext.StateWork(machine: ObjectIdentifier(self), visit: visit)
         let task = TaskLedger.task(.stateWork, label: "\(label).\(activity.label)") {
-            // State work belongs to the state, not to whoever sent the event
-            // that entered it: it does not inherit the sender's deadline.
             await Deadline.$stored.withValue(nil) {
                 await CancellationCauseBox.$current.withValue(cause) {
-                    // The earlier visits' work has stopped, or been
-                    // abandoned, before this visit's begins; a visit left
-                    // before then runs none.
                     await previous?.value
                     guard !Task.isCancelled else { return }
-                    // Late-starting work meets events from a later visit.
                     await FaultPoint.hit("statemachine.work")
                     await MachineContext.$stateWork.withValue(context) { await work(sender) }
                 }
@@ -619,23 +548,14 @@ public final class StateMachine<State: Hashable & Sendable, Event: Sendable>: Se
     }
 }
 
-/// What the current task is doing for a state machine. (A generic type
-/// cannot hold a task-local.)
 private enum MachineContext {
-    /// The machine and visit whose state work this is.
     struct StateWork: Sendable {
         let machine: ObjectIdentifier
         let visit: UInt64
     }
 
-    /// Whether this task (or thread) is inside a transition function or a
-    /// `whileIn` predicate, which run while a machine holds its lock.
     @TaskLocal static var transitioning = false
 
-    /// Set while state work runs, and inherited by the tasks it starts, so
-    /// that the machine's own `send` drops their events once the visit ends,
-    /// as their `Sender` does: work that captured the machine cannot
-    /// deliver a stale event either.
     @TaskLocal static var stateWork: StateWork?
 }
 

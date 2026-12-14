@@ -34,7 +34,6 @@ public struct Attempt: Sendable, Hashable, CustomStringConvertible {
     /// nothing, and under a seed the key is reproducible.
     public var idempotencyKey: IdempotencyKey { operation.idempotencyKey }
 
-    /// What every attempt at one operation shares.
     let operation: OperationIdentity
 
     init(number: Int, elapsed: Duration, operation: OperationIdentity) {
@@ -106,9 +105,6 @@ extension Retryable {
 
 /// Decides, for each failure, whether a retry could help.
 public struct RetryClassifier<Failure: Error>: Sendable {
-    // The built-in classifiers are cases, not closures: a closure generic over
-    // `Failure` captures its type, so building `.standard` allocated on
-    // every `retry` call.
     private enum Kind: Sendable {
         case standard
         case transientOnly
@@ -127,10 +123,6 @@ public struct RetryClassifier<Failure: Error>: Sendable {
         self.kind = kind
     }
 
-    /// The decision for one failure. Three rules hold whatever the
-    /// classifier says: a defect anywhere in the error stops; an attempt that
-    /// timed out is transient; a cancellation that did not come from the
-    /// attempt's own timeout stops (the work was cancelled on purpose).
     func decision(for failure: Failure, attemptTimedOut: Bool) -> RetryDecision {
         if containsDefect(failure) { return .stop }
         if attemptTimedOut { return .retry }
@@ -143,9 +135,6 @@ public struct RetryClassifier<Failure: Error>: Sendable {
         }
     }
 
-    /// This classifier for a stage's operation error `F`: what a custom
-    /// classifier is handed is the error with its wrappers removed, so it
-    /// decides the same way alone and in a pipeline.
     func unwrapping<F: Error>(to _: F.Type) -> RetryClassifier<F> where Failure == any Error {
         switch kind {
         case .standard: RetryClassifier<F>(kind: .standard)
@@ -183,35 +172,16 @@ public struct RetryClassifier<Failure: Error>: Sendable {
     }
 }
 
-/// An error type that Foundation boxes as its `NSError` when it is stored
-/// in an `any Error`, and that can say what it is in Swift. A library that
-/// owns such an `NSError` extension conforms it, so ``retryableView(of:)``
-/// can find the ``Retryable`` conformance the Swift struct carries.
 package protocol BridgedClassification {
-    /// The error as the Swift value it bridges, if that is ``Retryable``;
-    /// `nil` for anything else.
     var bridgedRetryable: (any Retryable)? { get }
 }
 
-/// `error` as a ``Retryable``, or `nil`.
-///
-/// On Apple platforms Foundation's bridged errors (`URLError`, `POSIXError`,
-/// `CocoaError`) reach an `any Error` as their `NSError`, even when Swift
-/// constructed them, and a protocol cast on the box cannot find the struct's
-/// conformance: `as? any Retryable` is `nil`. So the cast is tried first, and
-/// a class-typed error is then asked for its Swift value
-/// (``BridgedClassification``). Everything that classifies an error asks
-/// this, never the cast, or `StoicFoundation`'s table would apply on Linux
-/// and nowhere on Apple platforms. Only a class-typed error is asked: casting
-/// a Swift value to the protocol bridges it to an `NSError` first, which
-/// allocates.
 func retryableView(of error: any Error) -> (any Retryable)? {
     if let retryable = error as? any Retryable { return retryable }
     guard type(of: error) is AnyClass else { return nil }
     return (error as? any BridgedClassification)?.bridgedRetryable
 }
 
-/// The decision for errors whose nature Stoic knows, or `nil`.
 func standardDecision(for failure: any Error) -> RetryDecision? {
     let failure = failure.unwrappedForClassification
     if let retryable = retryableView(of: failure) { return retryable.retryDecision }
@@ -225,11 +195,6 @@ func standardDecision(for failure: any Error) -> RetryDecision? {
     }
 }
 
-/// Whether `error`, or any error it wraps, is a ``Defect``.
-///
-/// A loop over the errors still to look at, not a recursion: an error a
-/// program wrapped in a loop can be hundreds of layers deep, and a recursive
-/// walk overflowed the stack at about 200 (design/05, Failure modes).
 func containsDefect(_ error: any Error) -> Bool {
     var pending: [any Error] = [error]
     while let current = pending.popLast() {
@@ -237,8 +202,6 @@ func containsDefect(_ error: any Error) -> Bool {
         if let report = current as? Report {
             pending.append(report.root)
         } else if let operation = current as? any OperationErrorCarrying {
-            // A defect in a declared operation's last attempt is a defect to
-            // whoever catches it.
             if let last = operation.carriedLast { pending.append(last) }
         } else if let policy = current as? any RejectionCarrying, let inner = policy.carriedFailure {
             pending.append(inner)
@@ -249,20 +212,7 @@ func containsDefect(_ error: any Error) -> Bool {
     return false
 }
 
-/// Whether `error` is, or wraps, a cancellation.
-///
-/// A ``ConcurrentFailure`` is a cancellation when its *primary* failure is:
-/// the first child to end was cancelled, and the rest is the fallout. A
-/// sibling cancelled because another child failed does not make the failure
-/// a cancellation. (A defect is the other way round: any child's defect
-/// makes the whole a defect, since a bug anywhere must be reported.)
-///
-/// An ``OperationError`` is a cancellation when its own `isCancellation`
-/// says so: never when a keyed or non-repeatable operation may have acted,
-/// so a scope or a supervisor reports a cancelled child's possible payment
-/// as a failure, on purpose.
 func containsCancellation(_ error: any Error) -> Bool {
-    // A loop down the chain, not a recursion (see `containsDefect`).
     var current = error
     while true {
         if current.isCancellation { return true }
@@ -287,7 +237,6 @@ func containsCancellation(_ error: any Error) -> Bool {
     }
 }
 
-/// Lets classification see inside a ``ConcurrentFailure`` of any failure type.
 protocol PrimaryFailureCarrying {
     var primaryFailure: any Error { get }
     var allFailures: [any Error] { get }
@@ -307,7 +256,6 @@ func decision(for rejection: Rejection) -> RetryDecision {
     }
 }
 
-/// Lets classification see inside a `PolicyError` of any failure type.
 protocol RejectionCarrying {
     var carriedRejection: Rejection? { get }
     var carriedFailure: (any Error)? { get }
@@ -328,8 +276,6 @@ public enum RetryNesting: Sendable, Hashable {
     /// retry different dependencies.
     case allow
 }
-
-// MARK: - retry
 
 /// Runs `operation`, retrying failures on `schedule`.
 ///
@@ -374,11 +320,6 @@ public nonisolated(nonsending) func retry<R, Failure: Error>(
     }
 }
 
-/// `retry` for an operation whose idempotency key was made with its intent
-/// and outlives the process: an outbox entry's. Every attempt's key is
-/// `idempotencyKey`, and so is the enclosing key of every operation started
-/// inside one, so a keyed `perform` in an attempt derives the same key on
-/// every attempt and every relaunch (design/22, Keys).
 package nonisolated(nonsending) func retry<R, Failure: Error>(
     _ schedule: BoundedSchedule,
     idempotencyKey: IdempotencyKey,
@@ -400,8 +341,6 @@ package nonisolated(nonsending) func retry<R, Failure: Error>(
     }
 }
 
-/// The inline `retry`, saying why it stopped: what ``Retrying`` runs, so it
-/// can report a stop that was a refusal as the rejection it is.
 nonisolated(nonsending) func retryInline<R, Failure: Error>(
     _ schedule: BoundedSchedule,
     budget: RetryBudget,
@@ -475,15 +414,6 @@ public nonisolated(nonsending) func retry<R: Sendable, Failure: Error>(
     }
 }
 
-/// ``retry(_:attemptTimeout:budget:classify:nesting:clock:label:fileID:line:operation:)``
-/// for an operation that is not `Sendable`: the inline closure of a
-/// ``Policy``, which `Retrying(attemptTimeout:)` runs.
-///
-/// The attempt is bounded by the same engine, so a timed-out attempt is
-/// transient to the classifier in the same way. A timeout has to run the
-/// attempt in a child task so that it can be cancelled without cancelling the
-/// caller; the operation is therefore handed to that task (see
-/// ``AttemptHandoff``), and runs there on the caller's actor.
 nonisolated(nonsending) func retryBoundingEachAttempt<R, Failure: Error>(
     _ schedule: BoundedSchedule,
     attemptTimeout: Duration,
@@ -500,9 +430,6 @@ nonisolated(nonsending) func retryBoundingEachAttempt<R, Failure: Error>(
         schedule, budget: budget, classify: classify, nesting: nesting, clock: nil,
         label: label, fileID: fileID, line: line
     ) { attempt in
-        // A local function, not a closure: `withoutActuallyEscaping`'s own
-        // body is not `nonsending`, and the operation must stay on the
-        // caller's actor.
         nonisolated(nonsending) func bounded(
             _ escapable: nonisolated(nonsending) @escaping () async throws(Failure) -> R
         ) async -> DeadlineOutcome<AttemptResult<R>, Failure> {
@@ -512,27 +439,10 @@ nonisolated(nonsending) func retryBoundingEachAttempt<R, Failure: Error>(
             )
         }
         let outcome = await withoutActuallyEscaping(operation, do: bounded)
-        // A closure, not a key path: a key path into a generic type is built
-        // (and allocated) at run time on every evaluation.
         return (outcome.result.map { $0.value }, outcome.expired)
     }
 }
 
-/// Runs one attempt of an operation that is not `Sendable` under a timer at
-/// `deadline`, in a child task on the caller's actor (see
-/// ``AttemptHandoff``): how a declared operation's `perform` bounds each
-/// attempt.
-///
-/// - Parameters:
-///   - enforced: Run the timer even when `deadline` does not narrow the one
-///     in force, which then enforces nothing by itself.
-///   - reportsExpiry: Report an enforced deadline's expiry as
-///     `deadline.expired`: when the deadline is the caller's own, its scope
-///     reports it instead.
-///   - shielded: The caller's cancellation does not reach the attempt; only
-///     the timer ends it early. For an attempt whose outcome is about to be
-///     known and must not be made unknown by cutting it off (design/22,
-///     Outcome).
 nonisolated(nonsending) func runAttemptHandingOff<R, Failure: Error>(
     under deadline: Deadline,
     enforced: Bool,
@@ -551,11 +461,6 @@ nonisolated(nonsending) func runAttemptHandingOff<R, Failure: Error>(
         guard shielded else {
             return await handoff.runUnder(deadline, enforced: enforced, reportsExpiry: reportsExpiry, on: isolation, label: label, fileID: fileID, line: line)
         }
-        // Cancellation reaches every child task, shield or no shield, and a
-        // shield inside the attempt would stop its timer too. So a shielded
-        // attempt runs in a task of its own, which the caller's cancellation
-        // does not reach, and the caller awaits it, shielded: it is never
-        // left running.
         let attempt = Task.stoic {
             await handoff.runUnder(deadline, enforced: enforced, reportsExpiry: reportsExpiry, on: isolation, label: label, fileID: fileID, line: line)
         }
@@ -565,24 +470,11 @@ nonisolated(nonsending) func runAttemptHandingOff<R, Failure: Error>(
     return (outcome.result.map { $0.value }, outcome.expired)
 }
 
-/// A result carried out of an attempt's child task.
-///
-/// The attempt's task is awaited before `retryBoundingEachAttempt` goes on, so
-/// the value is only ever touched by one task at a time, in turn.
 // stoic:allow(unchecked-sendable): a hand-off between two tasks, never shared: the child finishes before the parent reads it
 private struct AttemptResult<R>: @unchecked Sendable {
     let value: R
 }
 
-/// A policy's inline operation, handed to an attempt's child task.
-///
-/// An attempt timeout must cancel the attempt without cancelling its caller,
-/// so the attempt has to run in a task of its own, while a ``Policy``'s
-/// operation is neither `Sendable` nor escaping. The caller is suspended for
-/// the whole time the child runs, so the operation is used by one task at a
-/// time (the structured hand-off `withTaskGroup` makes), and it is called on
-/// the caller's actor, so what it captures is touched where the caller would
-/// have touched it.
 // stoic:allow(unchecked-sendable): a hand-off to one child task that the caller awaits; used by one task at a time, on the caller's actor
 private final class AttemptHandoff<R, Failure: Error>: @unchecked Sendable {
     private let operation: nonisolated(nonsending) () async throws(Failure) -> R
@@ -606,8 +498,6 @@ private final class AttemptHandoff<R, Failure: Error>: @unchecked Sendable {
         }
     }
 
-    /// Runs the operation under a timer at `deadline`, in the attempt the
-    /// caller is already running.
     func runUnder(
         _ deadline: Deadline,
         enforced: Bool,
@@ -630,12 +520,6 @@ private final class AttemptHandoff<R, Failure: Error>: @unchecked Sendable {
     }
 }
 
-/// Why a retry stopped, with the last attempt's error, which `retry` throws.
-///
-/// `retry` has only its operation's error type to throw, so it cannot say
-/// that it stopped because its caller was cancelled, its budget ran dry or
-/// the deadline left no room. ``Retrying``, whose error is ``PolicyError``,
-/// can, and does: it reports those stops as the rejections they are.
 struct RetryStopped<Failure: Error>: Error {
     typealias Reason = RetryStopReason
 
@@ -648,37 +532,22 @@ struct RetryStopped<Failure: Error>: Error {
     }
 }
 
-/// Why a retry, or a declared operation's retry loop, stopped.
 enum RetryStopReason: Sendable {
     case cancelled
     case nested
     case permanent
     case exhausted
-    /// The next attempt could not finish in time; the delay it needed.
     case deadline(Duration)
     case budgetExhausted
-    /// An open breaker's wait was longer than the schedule's.
     case breakerOpen
-    /// A declared operation inside the attempt gave up and settled it: it
-    /// is not repeated, whatever the classifier says (design/22).
     case innerSettled
 }
 
-/// The most a server's `Retry-After` may delay a retry, whatever the device's
-/// conditions (design/02): the cap is the last word, so a hot or low-power
-/// device cannot stretch an hour-long wait to eight times that.
 private let retryAfterCap = Duration.seconds(300)
 
-/// What happens between two attempts, once a failure is worth retrying: the
-/// schedule's delay or a server's wait, the device's stretch, the deadline,
-/// the budget, and the sleep. `retry` and a declared operation's `perform`
-/// both pace their retries with it, so the two cannot drift apart.
 struct RetryPacer {
-    /// What comes after a failure worth retrying.
     enum Pace {
-        /// Sleep this long, having spent this token, then try again.
         case wait(Duration, BudgetStorage.Token?)
-        /// Stop.
         case stop(RetryStopReason)
     }
 
@@ -690,7 +559,6 @@ struct RetryPacer {
     let fileID: String
     let line: UInt
     let start: AnyClock.Instant
-    // Built on the first failure: most calls succeed at once and never need it.
     private var stepper: Schedule.Stepper?
 
     init(
@@ -711,20 +579,11 @@ struct RetryPacer {
         ambient.instrumentation.record(Event(name, level: level, label: label, fields: fields, fileID: fileID, line: line))
     }
 
-    /// Steps 4 to 6 of a retry (design/02) for attempt `number`'s failure,
-    /// which the classifier said to retry with `decision`: the schedule, the
-    /// deadline, the budget. Reports the decision either way.
-    ///
-    /// - Parameters:
-    ///   - stretches: Whether a struggling device stretches the delay.
-    ///   - sparesReserve: Whether the budget's last half reserve is kept
-    ///     for someone who is waiting.
     mutating func pace(
         attempt number: Int, decision: RetryDecision, error: any Error, common: [Event.Field],
         attemptDuration: Duration, timedOut: Bool, stretches: Bool = true, sparesReserve: Bool = false
     ) -> Pace {
         let now = clock.now
-        // 4. The schedule.
         if stepper == nil {
             stepper = schedule.makeStepper(random: ambient.random.generator(fileID: fileID, line: line))
         }
@@ -737,10 +596,6 @@ struct RetryPacer {
         if case .retryAfter(let requested) = decision,
             let rejection = error.unwrappedForClassification as? Rejection, rejection.reason == .circuitOpen
         {
-            // An open breaker said "fail fast". Wait it out only when that is
-            // no longer than the schedule would wait anyway; every caller got
-            // the same instant, so the wait is jittered upward (by up to a
-            // tenth) to keep them from arriving at the half-open probe at once.
             if requested > scheduled {
                 report("retry.breaker_open", common + [
                     .init("retry_after", .duration(requested)),
@@ -751,10 +606,6 @@ struct RetryPacer {
             retryAfterCeiling = retryAfterCap
             delay = Self.jitteredUpward(requested, random: ambient.random, discriminator: UInt64(number), fileID: fileID, line: line)
         } else if case .retryAfter(let requested) = decision {
-            // A server's wait replaces the schedule's delay for this retry;
-            // the schedule's bound, the budget and the deadline still apply
-            // (design/02). The five-minute ceiling is remembered here and
-            // enforced last, so nothing after it can extend the wait.
             if requested > retryAfterCap {
                 report("retry.after_capped", common + [
                     .init("requested", .duration(requested)),
@@ -764,9 +615,6 @@ struct RetryPacer {
             retryAfterCeiling = retryAfterCap
             delay = max(.zero, requested)
         }
-        // A struggling device backs off further: hot, saving power, or low on
-        // memory. The cap is the last word either way: the schedule's own
-        // for its delays, five minutes for a server's.
         let factor = stretches ? ambient.conditions.current.backoffFactor : 1
         if let ceiling = retryAfterCeiling {
             if factor > 1 { delay = delay.saturatingMultiplied(by: factor) }
@@ -774,7 +622,6 @@ struct RetryPacer {
         } else if factor > 1 {
             delay = delay.stretched(by: factor, cap: schedule.schedule.node.delayCap)
         }
-        // 5. The deadline.
         if let deadline = Deadline.current {
             let needed = delay.saturatingAdding(attemptDuration)
             if needed >= deadline.remaining {
@@ -785,7 +632,6 @@ struct RetryPacer {
                 return .stop(.deadline(delay))
             }
         }
-        // 6. The budget.
         let token = storage?.withdraw(clock: clock, sparingReserve: sparesReserve)
         if storage != nil, token == nil {
             report("retry.budget_exhausted", common, level: .warning)
@@ -799,9 +645,6 @@ struct RetryPacer {
         return .wait(delay, token)
     }
 
-    /// Sleeps `delay` on the clock. `false` when the caller was cancelled
-    /// meanwhile: the last real failure is the answer, and the token goes
-    /// back, since the retry it paid for never happens.
     func backoff(_ delay: Duration, token: BudgetStorage.Token?, common: [Event.Field]) async -> Bool {
         do {
             try await clock.sleep(until: clock.now.advanced(by: delay), tolerance: nil)
@@ -818,9 +661,6 @@ struct RetryPacer {
         return true
     }
 
-    /// `duration` lengthened by up to a tenth, at random: a wait every
-    /// caller was told at the same instant, spread so they do not all
-    /// arrive together.
     static func jitteredUpward(
         _ duration: Duration, random: RandomSource, discriminator: UInt64, fileID: String, line: UInt
     ) -> Duration {
@@ -831,8 +671,6 @@ struct RetryPacer {
     }
 }
 
-/// The loop both forms of `retry` share; they differ only in how one
-/// attempt runs.
 private nonisolated(nonsending) func retryLoop<R, Failure: Error>(
     _ schedule: BoundedSchedule,
     budget: RetryBudget,
@@ -848,9 +686,6 @@ private nonisolated(nonsending) func retryLoop<R, Failure: Error>(
     let ambient = Ambient.current
     let clock = explicitClock ?? ambient.clock
     let storage = budget.resolved(fileID: fileID, line: line, registry: ambient.budgets)
-    // Started inside another operation's attempt, this retry is a
-    // sub-operation of it: nested, and keyed from it. One whose key was
-    // given is an operation of its own.
     let operation = identity ?? OperationIdentity.starting(fileID: fileID, line: line)
     let nested = operation.isSubOperation && nesting == .singleAttempt
     var pacer = RetryPacer(ambient: ambient, clock: clock, schedule: schedule, storage: storage, label: label, fileID: fileID, line: line)
@@ -877,31 +712,25 @@ private nonisolated(nonsending) func retryLoop<R, Failure: Error>(
         let attemptDuration = attemptStart.duration(to: clock.now)
         let common: [Event.Field] = [.init("attempt", .int(number)), .init("error", .error(error))]
 
-        // 0. A declared operation inside the attempt gave up on it: it is not
-        // repeated, whatever follows says, and the layer outside learns so.
         if operation.isSettled(attempt: number) {
             operation.settleEnclosingAttempt()
             pacer.report("retry.stopped", common + [.init("reason", .string("inner_settled"), privacy: .public)])
             throw RetryStopped(.innerSettled, error)
         }
-        // 1. The caller, not the attempt, was cancelled.
         if Task.isCancelled {
             pacer.report("retry.cancelled", common, level: .debug)
             throw RetryStopped(.cancelled, error)
         }
-        // 2. Nested inside another retry.
         if nested {
             pacer.report("retry.nested", common, level: .notice)
             throw RetryStopped(.nested, error)
         }
-        // 3. Classification.
         let decision = classify.decision(for: error, attemptTimedOut: timedOut)
         if decision == .stop {
             let defect = containsDefect(error)
             pacer.report(defect ? "retry.defect" : "retry.permanent", common, level: defect ? .error : .info)
             throw RetryStopped(.permanent, error)
         }
-        // 4–6. The schedule, the deadline, the budget; then the wait.
         switch pacer.pace(attempt: number, decision: decision, error: error, common: common, attemptDuration: attemptDuration, timedOut: timedOut) {
         case .stop(let reason):
             throw RetryStopped(reason, error)

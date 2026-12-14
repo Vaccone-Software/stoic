@@ -2,8 +2,6 @@ import Stoic
 @testable import StoicStore
 import StoicTesting
 
-/// Lodestar's updater, as design/27's second ideal scenario declares it: one
-/// record per release, from offer to running or refused, across launches.
 enum ReleaseOnThisMac: Lifecycle {
     static let name = "lodestar.release"
     enum Principal: Hashable, Sendable, Codable { case updater, successor(pid: Int32), watchdog, person }
@@ -39,8 +37,6 @@ enum ReleaseOnThisMac: Lifecycle {
     static func isFinal(_ state: State) -> Bool { [.running, .rolledBack, .refused].contains(state) }
 }
 
-/// A notice that is sent, then lapses after a minute: each send owes one
-/// effect, each lapse another.
 enum Notice: Lifecycle {
     static let name = "test.notice"
     enum State: String, Hashable, Sendable, Codable, CaseIterable { case draft, sent, lapsed, done }
@@ -60,8 +56,6 @@ enum Notice: Lifecycle {
     static func isFinal(_ state: State) -> Bool { state == .done }
 }
 
-/// ``Notice`` as a newer build declares it, with a state the older build
-/// does not know.
 enum NoticeV2: Lifecycle {
     static let name = Notice.name
     static let version = 2
@@ -80,13 +74,11 @@ enum NoticeV2: Lifecycle {
     }
 }
 
-/// The test clock's wall clock at its start: 2026-01-01T00:00:00Z.
 let wallStart = Moment(sinceEpoch: .seconds(1_767_225_600))
 
 typealias NoticeStore = JournaledLifecycleStore<Notice, String>
 
 extension JournaledLifecycleStore {
-    /// A store on `disk` at `/d/notices`.
     static func openTest(
         _ disk: SimulatedFileSystem, path: String = "/d/notices", remember: Int = 4_096, threshold: Int = 256 * 1024
     ) async throws -> JournaledLifecycleStore {
@@ -97,13 +89,11 @@ extension JournaledLifecycleStore {
 }
 
 extension LifecycleRecord {
-    /// A record with a key the test names, made at the test's start.
     static func make(_ state: L.State, by: L.Principal, at moment: Moment = wallStart, key: String) -> Self {
         .new(in: state, by: by, because: "made by a test", at: moment, key: IdempotencyKey(rawValue: key))
     }
 }
 
-/// A disk with `/d` on it, made durable.
 func lifecycleDisk() throws -> SimulatedFileSystem {
     let disk = SimulatedFileSystem()
     try disk.createDirectory("/d")
@@ -111,9 +101,6 @@ func lifecycleDisk() throws -> SimulatedFileSystem {
     return disk
 }
 
-/// The disk after the process died: a copy holding only what was durable.
-/// A copy, because `disk`'s open files belong to the process that died, and
-/// a store still holding them must not close descriptors the next one owns.
 func afterCrash(_ disk: SimulatedFileSystem) -> SimulatedFileSystem {
     let survivor = disk.fork()
     survivor.crash()

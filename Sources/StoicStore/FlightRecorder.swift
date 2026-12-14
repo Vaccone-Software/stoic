@@ -162,8 +162,6 @@ public final class FlightRecorder: Instrumentation {
             ?? RecordedRun(events: [], endedCleanly: false, isComplete: false, startTime: nil)
     }
 
-    // MARK: Writing
-
     private func append(_ payload: [UInt8]) {
         writer.withLock { writer in
             guard case .recording = writer.status else { return }
@@ -180,8 +178,6 @@ public final class FlightRecorder: Instrumentation {
         }
     }
 
-    // MARK: Opening
-
     private static func readOrReset(_ file: OpenFile, capacity: Int, fileSystem: any FileSystem) throws(StoreError) -> [FlightFormat.Record] {
         let total = FlightFormat.headerSize + capacity
         if try fileSystem.size(of: file) == total {
@@ -190,9 +186,6 @@ public final class FlightRecorder: Instrumentation {
                 return FlightFormat.scan(try fileSystem.read(file, at: FlightFormat.headerSize, count: capacity))
             }
         }
-        // New, resized or unreadable: start over. The data region is written
-        // out in full so its blocks are allocated now, and a full disk is an
-        // error here rather than a failed write later.
         try fileSystem.truncate(file, to: 0)
         try fileSystem.write(file, FlightFormat.header(capacity: capacity), at: 0)
         let chunk = [UInt8](repeating: 0, count: 64 * 1024)
@@ -208,9 +201,6 @@ public final class FlightRecorder: Instrumentation {
 }
 
 extension FlightRecorder {
-    /// The ambient wall clock's time now (`Moment.now`), in nanoseconds since
-    /// 1970: the recording's timestamps, which a test sets as it sets every
-    /// other "now".
     static func now() -> Int64 {
         let (nanoseconds, _) = Moment.now.sinceEpoch.attoseconds.quotientAndRemainder(dividingBy: 1_000_000_000)
         return Int64(clamping: nanoseconds)

@@ -1,9 +1,6 @@
 #if STOIC_MACROS
 import SwiftSyntax
 
-/// `@Schema` on a struct: form (a), an object with a default instance, when
-/// every property has a default; otherwise form (b), built by the memberwise
-/// initialiser.
 func expandStruct(
     _ declaration: StructDeclSyntax, attribute: AttributeSyntax, access: String, reporter: Reporter
 ) -> String? {
@@ -44,10 +41,6 @@ func expandStruct(
         """
 }
 
-/// Form (b): some property has no default, so the value is built by the
-/// memberwise initialiser from fields read one by one. A property without a
-/// default is required; an optional one may also be `null`; the rest keep
-/// the default they were written with.
 private func readerSchema(
     of declaration: StructDeclSyntax, model: StructModel, arguments: SchemaArguments, access: String
 ) -> String {
@@ -57,7 +50,6 @@ private func readerSchema(
     for (index, field) in model.fields.enumerated() {
         let slot = "slot\(index)"
         var parts = [field.keyLiteral, "\\.\(field.property)"]
-        // `T?` with nothing written is "none", whether the key is missing or null.
         let implicitNone = field.defaultValue == nil && field.type.isOptional
         parts.append(schemaExpression(of: field, nullable: field.isNullable || implicitNone))
         if let value = field.defaultValue { parts.append("default: \(value.trimmedDescription)") }
@@ -83,8 +75,6 @@ private func readerSchema(
 }
 
 extension FieldModel {
-    /// The arguments after the schema, in the order the library's `Field` and
-    /// `ObjectReader.field` share.
     var descriptionArguments: [String] {
         var arguments: [String] = []
         if let doc { arguments.append("doc: \(swiftLiteral(doc))") }
@@ -96,7 +86,6 @@ extension FieldModel {
     }
 }
 
-/// The schema expression of a field, with its constraints and format.
 private func schemaExpression(of field: FieldModel, nullable: Bool) -> String {
     schemaExpression(
         field.type, scalar: field.scalar.map(\.constraintCode), collection: field.collection.map(\.constraintCode),
@@ -104,10 +93,6 @@ private func schemaExpression(of field: FieldModel, nullable: Bool) -> String {
         lossy: field.isLossy, codable: field.isCodable, codableExamples: field.codableExamples)
 }
 
-/// Everything about the keys that would otherwise trap when the schema is
-/// first built: a key or alias declared twice, the version key used as a
-/// field, `migrations` with no version to lead to, and unknown keys both
-/// preserved and given a policy.
 private func checkKeys(of model: StructModel, arguments: SchemaArguments, reporter: Reporter) {
     var claimed: [String: String] = [:]
     func claim(_ spelling: String, by owner: String, at node: Syntax) {

@@ -5,10 +5,8 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// How much to multiply the property tests by: `STOIC_TEST_SCALE=20` hunts harder.
 let testScale: Int = ProcessInfo.processInfo.environment["STOIC_TEST_SCALE"].flatMap(Int.init).map { max(1, $0) } ?? 1
 
-/// SplitMix64.
 struct SeededGenerator: RandomNumberGenerator {
     var state: UInt64
     mutating func next() -> UInt64 {
@@ -20,9 +18,6 @@ struct SeededGenerator: RandomNumberGenerator {
     }
 }
 
-/// Loads a test opens one by one, in any order: each waits for its own gate
-/// (ignoring cancellation, so a superseded load can finish late), then answers
-/// with its tag, or fails.
 final class GatedLoads: Sendable {
     private struct State {
         var gates: [TestGate] = []
@@ -37,7 +32,6 @@ final class GatedLoads: Sendable {
     var started: Int { state.withLock { $0.gates.count } }
     var mostInFlight: Int { state.withLock { $0.mostInFlight } }
 
-    /// Opens load `index` (an earlier or a later one): it answers.
     func open(_ index: Int) {
         state.withLock { $0.gates.indices.contains(index) ? $0.gates[index] : nil }?.open()
     }
@@ -65,10 +59,6 @@ final class GatedLoads: Sendable {
 @Suite("Live and Action properties")
 @MainActor
 struct LivePropertyTests {
-    /// Over random reads, loads that succeed, fail or hang, refreshes,
-    /// invalidations and clock advances: the phase never returns to pending
-    /// after a value, a value is delivered only from the newest load, and
-    /// `loadedAt` is nil exactly when the phase holds no value.
     @Test func phasesNeverGoBackAndOnlyTheNewestLoadDelivers() async throws {
         for seed in 0..<UInt64(60 * testScale) {
             try await onLiveTime { clock, _ in
@@ -106,9 +96,6 @@ struct LivePropertyTests {
         }
     }
 
-    /// Over random interleavings of their inputs' phases: a combination's
-    /// snapshot is never recomputed while an input is refreshing, and after a
-    /// joint invalidation no snapshot mixes a new input with an old one.
     @Test func aCombinationNeverMixesRoundsAndNeverRecomputesMidRefresh() async throws {
         for seed in 0..<UInt64(60 * testScale) {
             try await onLiveTime { _, _ in
@@ -127,8 +114,6 @@ struct LivePropertyTests {
                 let violation = Mutex<String?>(nil)
                 let snapshots = SendableCounter()
                 let pair = Live<[Int]>.combining(a, b) { x, y in
-                    // The rules call this only from values that belong together.
-                    // A combination computes on the main actor, synchronously.
                     let refreshing = MainActor.assumeIsolated { a.current.isRefreshing || b.current.isRefreshing }
                     if snapshots.next() > 0, refreshing {
                         violation.withLock { $0 = $0 ?? "recomputed while an input was refreshing" }
@@ -141,7 +126,7 @@ struct LivePropertyTests {
                         _ = pair.phase
                     case 2:
                         round.withLock { $0 += 1 }
-                        pair.invalidate()   // a joint invalidation, as an action's refreshes make
+                        pair.invalidate()
                     default:
                         let loads = Bool.random(using: &random) ? leftLoads : rightLoads
                         if loads.started > 0 { loads.open(Int.random(in: 0..<loads.started, using: &random)) }
@@ -158,7 +143,6 @@ struct LivePropertyTests {
         }
     }
 
-    /// A join's rows equal a dictionary join of its inputs, in left order.
     @Test func aJoinIsADictionaryJoinInLeftOrder() async throws {
         struct Left: Sendable { let key: Int; let tag: Int }
         struct Right: Sendable { let key: Int; let tag: Int }
@@ -179,9 +163,6 @@ struct LivePropertyTests {
         }
     }
 
-    /// Over random taps, joins, outcomes and resets: at most one run is in
-    /// flight; the keys sent are the intents the rules define; every failure
-    /// is either read or reported unseen.
     @Test func runsAreSingleKeysFollowIntentsAndFailuresAreSurfaced() async throws {
         enum Outcome: CaseIterable { case success, unknown, notExecuted, executed }
         for seed in 0..<UInt64(80 * testScale) {
@@ -203,7 +184,6 @@ struct LivePropertyTests {
                     case .executed: throw Refused()
                     }
                 }
-                // The model: the previous run's key, and what the rules say the next is.
                 var previous: (key: IdempotencyKey, input: String)?
                 var lastEnd: Action<String, Int>.Phase = .idle
                 var lastOutcome: String?
@@ -227,9 +207,6 @@ struct LivePropertyTests {
                         lastEnd = current.current
                         lastOutcome = events.events(named: "action.failed").last?["outcome"]?.description
                         if case .succeeded = lastEnd { lastOutcome = nil }
-                        // A run refused before any attempt (the breaker opened
-                        // under many lost calls) sent no key: its intent's key
-                        // is not known to the model.
                         guard !sent.isEmpty else {
                             previous = nil
                             continue

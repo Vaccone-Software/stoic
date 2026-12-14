@@ -38,7 +38,6 @@ extension StateMachine {
         if let timeout = L.timeout(in: initial) { armInitialTimeout(Self.liveTimeout(L.self, timeout)) }
     }
 
-    /// A definition's step as a live machine's.
     private static func live<L: Lifecycle>(
         _: L.Type, _ step: LifecycleStep<L>, perform: (@Sendable (L.Effect) -> Void)?
     ) -> (Transition<State, Event>, effects: (@Sendable () -> Void)?) where L.State == State, L.Event == Event {
@@ -58,8 +57,6 @@ extension StateMachine {
         }
     }
 
-    /// A definition's timeout as a live one: `.at` measured on the wall
-    /// clock now.
     private static func liveTimeout<L: Lifecycle>(_: L.Type, _ timeout: LifecycleTimeout<L.Event>) -> StateTimeout<Event>
     where L.Event == Event {
         switch timeout {

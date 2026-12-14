@@ -1,15 +1,10 @@
 import Foundation
 #if canImport(FoundationNetworking)
-// URLResponse and HTTPURLResponse live here on Linux.
 import FoundationNetworking
 #endif
 @testable import StoicHTTP
 import Testing
 
-/// The buffer between a data task's delegate callbacks and the reader of a
-/// streamed body on Linux (Apple platforms pull from `bytes(for:)`), driven by hand: the callbacks are made in the order a
-/// session makes them, so what a real session does only by timing is
-/// settled here (which is why `URLSessionStreamingTests` need not assert it).
 @Suite("Stream transfer")
 struct StreamTransferTests {
     static func transfer(limit: Int = 1_000_000, method: HTTPMethod = .get) -> (StreamTransfer, StreamStatistics) {
@@ -25,8 +20,6 @@ struct StreamTransferTests {
 
     static func data(_ count: Int, _ value: UInt8 = 1) -> Data { Data(repeating: value, count: count) }
 
-    /// Makes the head arrive, as a session does before any data: the reader
-    /// registers, the task resumes, the head comes.
     static func open(_ transfer: StreamTransfer, status: Int = 200, length: Int64 = -1) async throws {
         _ = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<HTTPURLResponse, any Error>) in
             transfer.awaitHead(continuation)
@@ -61,7 +54,6 @@ struct StreamTransferTests {
         let (transfer, statistics) = Self.transfer()
         try await Self.open(transfer)
         let reading = Task { try await transfer.next() }
-        // Wait until the reader is parked: a chunk that arrives then goes straight to it.
         try await Task.sleep(for: .milliseconds(20))
         _ = transfer.receive(Self.data(40, 7))
         #expect(try await reading.value == [UInt8](repeating: 7, count: 40))
@@ -138,7 +130,7 @@ struct StreamTransferTests {
         transfer.abandon()
         await #expect(throws: CancellationError.self) { _ = try await reading.value }
         await #expect(throws: CancellationError.self) { _ = try await transfer.next() }
-        transfer.abandon()   // harmless twice
+        transfer.abandon()
     }
 
     @Test func abandoningDropsWhatWasBuffered() async throws {
@@ -170,11 +162,6 @@ struct StreamTransferTests {
         }
     }
 
-    // MARK: Transitions the tests above leave to a real session's timing
-
-    /// Waits, on no clock, until a reader is parked in `next()`: it runs on
-    /// another task and needs no help from the test, which then makes the
-    /// chunk or the end it was parked for.
     static func waitUntilWaiting(_ transfer: StreamTransfer) async {
         while !transfer.isWaitingForChunk { await Task.yield() }
     }

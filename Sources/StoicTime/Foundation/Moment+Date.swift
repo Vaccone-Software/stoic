@@ -2,7 +2,6 @@ public import Foundation
 public import Stoic
 
 extension Moment {
-    /// Seconds from 1970-01-01 to 2001-01-01, the instant `Date` counts from.
     private static let referenceDate = Moment(sinceEpoch: .seconds(978_307_200))
 
     /// The instant `date` names, as exactly as a `Date` holds it.

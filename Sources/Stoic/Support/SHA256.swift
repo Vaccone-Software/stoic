@@ -1,8 +1,3 @@
-/// SHA-256 (FIPS 180-4), in plain Swift, for the one place the core needs a
-/// hash that never changes: a derived idempotency key must be the same after
-/// a relaunch and an app update, which `Hasher` (seeded per process) and a
-/// short hash of our own choosing cannot promise. Not for secrets, and not
-/// fast: it hashes a few dozen bytes per keyed call.
 struct SHA256 {
     private var state: [UInt32] = [
         0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19,
@@ -14,7 +9,6 @@ struct SHA256 {
         buffer.reserveCapacity(64)
     }
 
-    /// The digest of `bytes`.
     static func hash<Bytes: Sequence<UInt8>>(_ bytes: Bytes) -> [UInt8] {
         var hasher = SHA256()
         hasher.update(bytes)
@@ -32,7 +26,6 @@ struct SHA256 {
         }
     }
 
-    /// The 32-byte digest. The hasher is spent afterwards.
     mutating func finalize() -> [UInt8] {
         let bits = length &* 8
         buffer.append(0x80)

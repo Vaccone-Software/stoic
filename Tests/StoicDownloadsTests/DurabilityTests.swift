@@ -7,17 +7,12 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// Failure-mode rows of design/23 about the machine dying: at every file
-/// operation of a download, whatever the disk kept, the destination is the
-/// old file or the new one, whole, and the next run finishes the job.
 @Suite("Download durability", .timeLimit(.minutes(5)))
 struct DurabilityTests {
     static let old = Array("the old file, whole".utf8)
     static let policy = DownloadPolicy.testing(checkpointBytes: 1_500, writeBufferBytes: 400)
-    /// The next run's: with no second fetch to fall back on, so a byte it trusted and should not have fails it.
     static let recoveryPolicy = DownloadPolicy.testing(verificationAttempts: 1, checkpointBytes: 1_500, writeBufferBytes: 400)
 
-    /// A settled disk with an old file at the destination (or none).
     static func setup(hadOldFile: Bool) -> (SimulatedFileSystem) throws -> Void {
         { disk in
             try disk.createDirectory("/models")
@@ -30,15 +25,12 @@ struct DurabilityTests {
         }
     }
 
-    /// What must hold of the disk after a crash, once the next run has finished the download.
     static func check(_ image: SimulatedFileSystem, returned: Bool, hadOldFile: Bool, new: [UInt8]) async throws -> String? {
-        // At the instant of the crash the destination is the old file or the new one: never torn.
         let found = image.contents(of: modelPath)
         if let found, found != new, found != old { return "the destination holds \(found.count) bytes that are neither the old file nor the new" }
         if found == nil, hadOldFile { return "the old file is gone, and the new one is not there" }
         if returned, found != new { return "the download had returned, and the destination is not the new file" }
 
-        // The next run finishes the job, from whatever was left.
         let fork = image.fork()
         let result = try await withTestAmbient(clock: ImmediateClock()) {
             try await recover(fork, data: new, request: try download(new), policy: recoveryPolicy)
@@ -98,7 +90,6 @@ struct DurabilityTests {
         let new = fileBytes(5_000)
         var violations: [String] = []
         var runs = 0
-        // The first run dies somewhere in the middle; the recovery run dies at each of its own steps.
         let first = SimulatedFileSystem()
         try Self.setup(hadOldFile: true)(first)
         first.settle()
@@ -130,8 +121,6 @@ struct DurabilityTests {
         #expect(runs > 100)
     }
 
-    // MARK: The directory sync
-
     @Test(.failureMode("design/23", "the directory sync after the rename fails"))
     func aFailedDirectorySyncAfterTheRenameLeavesTheFileInPlaceAndSaysSo() async throws {
         try await withHarness(through: { FaultingFileSystem($0, syncFailsAfterRenameTo: modelPath) }) { h in
@@ -152,7 +141,6 @@ struct DurabilityTests {
         try await withHarness { h in
             let data = fileBytes(3_000)
             h.transport.on(HTTPRequest.get("/model.bin"), respond: [.serving(Resource(data, etag: "\"v1\""), chunkSize: 400)])
-            // The directory syncs: the new directory's, then the record's at the start of the transfer.
             h.disk.inject(EIO, on: .syncDirectory, skipping: 1)
             let result = try await h.downloader.download(try download(data))
             #expect(h.contents(modelPath) == data)
@@ -161,9 +149,6 @@ struct DurabilityTests {
         }
     }
 
-    /// The rename is pending and the resume record is still there. A crash that
-    /// keeps a removal of the record and drops the rename used to delete the
-    /// only copy the next run could place.
     @Test(.failureMode("design/23", "the directory sync after the rename fails"))
     func aCrashAfterAFailedDirectorySyncKeepsTheResumeRecordAndThePartial() async throws {
         let new = fileBytes(3_000)

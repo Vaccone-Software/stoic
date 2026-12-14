@@ -18,8 +18,6 @@ enum Animal: Sendable, Equatable {
     case other(String)
 }
 
-/// A refinement over an open enumeration, whose unknown case reads back with
-/// a warning.
 enum OpenAnimalRule: Refinement {
     typealias Base = Animal
     static var constraints: [Constraint] { [] }
@@ -52,7 +50,6 @@ enum EvenRule: Refinement {
     }
 }
 
-/// A refinement over a base that is not `Schematic`: it supplies the schema.
 struct Celsius: Sendable, Equatable {
     var degrees: Double
 }
@@ -141,8 +138,6 @@ struct RefinedTests {
     }
 
     @Test func differentRefinementsAreDifferentTypes() {
-        // `Percent` and `Port` share a base and nothing else; this would not
-        // compile if one could stand in for the other.
         func takesPort(_: Port) {}
         takesPort(Port(clamping: 3))
         #expect(IntRange<1, 2>.self != IntRange<1, 3>.self)
@@ -203,11 +198,9 @@ struct ClampingTests {
 
     @Test(.failureMode("design/06", "a value is clamped into a refinement with a step"))
     func aStepIsSnappedToNotTrappedOn() {
-        // Clamping used to trap here, on the user's input: 7 is in range and
-        // no multiple of 10.
         #expect(Refined<StepRule>(clamping: 7).value == 10)
         #expect(Refined<StepRule>(clamping: 4).value == 0)
-        #expect(Refined<StepRule>(clamping: 5).value == 0)  // a tie goes down
+        #expect(Refined<StepRule>(clamping: 5).value == 0)
         #expect(Refined<StepRule>(clamping: 300).value == 100)
         #expect(Refined<StepRule>(clamping: -5).value == 0)
         enum Tenths: ClampableRefinement {
@@ -228,7 +221,6 @@ struct ClampingTests {
             typealias Base = Int
             static var constraints: [Constraint] { [.range(0...20), .multipleOf(2.5)] }
         }
-        // The integers that are multiples of 2.5 are those of 5.
         #expect(Refined<HalfFives>(clamping: 7).value == 5)
         #expect(Refined<HalfFives>(clamping: 8).value == 10)
     }
@@ -246,8 +238,6 @@ struct ClampingTests {
     }
 
     @Test func aRefinementWithNoNearestValueTrapsOnEveryInputNotSome() async {
-        // A broken promise is a declaration mistake: it traps on the first
-        // clamp, whatever is passed, so the first test finds it.
         await #expect(processExitsWith: .failure) {
             enum Lying: ClampableRefinement {
                 typealias Base = Int
@@ -315,12 +305,10 @@ struct RefinedSchemaTests {
 
     @Test(.failureMode("design/06", "a number rounds, as a `Double`, across one of its constraints"))
     func aRefinedIsNeverDecodedHoldingAValueItsInitialiserRefuses() throws {
-        // Below 1 as written; 1.0 as a Double, which `.lessThan(1)` refuses.
         let result = Refined<PositiveRule>.schema.decodeReporting("0.99999999999999999999")
         #expect(result.value == nil)
         #expect(result.issues.map(\.code) == [.precisionLoss])
         #expect(throws: ValidationFailure.self) { try Refined<PositiveRule>(1) }
-        // Whatever does decode, the initialiser accepts.
         for text in ["0.5", "0.9999999999999999", "0.00000000000000000001", "1e-320", "0.30000000000000000001"] {
             let decoded = try #require(Refined<PositiveRule>.schema.decodeReporting(text).value, "\(text)")
             #expect(try Refined<PositiveRule>(decoded.value) == decoded, "\(text)")
@@ -328,8 +316,6 @@ struct RefinedSchemaTests {
     }
 
     @Test func aWarningFromTheBaseDoesNotRefuseAValue() throws {
-        // An open enumeration reads an unknown case with a warning, and its
-        // encoding back reads the same way; the value is still valid.
         let refined = try Refined<OpenAnimalRule>(.other("zebra"))
         #expect(refined.value == .other("zebra"))
     }

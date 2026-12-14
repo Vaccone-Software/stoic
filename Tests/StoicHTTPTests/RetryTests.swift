@@ -5,11 +5,8 @@ import StoicJSON
 import StoicTesting
 import Testing
 
-/// Failure-mode rows of design/19 about retrying: what is repeated, when,
-/// and how long the client waits.
 @Suite("HTTP retry")
 struct HTTPRetryTests {
-    // Row: a GET gets 503 twice, then 200.
     @Test(.failureMode("design/19", "a GET gets 503 twice, then 200")) func aGetRetriesTwiceWithBackoffThenReturnsTheSuccess() async throws {
         try await withRig { (rig) async throws in
             rig.transport.on(.get("/users/42"), respond: [.status(503), .status(503), .json(#"{"id": 42}"#)])
@@ -58,7 +55,6 @@ struct HTTPRetryTests {
         }
     }
 
-    // Row: a POST without an idempotency key times out.
     @Test(.failureMode("design/19", "a POST without an idempotency key times out")) func anUnkeyedPostThatTimesOutIsNotRetried() async throws {
         try await withRig { (rig) async throws in
             rig.transport.on(.post("/orders", json: [:]), respond: [.hang])
@@ -82,7 +78,6 @@ struct HTTPRetryTests {
         }
     }
 
-    // Row: a POST with a key gets 503.
     @Test(.failureMode("design/19", "a POST with a key gets 503")) func aKeyedPostIsRetriedWithTheSameKeyOnEveryAttempt() async throws {
         try await withRig { (rig) async throws in
             rig.transport.on(.post("/orders", json: [:]), respond: [.status(503), .failure(.networkConnectionLost), .status(201)])
@@ -123,7 +118,6 @@ struct HTTPRetryTests {
         }
     }
 
-    // Row: the server says 429 with Retry-After: 30.
     @Test(.failureMode("design/19", "the server says 429 with Retry-After: 30")) func retryAfterInSecondsReplacesTheBackoff() async throws {
         try await withRig { (rig) async throws in
             rig.transport.on(.get("/a"), respond: [.status(429, headers: ["Retry-After": "30"]), .status(200)])
@@ -140,8 +134,7 @@ struct HTTPRetryTests {
 
     @Test func retryAfterAsAnHTTPDateIsRelativeToTheWallClock() async throws {
         try await withRig { (rig) async throws in
-            // The ambient wall clock, which the rig's test clock keeps.
-            rig.clock.jumpWallClock(to: Moment(sinceEpoch: .seconds(784_111_777)))   // Sun, 06 Nov 1994 08:49:37 GMT
+            rig.clock.jumpWallClock(to: Moment(sinceEpoch: .seconds(784_111_777)))
             rig.transport.on(.get("/a"), respond: [.status(503, headers: ["Retry-After": "Sun, 06 Nov 1994 08:50:07 GMT"]), .status(200)])
             let task = rig.start(.get("/a"))
             await rig.waitForBackoff(1)
@@ -178,7 +171,6 @@ struct HTTPRetryTests {
         }
     }
 
-    // Row: one attempt hangs.
     @Test(.failureMode("design/19", "one attempt hangs")) func aHangingAttemptIsCutAtTheTimeoutAndRetried() async throws {
         try await withRig { (rig) async throws in
             rig.transport.on(.get("/a"), respond: [.hang, .status(200)])
@@ -194,7 +186,6 @@ struct HTTPRetryTests {
         }
     }
 
-    // Row: the caller's deadline passes mid-backoff.
     @Test(.failureMode("design/19", "the caller's deadline passes mid-backoff")) func noAttemptIsStartedThatCouldNotFinishBeforeTheDeadline() async throws {
         try await withRig { (rig) async throws in
             rig.transport.on(.get("/a"), respond: [.status(503)])
@@ -215,7 +206,6 @@ struct HTTPRetryTests {
             rig.transport.on(.get("/a"), respond: [.hang])
             let api = rig.api
             let task = Task { try await withTimeout(.seconds(4)) { try await api.send(.get("/a")) } }
-            // The caller's deadline: the attempt's 10 s timeout narrows nothing, so it starts no timer.
             await rig.waitForHangingAttempt()
             await rig.clock.advance(by: .seconds(4))
             let error = try #require(await rig.failure(of: task) as? HTTPError)
@@ -230,8 +220,6 @@ struct HTTPRetryTests {
             rig.transport.on(.get("/a"), respond: [.hang])
             let api = rig.api
             let task = Task { try await withTimeout(.seconds(4)) { try await api.send(.get("/a")) } }
-            // The caller's deadline, the flight's wait and the starter's deadline lent to the flight; the
-            // attempt's 10 s timeout narrows the lent deadline not at all, so it starts no timer.
             await rig.waitForHangingAttempt(timers: 2)
             await rig.clock.advance(by: .seconds(4))
             let error = try #require(await rig.failure(of: task) as? HTTPError)

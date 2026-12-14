@@ -1,16 +1,5 @@
 internal import StoicJSON
 
-// Enumerations that a server may extend.
-//
-// A closed enumeration is the right default: a value that names no case is
-// a mistake worth reporting. A client of someone else's API cannot afford
-// it. The server adds a case in a release the client has not shipped yet,
-// and every response that mentions it would fail to decode, including the
-// ones that are otherwise fine. So an enumeration may name one case as the
-// answer to "I do not know that one". Decoding then succeeds, with a
-// warning that says which value was read as it, and the warning is the
-// only trace: nothing is kept of the value unless the case carries it.
-
 extension Schema {
     /// A string enumeration that reads any string it does not know as one
     /// case of its own, with an ``IssueCode/unknownCase`` warning.

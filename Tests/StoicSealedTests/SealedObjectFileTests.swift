@@ -7,7 +7,6 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// A simulated disk that says which kind of sync was asked of it.
 final class SyncCountingFileSystem: FileSystem {
     let base: SimulatedFileSystem
     private let counts = Mutex((full: 0, plain: 0, directory: 0))
@@ -116,7 +115,6 @@ struct SealedObjectFileTests {
         try full.write(Self.payload, to: "/d/clip-2", context: Self.context, key: key)
         #expect((counting.full, counting.plain, counting.directory) == (1, 1, 1), "the default is the full sync and the directory's")
 
-        // The keyring's `SealedFile` takes the same option.
         let ring = try makeRing().ring
         let notes = SealedFile(keyring: ring, fileSystem: counting, options: .init(durability: .standard))
         try notes.write(Self.payload, to: "/d/notes", context: Self.context)
@@ -129,7 +127,7 @@ struct SealedObjectFileTests {
         let file = SealedObjectFile(fileSystem: disk, options: .init(durability: .standard))
         let key = SealingKey.generate()
         try file.write(Self.payload, to: Self.path, context: Self.context, key: key)
-        disk.inject(EIO, on: .fullSync)   // the simulation's plain sync is its one kind of sync
+        disk.inject(EIO, on: .fullSync)
         #expect(throws: SealedStoreError.self) {
             try file.write(bytes("REPLACEMENT"), to: Self.path, context: Self.context, key: key)
         }

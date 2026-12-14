@@ -54,9 +54,6 @@ extension ChildProcess {
     }
 
     private func runToEnd(keepingLast: Int, onOutput: (@Sendable ([UInt8]) -> Void)?) async throws -> ProcessResult {
-        // Read in tasks of their own, which the caller's cancellation does
-        // not reach: after a stop the output is still read to its end, so a
-        // timed-out result has what was written before it.
         let output = output
         let errors = errors
         let reading = Task { await output?.collect(keepingLast: keepingLast, onChunk: onOutput) }

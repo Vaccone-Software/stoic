@@ -17,35 +17,26 @@ enum API {
     static let rename = backend.idempotent("events.rename")
 }
 
-/// A permanent failure, the backend's answer.
 struct Refused: Error, Retryable {
     var retryDecision: RetryDecision { .stop }
 }
 
-/// A failure that proves nothing reached the backend.
 struct Unreached: Error, Retryable {
     var retryDecision: RetryDecision { .stop }
     var neverReachedBackend: Bool { true }
 }
 
-/// A transient failure after the request was sent, retried at once: an
-/// unknown outcome once the attempts run out.
 struct Lost: Error, Retryable {
     var retryDecision: RetryDecision { .retryAfter(.zero) }
 }
 
-/// What a scripted backend does on each call, in order; the last step repeats.
 enum Step<Value: Sendable>: Sendable {
     case value(Value)
     case failure(any Error & Sendable)
-    /// Waits for the gate, ignoring cancellation, then answers.
     case gated(TestGate, Value)
-    /// Sleeps on the ambient clock until cancelled.
     case hang
 }
 
-/// A backend a test scripts: each call takes the next step, and every call
-/// is recorded with its urgency and key.
 final class Script<Value: Sendable>: Sendable {
     enum Counter: Sendable { case calls, cancelled, finished }
 
@@ -65,7 +56,6 @@ final class Script<Value: Sendable>: Sendable {
             }
         }
 
-        /// The waiters whose count has been reached, taken out.
         mutating func ready() -> [CheckedContinuation<Void, Never>] {
             let counts = (calls: urgencies.count, cancelled: cancelled, finished: finished)
             func reached(_ counter: Counter, _ count: Int) -> Bool {
@@ -97,7 +87,6 @@ final class Script<Value: Sendable>: Sendable {
         state.withLock { $0.steps.append(step) }
     }
 
-    /// Returns once `counter` has reached `count`: no polling, no real time.
     func wait(_ counter: Counter, _ count: Int) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let now = state.withLock { state -> Bool in
@@ -145,14 +134,11 @@ final class Script<Value: Sendable>: Sendable {
     }
 }
 
-/// Waits until `predicate`, observed: no real-time wait, no polling.
 @MainActor
 func until(_ predicate: @escaping @MainActor @Sendable () -> Bool) async {
     for await holds in Observations({ predicate() }) where holds { return }
 }
 
-/// Events as a test reads them: every one recorded, and a wait for a count of
-/// one name, so a test waits on the event it needs.
 final class AwaitedEvents: Instrumentation, Sendable {
     private struct State {
         var events: [Event] = []
@@ -200,7 +186,6 @@ final class AwaitedEvents: Instrumentation, Sendable {
     }
 }
 
-/// `body` on a test clock, with a fresh ambient, on the main actor.
 @MainActor
 func onLiveTime<R>(_ body: @MainActor (TestClock, AwaitedEvents) async throws -> R) async throws -> R {
     let clock = TestClock()

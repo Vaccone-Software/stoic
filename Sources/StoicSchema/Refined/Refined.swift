@@ -22,18 +22,10 @@ public struct Refined<R: Refinement>: Sendable {
         value = raw
     }
 
-    /// For the decoder, which has checked.
     init(trusted value: R.Base) {
         self.value = value
     }
 
-    /// What is wrong with `raw`, empty if nothing.
-    ///
-    /// The value is turned into JSON first and the constraints run on that,
-    /// which is the form every consumer of the constraints sees: one rule,
-    /// one interpretation. Only errors refuse a value: a base that reads its
-    /// own encoding with a warning (an open enumeration's unknown case) is
-    /// still valid.
     static func issues(in raw: R.Base) -> [Issue] {
         var encoding = EncodeState(style: .full)
         let json = R.baseSchema.encoder(raw, &encoding) ?? .null
@@ -58,8 +50,6 @@ extension Refined: Schematic {
     public static var schema: Schema<Refined<R>> { .refined(R.self) }
 }
 
-// MARK: - Clamping
-
 /// A refinement whose every value has a nearest admitted one that arithmetic
 /// can find, so `Refined.init(clamping:)` exists for it.
 ///
@@ -79,8 +69,6 @@ public protocol ClampableRefinement: Refinement {}
 
 extension IntRange: ClampableRefinement {}
 
-/// What a ``ClampableRefinement`` clamps to: the bounds of every range and
-/// at most one step. Traps if the refinement says anything else.
 private struct Clamp {
     var lower: [NumberBound] = []
     var upper: [NumberBound] = []
@@ -128,8 +116,6 @@ extension Refined where R: ClampableRefinement, R.Base: FixedWidthInteger {
             guard let unit = Self.integerUnit(of: step) else {
                 preconditionFailure("\(R.self) admits no value: no integer of \(R.Base.self) is a multiple of \(step)")
             }
-            // Whether any multiple lies in the range decides, for every input
-            // alike, whether the refinement admits a value.
             precondition(!Self.multiples(of: unit, near: low, within: low...high).isEmpty, "\(R.self) admits no value")
             candidates = Self.multiples(of: unit, near: candidates[0], within: low...high)
         }
@@ -139,7 +125,6 @@ extension Refined where R: ClampableRefinement, R.Base: FixedWidthInteger {
         self.init(trusted: found)
     }
 
-    /// The least integer a lower bound admits.
     private static func smallest(admitted bound: NumberBound) -> R.Base {
         let number = bound.value
         if number.hasIntegralValue, let whole = Self.integer(number) {
@@ -150,7 +135,6 @@ extension Refined where R: ClampableRefinement, R.Base: FixedWidthInteger {
         return R.Base(exactly: ceiling) ?? (ceiling > 0 ? R.Base.max : R.Base.min)
     }
 
-    /// The greatest integer an upper bound admits.
     private static func largest(admitted bound: NumberBound) -> R.Base {
         let number = bound.value
         if number.hasIntegralValue, let whole = Self.integer(number) {
@@ -165,10 +149,6 @@ extension Refined where R: ClampableRefinement, R.Base: FixedWidthInteger {
         number.integralInt64.flatMap { R.Base(exactly: $0) } ?? number.integralUInt64.flatMap { R.Base(exactly: $0) }
     }
 
-    /// The least positive integer that is a multiple of `step`: `step` when
-    /// it is whole, else the numerator of `step` in lowest terms (the
-    /// integers that are multiples of 2.5 are those of 5). `nil` if that
-    /// does not fit `R.Base`.
     private static func integerUnit(of step: JSONNumber) -> R.Base? {
         guard let exact = ExactDecimal(step) else { return nil }
         var numerator = exact.coefficient
@@ -189,8 +169,6 @@ extension Refined where R: ClampableRefinement, R.Base: FixedWidthInteger {
         return R.Base(exactly: numerator / a)
     }
 
-    /// The multiples of `unit` in `range` beside `value` (the nearest below
-    /// it and above it), nearest first, the lower one on a tie.
     private static func multiples(of unit: R.Base, near value: R.Base, within range: ClosedRange<R.Base>) -> [R.Base] {
         let truncated = value - value % unit
         var found: [R.Base] = []
@@ -225,8 +203,6 @@ extension Refined where R: ClampableRefinement, R.Base == Double {
         clamped = min(max(clamped, low), high)
         var candidates = [clamped]
         if let step = clamp.step {
-            // Beside the value first; then the multiples just inside each
-            // bound, for a value whose neighbours fall outside the range.
             candidates = Self.multiples(of: step, near: clamped) + Self.multiples(of: step, near: low)
                 + Self.multiples(of: step, near: high)
             candidates = candidates.filter { (low...high).contains($0) }
@@ -237,9 +213,6 @@ extension Refined where R: ClampableRefinement, R.Base == Double {
         self.init(trusted: found)
     }
 
-    /// Multiples of `step` beside `value`, nearest first, each the `Double`
-    /// of its exact decimal (`3 × 0.1` is read from `3e-1`), so the checker,
-    /// which divides digits, agrees that it is one.
     private static func multiples(of step: JSONNumber, near value: Double) -> [Double] {
         guard let exact = ExactDecimal(step), let size = step.double, value.isFinite else { return [] }
         let nearest = (value / size).rounded()
@@ -253,8 +226,6 @@ extension Refined where R: ClampableRefinement, R.Base == Double {
     }
 }
 
-// MARK: - Schema
-
 extension Schema {
     /// The schema of a refined type: its base's schema, then its
     /// constraints. Decoding a value that satisfies the base but not the
@@ -266,8 +237,6 @@ extension Schema {
             decoder: { json, state in
                 guard let base = R.baseSchema.decoder(json, &state) else { return nil }
                 guard state.apply(R.constraints, to: json) else { return nil }
-                // The base may have changed what was sent (a Double rounds), and
-                // the value carried is the one ``init(_:)`` must accept.
                 var encoding = EncodeState(style: .full)
                 if let received = R.baseSchema.encoder(base, &encoding),
                     !state.received(received, from: json, keeps: R.constraints)

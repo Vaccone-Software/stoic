@@ -3,10 +3,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// design/27 at rest: reading, applying and settling a record, as pure
-/// functions of the record, the definition and a moment; and the
-/// storage-agnostic rows through `update` on an in-memory store.
-/// What `update` throws on an in-memory store of `L`.
 typealias UpdateError<L: Lifecycle> = LifecycleUpdateError<L, InMemoryLifecycleStore<L, String>.Failure>
 
 @Suite("Lifecycles at rest")
@@ -19,8 +15,6 @@ struct LifecycleTests {
         let record = Waiver.Record.make(.awaitingAddress, by: admin, at: moment)
         return try record.applying(.send(to: parent), by: admin, because: "address confirmed", at: moment).record
     }
-
-    // MARK: Reading
 
     @Test(.failureMode("design/27", "a state's timeout falls due and nobody writes the record"))
     func aDueTimeoutIsAppliedOnEveryReadAndNothingIsWritten() async throws {
@@ -56,8 +50,6 @@ struct LifecycleTests {
         #expect(record.read(at: wallStart + hour + .seconds(1)).nextDue == wallStart + hour * 2)
     }
 
-    /// The event's end had already passed when the volunteer checked in (a
-    /// late scan): onSite times out at once, dated the moment it was entered.
     @Test(.failureMode("design/27", "a state is entered after its own `.at` moment has passed"))
     func aStateEnteredAfterItsAtMomentTimesOutAtOnce() throws {
         let ends = wallStart + hour * 2
@@ -73,7 +65,6 @@ struct LifecycleTests {
     @Test(.failureMode("design/27", "an event is applied to a record whose state timed out unread"))
     func anEventMeetsTheStateTheTimeoutLedTo() throws {
         let record = try sentWaiver()
-        // A send after expiry: the timed entry first, then the event's.
         let later = wallStart + day * 9
         let change = try record.applying(.send(to: parent), by: admin, because: "sent again", at: later)
         #expect(change.entries.map(\.event) == [.expire, .send(to: parent)])
@@ -82,13 +73,10 @@ struct LifecycleTests {
         #expect(change.record.written.state == .sent && change.record.written.since == later)
         #expect(change.base == record.revision && change.record.revision == record.revision + 1)
         #expect(change.record.sequence == record.sequence + 2)
-        // A refusal names the state the timeout led to.
         #expect(throws: Waiver.Refusal.ignored(state: .expired, event: .expire)) {
             try record.applying(.expire, by: admin, because: "by hand", at: later)
         }
     }
-
-    // MARK: Refusals, through update
 
     @Test(.failureMode("design/27", "an expired waiver's link is used to sign"))
     func anExpiredLinkIsRefusedOnEveryPath() async throws {
@@ -97,9 +85,7 @@ struct LifecycleTests {
             let store = InMemoryLifecycleStore<Waiver, String>()
             #expect(await store.insert(try sentWaiver(), as: "w1"))
             await clock.advance(by: day * 8)
-            // The page that shows the link reads the state…
             #expect(try await store.read("w1")?.state == .expired)
-            // …and the action that completes it is refused with the reason.
             do throws(UpdateError<Waiver>) {
                 try await store.apply(.sign, to: "w1", by: .parent("link-1"), because: "signed through the emailed link")
                 Issue.record("an expired link signed")
@@ -165,8 +151,6 @@ struct LifecycleTests {
         #expect(events.events(named: "lifecycle.invalid").map(\.level) == [.error])
     }
 
-    // MARK: Stays and re-entry
-
     @Test(.failureMode("design/27", "an event is accepted with `.stay`"))
     func aStayIsHistoryAndLeavesTheTimeoutRunning() throws {
         let record = Reminder.Record.make(.waiting, by: "p")
@@ -191,8 +175,6 @@ struct LifecycleTests {
         #expect(change.record.written.dueAt == at + hour)
         #expect(change.record.state(at: wallStart + hour + .seconds(1)) == .waiting, "the old timeout is gone")
     }
-
-    // MARK: Defective definitions
 
     @Test(.failureMode("design/27", "a state's own timeout event does not move it"))
     func aTimeoutThatDoesNotMoveItsStateStopsTheReadAndIsReported() async throws {
@@ -232,12 +214,9 @@ struct LifecycleTests {
             await #expect(throws: (any Error).self) { try await store.settle("b") }
         }
         #expect(events.events(named: "lifecycle.chain_truncated").map(\.level) == [.error])
-        // An hour on, settling commits the one flip.
         #expect(try record.settling(at: wallStart + hour)?.entries.count == 1)
         #expect(record.read(at: wallStart + hour * 10).isTruncated == false)
     }
-
-    // MARK: The wall clock
 
     @Test(.failureMode("design/27", "the wall clock jumps forward"))
     func aForwardJumpMakesTimeoutsFallDueEarly() async throws {
@@ -259,13 +238,11 @@ struct LifecycleTests {
             let store = InMemoryLifecycleStore<Reminder, String>()
             _ = await store.insert(.make(.waiting, by: "p"), as: "r")
             clock.jumpWallClock(by: hour * 2)
-            try await store.settle("r")   // the lapse is committed: a fact
+            try await store.settle("r")
             #expect(await store.load("r")?.written.state == .done)
             clock.jumpWallClock(by: .zero - hour * 3)
             #expect(try await store.read("r")?.state == .done, "committed entries stand")
 
-            // A projected, uncommitted timeout is no longer due once the
-            // clock goes back.
             _ = await store.insert(.make(.waiting, by: "p", at: wallStart - hour * 3, key: "second-key-0123456789abcd"), as: "q")
             #expect(try await store.read("q")?.state == .done, "an hour and more after it was made")
             clock.jumpWallClock(by: .zero - hour - .seconds(1))
@@ -294,8 +271,6 @@ struct LifecycleTests {
         #expect(behind["behind"]?.description == Duration.seconds(300).description)
     }
 
-    /// Records at rest read the wall clock; a live machine's timers sleep on
-    /// the monotonic clock, which a jump of the wall clock alone does not move.
     @Test(.failureMode("design/27", "a test jumps the wall clock alone"))
     func aWallClockJumpMovesRecordsAtRestAndNotLiveTimers() async throws {
         let clock = TestClock()
@@ -311,8 +286,6 @@ struct LifecycleTests {
         }
     }
 
-    // MARK: Conflicts
-
     @Test(.failureMode("design/27", "two writers commit changes made from the same revision"))
     func theSecondWriterConflictsAndUpdateAppliesItsClosureAgain() async throws {
         let store = InMemoryLifecycleStore<CharityApproval, String>()
@@ -326,7 +299,6 @@ struct LifecycleTests {
             return
         }
         #expect(current == approve.record)
-        // Through update, the closure is applied again to the current record.
         var seen: [CharityApproval.State] = []
         await #expect(throws: (any Error).self) {
             try await store.update("c") { (record) throws(CharityApproval.Refusal) in
@@ -428,8 +400,6 @@ struct LifecycleTests {
         #expect(await store.load("a") == first)
     }
 
-    // MARK: Versions and evolution
-
     @Test(.failureMode("design/27", "an older definition applies an event to a record a newer one wrote"))
     func anOlderDefinitionDoesNotWriteOverANewerOnesRecord() async throws {
         let newer = ParentWaiverV2.Record.make(.awaitingAddress, by: admin)
@@ -476,7 +446,6 @@ struct LifecycleTests {
 
     @Test(.failureMode("design/27", "a history entry holds an event that was retired"))
     func anEntryWithARetiredEventStillDecodes() throws {
-        // Written when `hurry` meant something; read by a build that refuses it.
         let json = #"""
             {"at":"2026-01-01T00:00:00Z","because":"a customer called","by":{"principal":"agent"},"effects":[],\#
             "entered":false,"event":"hurry","from":"queued","record":"record-key-0123456789abcdef","sequence":0,"to":"queued"}
@@ -487,8 +456,6 @@ struct LifecycleTests {
             try Ticket.Record.make(.queued, by: "agent").applying(.hurry, by: "agent", because: "again", at: wallStart)
         }
     }
-
-    // MARK: Effects and their keys
 
     @Test(.failureMode("design/27", "a transition carries effects"))
     func effectKeysDeriveFromTheRecordTheEntryAndThePosition() throws {
@@ -504,7 +471,6 @@ struct LifecycleTests {
         #expect(effect.key.rawValue.count == 32)
     }
 
-    /// The key is frozen: these values are what every build must make.
     @Test func effectKeysAreFrozen() {
         let record = IdempotencyKey(rawValue: "0123456789abcdef0123456789abcdef")
         #expect(IdempotencyKey.lifecycle(record: record, entry: 0, position: 0).rawValue == Self.frozen00)
@@ -528,8 +494,6 @@ struct LifecycleTests {
         }
         #expect(keys.count == 1_000 * 50 * 20, "10⁶ draws, no collision")
     }
-
-    // MARK: History
 
     @Test(.failureMode("design/27", "a record's history is checked"))
     func historyVerificationFindsEachFault() throws {
@@ -556,8 +520,6 @@ struct LifecycleTests {
             try LifecycleHistory.verify(first.entries + change.entries.map { Waiver.Entry.reDated($0, wallStart - day) }, of: final)
         }
     }
-
-    // MARK: Queries and coding
 
     @Test(.failureMode("design/27", "a database query selects by the written state"))
     func aQueryByWrittenStateNeedsTheReadAndTheDueMoment() async throws {
@@ -587,12 +549,9 @@ struct LifecycleTests {
         #expect(entryText.contains(#""by":{"principal":{"staff":{"_0":"admin"}}}"#))
         let timed = try #require(record.read(at: wallStart + day * 8).pending.first)
         #expect(String(decoding: try encoder.encode(timed), as: UTF8.self).contains(#""by":"timeout""#))
-        // A record of another lifecycle does not decode as this one.
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(CharityApproval.Record.self, from: encoder.encode(record)) }
         #expect(try JSONDecoder().decode(Waiver.Record.self, from: encoder.encode(record)) == record)
     }
-
-    // MARK: Properties
 
     @Test func readingThenApplyingAgreeAndSettlingThenReadingIsReading() throws {
         let record = try sentWaiver()
@@ -607,7 +566,6 @@ struct LifecycleTests {
                 #expect(change.entries.dropLast() == reading.pending[...])
             }
         }
-        // Without timeouts, reading is the identity.
         let plain = Attendance.Record.make(.checkedOut, by: .staff("s"))
         #expect(plain.read(at: wallStart + day * 1_000).state == .checkedOut)
         #expect(try plain.settling(at: wallStart + day * 1_000) == nil)
@@ -615,9 +573,6 @@ struct LifecycleTests {
 }
 
 extension LifecycleEntry {
-    /// `entry` with another sequence: for a test that builds a broken history.
-    /// The entry as if it had been written at another moment: what a store
-    /// that let history's moments go backwards would hold.
     static func reDated(_ entry: Self, _ at: Moment) -> Self {
         var object = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(entry))) as? [String: Any] ?? [:]
         object["at"] = at.rfc3339
@@ -636,7 +591,6 @@ extension LifecycleEntry {
 }
 
 extension LifecycleRecord {
-    /// This record under another key, as another record made the same way.
     func with(key: String) -> Self {
         var object = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(self))) as? [String: Any] ?? [:]
         object["key"] = key

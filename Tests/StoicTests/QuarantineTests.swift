@@ -8,23 +8,16 @@ import Testing
 struct QuarantineTests {
     enum Failure: Error { case never }
 
-    /// A wedged synchronous call, released by the test when it is done.
     final class Wedge: Sendable {
         let semaphore = DispatchSemaphore(value: 0)
         func block() { semaphore.wait() }   // stoic:allow(blocking-in-async): models a wedged synchronous call, on a Dispatch thread
         func release() { semaphore.signal() }
     }
 
-    /// Evaluate it outside `withTestAmbient`: there the random source is
-    /// seeded, so every repetition would get the same label, and a ledger that
-    /// still held the last one's wedged work would refuse this one.
     static func label(_ base: String) -> String {
         "\(base).\(IdempotencyKey.random().rawValue.prefix(8))"
     }
 
-    /// Abandons one wedged call inside the current scope: the deadline is on
-    /// `clock`, which the test moves once the call is asleep on it, so no
-    /// real time decides whether the call is abandoned.
     static func abandonOne(_ wedge: Wedge, label: String, clock: TestClock) async {
         async let attempt: Int = abandoningAfter(.seconds(2), label: label, clock: clock.erased) { () throws(Failure) -> Int in
             wedge.block()
@@ -104,9 +97,6 @@ struct QuarantineTests {
         #expect(!closed.withLock { $0 })
     }
 
-    /// Abandonment is counted while the work runs, not for ever: work that
-    /// finished after it was abandoned is using nothing, and a release
-    /// decided at exit runs as usual instead of leaking.
     @Test(.failureMode("design/04", "abandoned work finishes before the scope exits")) func workThatFinishedAfterAbandonmentNoLongerQuarantines() async {
         let events = RecordingInstrumentation()
         let clock = TestClock()

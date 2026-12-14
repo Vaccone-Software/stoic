@@ -90,7 +90,6 @@ extension JSONPath {
         self.init(components)
     }
 
-    /// A segment of digits with no leading zero, small enough for an `Int`.
     fileprivate static func arrayIndex(_ segment: String) -> Int? {
         guard let first = segment.utf8.first, segment.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) else { return nil }
         if first == UInt8(ascii: "0"), segment.utf8.count > 1 { return nil }
@@ -99,14 +98,12 @@ extension JSONPath {
 }
 
 extension JSONPath.Shape {
-    /// The shape itself, with `deferred` ones computed.
     fileprivate var resolved: JSONPath.Shape {
         var shape = self
         while case .deferred(let make) = shape { shape = make() }
         return shape
     }
 
-    /// Whether `segments` name something this shape describes.
     fileprivate func reads(_ segments: [String]) -> Bool {
         guard let head = segments.first else { return true }
         switch resolved {
@@ -114,7 +111,6 @@ extension JSONPath.Shape {
             guard let next = fields[head] else { return false }
             return next.reads(Array(segments.dropFirst()))
         case .freeKeys:
-            // A free key can hold any dotted remainder, whole.
             return true
         case .elements(let element):
             guard JSONPath.arrayIndex(head) != nil else { return false }

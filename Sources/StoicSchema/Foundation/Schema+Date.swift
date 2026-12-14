@@ -58,7 +58,6 @@ extension Schema where Value == Date {
             print: { RFC3339.format($0) })
     }
 
-    /// Seconds from 0000-01-01T00:00:00Z and to 9999-12-31T23:59:59Z.
     private static let firstSecond: Int64 = -62_167_219_200
     private static let lastSecond: Int64 = 253_402_300_799
 
@@ -83,8 +82,6 @@ extension Schema where Value == Date {
             },
             encode: { date in
                 let milliseconds = (date.timeIntervalSince1970 * 1000).rounded()
-                // Out of range or not finite: the decode that `validate` runs
-                // reports it; an Int64 cannot hold every Double.
                 return Int64(exactly: milliseconds) ?? (milliseconds < 0 ? .min : .max)
             },
             describe: "a whole number of milliseconds since 1970-01-01T00:00:00Z", name: "Date",
@@ -95,10 +92,6 @@ extension Schema where Value == Date {
             ])
     }
 
-    /// The seconds since 1970 that `Date(timeIntervalSince1970:)` turns back
-    /// into exactly `date`. A `Date` counts from 2001, so the obvious sum
-    /// can be one unit in the last place away from a number that reads back
-    /// the same.
     private static func exactSeconds(of date: Date) -> Double {
         let sum = date.timeIntervalSince1970
         for candidate in [sum, sum.nextUp, sum.nextDown] where Date(timeIntervalSince1970: candidate) == date {
@@ -113,15 +106,7 @@ extension Date: Schematic {
     public static var schema: Schema<Date> { .date() }
 }
 
-/// RFC 3339 date-times, read and written without a formatter.
-///
-/// A formatter is locale and calendar machinery, and lenient where a wire
-/// format must not be (it rolls February 30th over into March). This is the
-/// grammar of RFC 3339 section 5.6, with the day checked against the month,
-/// read into whole seconds and a fraction, and turned into a `Date` with one
-/// rounding.
 enum RFC3339 {
-    /// Seconds from 1970 to 2001, the epoch `Date` counts from.
     private static let referenceOffset: Int64 = 978_307_200
     private static let firstSecond: Int64 = -62_167_219_200
     private static let lastSecond: Int64 = 253_402_300_799
@@ -207,8 +192,6 @@ enum RFC3339 {
         return .success(Date(timeIntervalSinceReferenceDate: Double(seconds - referenceOffset) + fraction))
     }
 
-    /// `date` in UTC with the fewest fractional digits that read back as
-    /// exactly `date`, or `nil` if it is outside the years 0000 to 9999.
     static func format(_ date: Date) -> String? {
         let interval = date.timeIntervalSinceReferenceDate
         guard interval.isFinite else { return nil }
@@ -229,14 +212,11 @@ enum RFC3339 {
             let candidate = stem + "." + text + "Z"
             if case .success(let back) = parse(candidate), back == date { return candidate }
         }
-        // Closer than nine digits can say; the nearest nanosecond is as
-        // good as any spelling gets.
         let nanoseconds = min((fraction * 1e9).rounded(), 999_999_999)
         let text = String(Int(nanoseconds))
         return stem + "." + String(repeating: "0", count: 9 - text.count) + text + "Z"
     }
 
-    /// `YYYY-MM-DDThh:mm:ss` for seconds since 1970, in UTC.
     private static func civil(_ seconds: Int64) -> String {
         var days = seconds / 86_400
         var rest = seconds % 86_400
@@ -260,8 +240,6 @@ enum RFC3339 {
         }
     }
 
-    /// Days since 1970-01-01 of a date in the proleptic Gregorian calendar
-    /// (Howard Hinnant's algorithm).
     private static func daysFromCivil(year: Int64, month: Int64, day: Int64) -> Int64 {
         let shifted = month <= 2 ? year - 1 : year
         let era = (shifted >= 0 ? shifted : shifted - 399) / 400

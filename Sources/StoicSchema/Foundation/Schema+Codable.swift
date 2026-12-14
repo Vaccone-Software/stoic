@@ -5,16 +5,6 @@ public import Foundation
 #endif
 internal import StoicJSON
 
-// A type that already has a Codable conformance, used as a field.
-//
-// Some models are not worth a schema: a payload one SDK already decodes, a
-// type that is another team's, a hundred-field response of which the app
-// reads three. This leaf lets them sit in a schema without writing one, at a
-// price that is stated rather than hidden. Everything the schema layer gives
-// is gone below it: one issue and no path to the field that was wrong, no
-// constraints, no documentation, no JSON Schema (it exports `{}`), no
-// generator unless you supply examples.
-
 extension Schema where Value: Codable {
     /// A value read and written by `JSONDecoder` and `JSONEncoder`.
     ///
@@ -52,7 +42,6 @@ extension Schema where Value: Codable {
             do {
                 return try JSONDocument(parsing: Array(encoder.encode(value))).value
             } catch {
-                // The caller reports the value as unwritable; the reason adds nothing to it.
                 return nil
             }
         }
@@ -68,7 +57,6 @@ extension Schema where Value: Codable {
                 do {
                     return try decoder.decode(Value.self, from: Data(json.encodedString(style: .compact).utf8))
                 } catch {
-                    // The reason is made of the value, so a secret keeps it to itself.
                     let reason = state.secretDepth > 0 ? nil : describe(error)
                     var parameters: JSONObject = ["format": .string(name)]
                     if let reason { parameters["message"] = .string(reason) }
@@ -91,7 +79,6 @@ extension Schema where Value: Codable {
     }
 }
 
-/// What `JSONDecoder` said, with where in the value it said it.
 private func describe(_ error: any Error) -> String {
     guard let error = error as? DecodingError else { return String(describing: error) }
     let context: DecodingError.Context

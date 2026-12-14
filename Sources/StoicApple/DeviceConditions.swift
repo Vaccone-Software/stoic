@@ -1,4 +1,3 @@
-// Thermal state, Low Power Mode and Dispatch memory-pressure sources are Darwin's.
 #if canImport(Darwin)
 public import Stoic
 internal import Foundation

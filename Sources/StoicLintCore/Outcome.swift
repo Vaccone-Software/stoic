@@ -85,9 +85,6 @@ extension Linter {
                 errors: all, accepted: [], stale: [], suppressed: suppressed, fileCount: files.count, baselinePath: nil)
         }
         let split = baseline.partition(all, relativeTo: baselineRoot)
-        // A baseline lists a whole project's findings, but a run may cover
-        // only some files (an Xcode target, a SwiftPM module). Entries for
-        // files outside this run are not stale; they are somebody else's.
         let linted = Set(files.map { Baseline.relativePath($0.path, to: baselineRoot) })
         let stale = split.stale.filter { linted.contains($0.file) }
         var errors = split.new
@@ -102,8 +99,6 @@ extension Linter {
             staleSuppressions: staleSuppressions, fileCount: files.count, baselinePath: baselinePath)
     }
 
-    /// The error for a suppression the baseline has not recorded, at the
-    /// place of the finding it suppresses.
     private static func unrecorded(_ suppressed: Finding) -> Finding {
         Finding(
             rule: .unrecordedSuppression,

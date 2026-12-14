@@ -20,7 +20,6 @@ struct RetryTests {
 
     struct Bug: Defect, Equatable {}
 
-    /// Fails with `.transient(n)` until attempt `succeedOn`.
     func flaky(succeedOn: Int) -> @Sendable (Attempt) throws(Failure) -> Int {
         { attempt throws(Failure) in
             guard attempt.number >= succeedOn else { throw .transient(attempt.number) }
@@ -134,7 +133,6 @@ struct RetryTests {
         #expect(clock.sleeps == [.seconds(300)])
     }
 
-    // Row: the server sends Retry-After longer than the cap.
     @Test func retryAfterCapHoldsOnAStrugglingDevice() async throws {
         let clock = ImmediateClock()
         let struggling = SystemConditions(memoryPressure: .critical, thermal: .critical, lowPowerMode: true)
@@ -169,8 +167,6 @@ struct RetryTests {
     }
 
     @Test func aBudgetSharedAcrossCallsBoundsTheirRetries() async {
-        // Ten callers each failing permanently-transiently: with a reserve of
-        // three and no earned tokens, only three retries happen in total.
         let budget = RetryBudget(ratio: 0, reservePerSecond: 0, reserveCapacity: 3)
         let attempts = SendableBox(0)
         await withTestAmbient(clock: ImmediateClock()) {
@@ -261,7 +257,7 @@ struct RetryTests {
             }
         }
         await clock.waitForSleepers(count: 1)
-        #expect(budget.available() == 1)   // spent on the retry about to happen
+        #expect(budget.available() == 1)
         task.cancel()
         await #expect(throws: Failure.transient(1)) { try await task.value }
         #expect(attempts.value == 1)
@@ -276,15 +272,15 @@ struct RetryTests {
             try await withTestAmbient(clock: clock, events: events) {
                 try await retry(.fixed(.seconds(1)).attempts(3), attemptTimeout: .seconds(2), budget: .unlimited) { attempt in
                     if attempt.number == 1 {
-                        try await Ambient.sleep(for: .seconds(60))   // hangs until its timeout cancels it
+                        try await Ambient.sleep(for: .seconds(60))
                     }
                     return attempt.number
                 }
             }
         }
-        await clock.waitForSleepers(count: 2)   // the attempt and its timer
-        await clock.advance(by: .seconds(2))    // the attempt times out
-        await clock.waitForSleepers(count: 1)   // the backoff
+        await clock.waitForSleepers(count: 2)
+        await clock.advance(by: .seconds(2))
+        await clock.waitForSleepers(count: 1)
         await clock.advance(by: .seconds(1))
         #expect(try await task.value == 2)
         let failed = events.events(named: "retry.attempt_failed")
@@ -402,7 +398,6 @@ struct RetryReviewTests {
                 throw Transient()
             }
         }
-        // The eleventh call deposits 0.1 more, so 1.1 tokens: exactly one retry.
         #expect(attempts.value == 2)
     }
 
@@ -412,7 +407,6 @@ struct RetryReviewTests {
         let leftover = SendableBox<Task<Void, Never>?>(nil)
         try await withTestAmbient(clock: ImmediateClock()) {
             _ = try await retry(.fixed(.seconds(1)).attempts(1)) { _ throws(Transient) -> Int in
-                // This task inherits the attempt's task-locals and outlives it.
                 leftover.mutate {
                     $0 = Task {
                         await gate.wait()

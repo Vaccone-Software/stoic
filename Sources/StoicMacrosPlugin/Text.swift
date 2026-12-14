@@ -1,7 +1,6 @@
 #if STOIC_MACROS
 import SwiftSyntax
 
-/// A Swift string literal holding `text`.
 func swiftLiteral(_ text: String) -> String {
     var out = "\""
     for scalar in text.unicodeScalars {
@@ -17,13 +16,6 @@ func swiftLiteral(_ text: String) -> String {
     return out + "\""
 }
 
-/// The documentation comment before a declaration, as one string.
-///
-/// Lines of one paragraph are joined with a space, a blank `///` line starts
-/// a new paragraph, and the comment markers are gone. That is what the JSON
-/// Schema export's `description` and a settings screen's help text want;
-/// nobody wants a newline in the middle of a sentence because the source
-/// was wrapped at 80 columns.
 func documentation(of node: some SyntaxProtocol) -> String? {
     var lines: [String] = []
     for piece in node.leadingTrivia {
@@ -41,8 +33,6 @@ func documentation(of node: some SyntaxProtocol) -> String? {
                 lines.append(String(trimmed.drop { $0 == " " }))
             }
         default:
-            // A blank line or a plain comment between the documentation and
-            // the declaration detaches it, as Swift's own tools see it.
             if case .newlines(let count) = piece, count > 1 { lines.removeAll() }
             if case .lineComment = piece { lines.removeAll() }
         }

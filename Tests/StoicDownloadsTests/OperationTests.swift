@@ -6,9 +6,6 @@ import StoicHTTP
 import StoicTesting
 import Testing
 
-/// A download as a `.long` operation in design/22's terms: admitted under its
-/// backend's capacity, bounded by the caller's deadline, never cut by an attempt
-/// timeout, and never repeated by the operation (the downloader already did).
 @Suite("Downloads as operations", .timeLimit(.minutes(1)))
 struct DownloadOperationTests {
     static let route = HTTPRequest.get("/model.bin")
@@ -18,7 +15,6 @@ struct DownloadOperationTests {
         let operation = Backend.remote("downloads.operation.runs", capacity: 2).idempotent("download", length: .long)
         try await withHarness(operation: operation) { h in
             let data = fileBytes(5_000)
-            // Cut once: the downloader resumes it. The client, inside a live attempt, makes one request for each.
             h.transport.on(Self.route, respond: [
                 .serving(Resource(data, etag: "\"v1\""), fault: .cut(after: 2_000)), .serving(Resource(data, etag: "\"v1\"")),
             ])
@@ -39,7 +35,6 @@ struct DownloadOperationTests {
         #expect(operation.policy(at: .background).attemptTimeout == nil)
         try await withHarness(httpPolicy: .init(attemptTimeout: .seconds(1)), operation: operation) { h in
             let data = fileBytes(3_000)
-            // Chunks a minute apart against a client attempt timeout of one second, and a caller's deadline of a day.
             h.transport.on(Self.route, respond: [.serving(Resource(data, etag: "\"v1\""), chunkSize: 1_000, chunkDelay: .seconds(60))])
             let downloader = h.downloader
             let request = try download(data)
@@ -65,7 +60,6 @@ struct DownloadOperationTests {
             let first = h.start(try download(data))
             await eventually("the first download never stalled") { h.clock.pendingDeadlines.contains(h.clock.now.advanced(by: .seconds(3600))) }
             let second = h.start(try download(data))
-            // The second waits for the first's slot: nothing is asked of the server for it.
             try await Task.sleep(for: .milliseconds(100))
             #expect(h.transport.requestCount == 1)
             first.cancel()
@@ -104,7 +98,6 @@ struct DownloadOperationTests {
     @Test(.failureMode("design/23", "a download that nobody gave a deadline runs under the operation's default"))
     func theOperationsDefaultDeadlineBoundsADownloadThatHasNoOtherAndKeepsThePartialFile() async throws {
         let operation = Backend.remote("downloads.operation.default", capacity: 2).idempotent("download", length: .long)
-        // design/22: a remote operation's total for someone waiting for seconds is 30 s, tripled for .long.
         #expect(operation.policy(at: .userInitiated).deadline == .seconds(90))
         try await withHarness(operation: operation) { h in
             let data = fileBytes(5_000)

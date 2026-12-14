@@ -4,10 +4,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// Failure-mode rows of design/19 about streamed responses: the client's
-/// `stream` on a scripted transport and a virtual clock, and the scripted
-/// transport's own streaming (the tests of the real one are in
-/// `URLSessionStreamingTests`).
 @Suite("HTTP streaming")
 struct HTTPStreamingTests {
     typealias Step = ScriptedTransport.Step
@@ -16,7 +12,6 @@ struct HTTPStreamingTests {
         (0..<count).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) }
     }
 
-    /// Everything a body delivers, and in how many chunks.
     static func read(_ body: HTTPBodyStream) async throws -> (bytes: [UInt8], chunks: Int) {
         var bytes: [UInt8] = []
         var chunks = 0
@@ -27,17 +22,12 @@ struct HTTPStreamingTests {
         return (bytes, chunks)
     }
 
-    /// Waits until something sleeps for exactly `delay` from now (a chunk's
-    /// delay, a stall), then moves the clock that far. Not "until anything
-    /// sleeps": a deadline's timer sleeps too, and a count of sleepers cannot
-    /// tell which sleeper it is waiting for.
     static func advanceWhenSleeping(_ delay: Duration, on clock: TestClock) async {
         let due = clock.now.advanced(by: delay)
         await eventually("nothing was asleep until \(due)") { clock.pendingDeadlines.contains(due) }
         await clock.advance(to: due)
     }
 
-    /// The error a body ends with, after the bytes it delivered.
     static func failure(of body: HTTPBodyStream) async -> (delivered: Int, error: any Error)? {
         var delivered = 0
         do {
@@ -47,8 +37,6 @@ struct HTTPStreamingTests {
             return (delivered, error)
         }
     }
-
-    // MARK: The body
 
     @Test(.failureMode("design/19", "a body too large to hold is streamed"))
     func aBodyArrivesInChunksInOrderAndIsNeverHeldWhole() async throws {
@@ -88,8 +76,6 @@ struct HTTPStreamingTests {
             #expect(chunks == 0)
         }
     }
-
-    // MARK: Before the head
 
     @Test(.failureMode("design/19", "a streamed request gets 503 before its head"))
     func aRequestThatFailsBeforeItsHeadIsRetriedAsSendRetries() async throws {
@@ -133,14 +119,11 @@ struct HTTPStreamingTests {
             #expect(response.headers["Content-Range"] == "bytes */500")
             #expect(try await Self.read(response.body).bytes.isEmpty)
 
-            // The same status, not accepted, is an error like any other.
             await #expect(throws: HTTPError.status(416, excerpt: "", retryAfter: nil, attempts: 1)) {
                 try await rig.api.stream(past, maxBytes: 1_000)
             }
         }
     }
-
-    // MARK: The body
 
     @Test(.failureMode("design/19", "a streamed body fails after its head"))
     func aFailureAfterTheHeadIsThrownByTheBodyAndNothingIsRetried() async throws {
@@ -154,7 +137,6 @@ struct HTTPStreamingTests {
             #expect(rig.clock.sleeperCount == 0)
             #expect(rig.transport.abortedCount == 1)
             #expect(rig.transport.inFlightCount == 0)
-            // After a failure the sequence has ended.
             #expect(try await Self.read(response.body).bytes.isEmpty)
         }
     }
@@ -162,7 +144,6 @@ struct HTTPStreamingTests {
     @Test(.failureMode("design/19", "a streamed body is longer than its limit"))
     func aBodyPastItsLimitIsAbandonedAndADeclaredLengthOverItFailsFirst() async throws {
         try await withRig(.testing(attempts: 1)) { rig in
-            // The server promises 5,000 bytes and sends 8,000: only a count notices.
             rig.transport.on(.get("/liar"), respond: [.streaming(Self.data(8_000), headers: ["Content-Length": "5000"], chunkSize: 1_000)])
             let response = try await rig.api.stream(.get("/liar"), maxBytes: 5_000)
             let (delivered, error) = try #require(await Self.failure(of: response.body))
@@ -179,7 +160,6 @@ struct HTTPStreamingTests {
         }
     }
 
-    // Row: a HEAD, 204 or 304 declares a length over the limit.
     @Test(.failureMode("design/19", "a `HEAD`, `204` or `304` declares a length over the limit"))
     func aDeclaredLengthIsRefusedOnlyWhenABodyWillBeTransferred() async throws {
         try await withRig(.testing(attempts: 3, maxResponseBytes: 1_000)) { rig in
@@ -234,7 +214,6 @@ struct HTTPStreamingTests {
             #expect(streamedCached.headers["ETag"] == "\"cached\"")
             #expect(try await Self.read(streamedCached.body).bytes.isEmpty)
 
-            // A GET whose declared length is the size of a body is still refused before that body.
             rig.transport.on(.get("/big"), respond: [.streaming([], headers: ["Content-Length": "20000000"])])
             await #expect(throws: HTTPError.responseTooLarge(limit: 1_000, attempts: 1)) {
                 try await rig.api.stream(.get("/big"), maxBytes: 1_000)
@@ -243,8 +222,6 @@ struct HTTPStreamingTests {
                 try await rig.api.send(.get("/big"))
             }
 
-            // Bytes that do arrive are still held to the limit. The refusal is the
-            // body's, after the head, because the declared length was not one.
             let tooLarge = rig.events.count("http.response_too_large")
             rig.transport.on(.head("/fat"), respond: [
                 .streaming(Self.data(5_000), headers: ["Content-Length": "20000000"], chunkSize: 1_000),
@@ -276,7 +253,6 @@ struct HTTPStreamingTests {
             #expect(rig.events.count("http.response_too_large") == 0)
             #expect(rig.transport.abortedCount == 1, "the rest of the body was abandoned unread")
 
-            // An accepted status is a wanted body, and is held to the limit.
             rig.transport.on(.get("/range"), respond: [.streaming(Self.data(8_000), status: 416)])
             await #expect(throws: HTTPError.responseTooLarge(limit: 10, attempts: 1)) {
                 try await rig.api.stream(.get("/range"), maxBytes: 10, accepting: [416])
@@ -287,7 +263,6 @@ struct HTTPStreamingTests {
     @Test(.failureMode("design/19", "a streamed body outlasts the attempt timeout"))
     func theAttemptTimeoutBoundsTheHeadAndNotTheBody() async throws {
         try await withRig(.testing(timeout: .seconds(10))) { rig in
-            // Five chunks, thirty seconds apart: a hundred and fifty seconds against a ten-second attempt timeout.
             let data = Self.data(5_000)
             rig.transport.on(.get("/slow"), respond: [.streaming(data, chunkSize: 1_000, chunkDelay: .seconds(30))])
             let api = rig.api
@@ -329,7 +304,6 @@ struct HTTPStreamingTests {
                     return delivered
                 }
             }
-            // The stall is a sleep on the clock, as is the deadline's timer.
             await eventually("the body never stalled") { rig.clock.pendingDeadlines.contains(rig.clock.now.advanced(by: .seconds(3600))) }
             await rig.clock.advance(by: .seconds(60))
             do {
@@ -357,7 +331,7 @@ struct HTTPStreamingTests {
                 return delivered
             }
             await eventually("the body never began to hang") { rig.transport.inFlightCount == 1 && rig.transport.requests.count == 1 }
-            try await Task.sleep(for: .milliseconds(20))   // real time: the hang waits on no clock
+            try await Task.sleep(for: .milliseconds(20))
             reading.cancel()
             await #expect(throws: CancellationError.self) { try await reading.value }
             await eventually("the transfer was not cancelled") { rig.transport.abortedCount == 1 }
@@ -382,8 +356,6 @@ struct HTTPStreamingTests {
             await #expect(throws: CancellationError.self) { try await Self.read(second.body) }
         }
     }
-
-    // MARK: Redirects and the pipeline
 
     @Test(.failureMode("design/19", "a streamed request is redirected"))
     func aRedirectIsFollowedItsBodyDroppedAndRangeTravelsWithItsValidator() async throws {
@@ -417,7 +389,6 @@ struct HTTPStreamingTests {
             let response = try await rig.api.stream(.get("/big"), maxBytes: 100_000)
             let first = try #require(try await response.body.first(where: { _ in true }))
             #expect(first.count == 1_000)
-            // The transfer is mid-body, holding a connection and no slot.
             #expect(rig.transport.inFlightCount == 1)
             let answered = try await rig.api.send(.get("/api"))
             #expect(answered.status == 200)
@@ -456,9 +427,6 @@ struct HTTPStreamingTests {
         }
     }
 
-    // MARK: A transport that cannot stream
-
-    /// A transport that only sends: it implements nothing of streaming.
     struct SendOnly: HTTPTransport {
         let answer: HTTPResponse
         func send(_ request: HTTPRequest, maxResponseBytes: Int) async throws -> HTTPResponse { answer }
@@ -486,7 +454,6 @@ struct HTTPStreamingTests {
     }
 }
 
-/// The scripted transport's streaming, which every test above stands on.
 @Suite("Scripted streaming")
 struct ScriptedStreamingTests {
     typealias Step = ScriptedTransport.Step
@@ -583,12 +550,10 @@ struct ScriptedStreamingTests {
         #expect(failed.delivered == 0)
         #expect((failed.error as? URLError)?.code == .timedOut)
 
-        // A cut after the last byte: every byte arrived, and the connection died.
         let third = try await transport.stream(Self.request("/f"), maxResponseBytes: 10_000)
         let late = try #require(await HTTPStreamingTests.failure(of: third.body))
         #expect(late.delivered == 1_000)
 
-        // A fault past the end of the body never happens.
         let fourth = try await transport.stream(Self.request("/f"), maxResponseBytes: 10_000)
         #expect(try await HTTPStreamingTests.read(fourth.body).bytes == Self.file)
     }
@@ -673,13 +638,11 @@ struct ScriptedStreamingTests {
         #expect(cached.headers["ETag"] == "\"m\"")
         #expect(try await HTTPStreamingTests.read(cached.body).bytes.isEmpty)
 
-        // A GET still refuses the declared length before the head comes back.
         transport.on(.get("/model"), respond: [.streaming([], headers: headers)])
         await #expect(throws: HTTPTransportError.responseTooLarge(limit: 1_000)) {
             try await transport.stream(Self.request("/model"), maxResponseBytes: 1_000)
         }
 
-        // Bytes that arrive on a HEAD are held to the limit after the head.
         transport.on(.head("/fat"), respond: [
             .streaming(HTTPStreamingTests.data(5_000), headers: ["Content-Length": "20000000"], chunkSize: 1_000),
         ])

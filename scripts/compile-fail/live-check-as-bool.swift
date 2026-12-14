@@ -1,7 +1,4 @@
 // expect-error: to expected condition type 'Bool'
-//
-// A live permission check has three outcomes; loading is `.unknown`, which
-// nothing turns into a Bool (design/31, design/28).
 import Stoic
 import StoicLive
 

@@ -46,7 +46,6 @@ public struct OperationPolicy: Sendable, Hashable, CustomStringConvertible {
     /// Whether the call waits out an open breaker instead of failing at once.
     public let waitsForOpenBreaker: Bool
 
-    /// The schedule's shape, for printing: the tables' own words.
     private let shape: ScheduleShape
 
     public var description: String {
@@ -89,7 +88,6 @@ public struct BreakerPolicy: Sendable, Hashable, CustomStringConvertible {
     }
 }
 
-/// The parameters of a derived schedule.
 private struct ScheduleShape: Sendable, Hashable, CustomStringConvertible {
     let attempts: Int
     let base: Duration
@@ -105,7 +103,6 @@ private struct ScheduleShape: Sendable, Hashable, CustomStringConvertible {
 }
 
 extension OperationPolicy {
-    /// The derivation: design/22's tables, each number written once, here.
     static func derived(
         kind: Backend.Kind, capacity: Int, safety: RepeatSafety, length: Backend.Operation.Length, urgency: Urgency
     ) -> OperationPolicy {
@@ -126,8 +123,6 @@ extension OperationPolicy {
         )
     }
 
-    /// The total deadline, before a `.long` operation's tripling. Ten
-    /// seconds is about as long as a person watches a spinner.
     private static func deadline(kind: Backend.Kind, urgency: Urgency) -> Duration {
         switch (kind, urgency) {
         case (.remote, .interactive): .seconds(10)
@@ -149,9 +144,6 @@ extension OperationPolicy {
         }
     }
 
-    /// The schedule: a local store's transient failures clear in
-    /// milliseconds or not at all; compute's retry costs as much as the
-    /// attempt.
     private static func shape(kind: Backend.Kind, urgency: Urgency) -> ScheduleShape {
         switch (kind, urgency) {
         case (.remote, .interactive), (.system, .interactive):
@@ -173,10 +165,6 @@ extension OperationPolicy {
         }
     }
 
-    /// The attempt timeout of a `.brief` operation: two interactive
-    /// attempts fit in the interactive deadline. `local` and `compute`
-    /// have none: cancelling a write mid-transaction makes its outcome
-    /// unknown for nothing, and a slow inference is not a stuck one.
     private static func attemptTimeout(kind: Backend.Kind, urgency: Urgency) -> Duration? {
         switch (kind, urgency) {
         case (.remote, .interactive): .seconds(4)
@@ -191,11 +179,6 @@ extension OperationPolicy {
         }
     }
 
-    /// The breaker: `CircuitBreaker`'s defaults with at least 20 calls in
-    /// the window. launchd relaunches a crashed service in milliseconds, so
-    /// a `system` breaker opens for 1 s at first, growing to 30 s. A full
-    /// disk or a corrupt file is not an outage that heals while a breaker is
-    /// open, so `local` and `compute` have none.
     private static func breaker(kind: Backend.Kind) -> BreakerPolicy? {
         switch kind {
         case .remote: BreakerPolicy(openDuration: .standard, minimumCalls: 20)
@@ -204,10 +187,6 @@ extension OperationPolicy {
         }
     }
 
-    /// The slots calls at `urgency` or lower may hold together, rounded
-    /// down, at least one: a person's tap always has a slot that row loads
-    /// and syncs together cannot take, and background work never holds the
-    /// last half.
     static func admission(capacity c: Int, urgency: Urgency) -> Int {
         let slots = switch urgency {
         case .interactive: c
@@ -220,7 +199,6 @@ extension OperationPolicy {
 }
 
 extension Duration {
-    /// The duration as the tables write it: `50 ms`, `10 s`, `2 min`.
     var compactDescription: String {
         let (seconds, attoseconds) = components
         if attoseconds == 0, seconds != 0, seconds % 60 == 0 { return "\(seconds / 60) min" }
@@ -233,7 +211,6 @@ extension Duration {
 }
 
 extension Double {
-    /// `2` rather than `2.0`, for whole numbers.
     fileprivate var compactDescription: String {
         rounded() == self && abs(self) < 1e15 ? "\(Int(self))" : "\(self)"
     }

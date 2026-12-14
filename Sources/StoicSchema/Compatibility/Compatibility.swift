@@ -235,7 +235,6 @@ public struct CompatibilityCheck<Value: Sendable>: Sendable {
             }
             if declared, !refused { findings.append(staleBreak(release, why: "it now accepts every document")) }
         }
-        // A break declared for a release with no fixtures, or below the floor.
         for (release, _) in olderReadersMayRefuse where !releases.contains(release) || (oldestSupported.map { release < $0 } ?? false) {
             findings.append(staleBreak(release, why: releases.contains(release) ? "it is retired" : "it has no fixtures"))
         }
@@ -248,7 +247,6 @@ public struct CompatibilityCheck<Value: Sendable>: Sendable {
             message: "olderReadersMayRefuse declares a break for \(release), and \(why): remove the entry")
     }
 
-    /// A release's payload, read by today's schema.
     private func readOlder(_ fixture: CompatibilityFixture) -> [CompatibilityFinding] {
         let decoded = reading?(fixture.bytes) ?? schema.decodeReporting(fixture.bytes, options: options)
         var findings: [CompatibilityFinding] = []
@@ -268,9 +266,6 @@ public struct CompatibilityCheck<Value: Sendable>: Sendable {
         return findings
     }
 
-    /// The samples, encoded by today's schema, then `generated` documents its
-    /// generator makes, seeded by the format's name so every run offers the
-    /// same ones.
     func todaysDocuments(format: String) -> [(name: String, document: JSONValue)] {
         var documents = samples.map { ($0.name, schema.encode($0.value, style: .full)) }
         guard generated > 0 else { return documents }

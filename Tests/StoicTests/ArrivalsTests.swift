@@ -1,9 +1,6 @@
 @testable import Stoic
 import Testing
 
-/// The waiters on their way to a queue, and those that left before they
-/// arrived. No time is involved: the type is plain state, and every
-/// interleaving of its operations can be written down.
 @Suite("Arrivals")
 struct ArrivalsTests {
     typealias Ranked = Arrivals<Int, String>
@@ -13,7 +10,6 @@ struct ArrivalsTests {
         var tag: Int
     }
 
-    /// The waiters on their way, in id order.
     func onTheirWay(_ arrivals: Ranked) -> [Waiter] {
         arrivals.onTheirWay.map { Waiter(id: $0.id, tag: $0.tag) }.sorted { $0.id < $1.id }
     }
@@ -110,10 +106,6 @@ struct ArrivalsTests {
         #expect(arrivals.onTheirWayCount == 0)
     }
 
-    /// The count and the list of waiters on their way are the same thing, and
-    /// an id is never counted twice or found in both states, whatever the
-    /// order: the type against a model that keeps the two states in two
-    /// collections, as the code it replaces did.
     @Test(arguments: [1, 2, 3, 4, 5, 6, 7, 8])
     func anyOrderOfOperationsAgreesWithTwoCollectionsKeptInStep(seed: UInt64) {
         var generator = OperationPropertyTests.Generator(state: seed)

@@ -87,7 +87,6 @@ struct SecretStoreTests {
         }
     }
 
-    // The Keychain is Apple's; these exercise its status codes and defaults.
     #if canImport(Security)
     @Test(.failureMode("design/21", "the app is not entitled to the Keychain"))
     func aMissingEntitlementIsRecognised() {
@@ -104,16 +103,11 @@ struct SecretStoreTests {
         #expect(error.description == "status \(errSecDecode)")
     }
 
-    /// Only `errSecItemNotFound` is "nothing there". The statuses a locked,
-    /// refusing or missing keychain answers with all throw, so a caller that
-    /// creates a replacement on `nil` can never be driven to it by one of them.
     @Test(.failureMode("design/21", "the item is not in the Keychain"))
     func onlyItemNotFoundIsAbsence() throws {
         #expect(try KeychainSecretStore.interpret(copyStatus: errSecItemNotFound, result: nil) == nil)
         #expect(try KeychainSecretStore.interpret(copyStatus: errSecSuccess, result: Data("v".utf8) as CFData) == Data("v".utf8))
         #expect(throws: SecretStoreError.corrupted) { try KeychainSecretStore.interpret(copyStatus: errSecSuccess, result: nil) }
-        // Every status the system documents for a lookup that could not be
-        // answered, however the keychain is configured.
         let refusals: [OSStatus] = [
             errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled, errSecNotAvailable, errSecNoSuchKeychain,
             errSecInvalidKeychain, errSecIO, errSecServiceNotAvailable, errSecMissingEntitlement, errSecDecode, errSecParam,

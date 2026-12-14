@@ -8,8 +8,6 @@ import Testing
 struct ReplaceItemTests {
     let fs = PosixFileSystem()
 
-    // `exchange` is `renamex_np`, which PosixFileSystem has on Apple platforms
-    // only; elsewhere replacing an existing item throws `.unsupported`.
     #if canImport(Darwin)
     @Test func aFileIsReplacedAndTheOldOneIsGone() throws {
         let dir = try TempDirectory()
@@ -29,8 +27,6 @@ struct ReplaceItemTests {
         #expect(try fs.list(directory: dir.path) == ["a"])
     }
 
-    // `exchange` is `renamex_np`, which PosixFileSystem has on Apple platforms
-    // only; elsewhere replacing an existing item throws `.unsupported`.
     #if canImport(Darwin)
     @Test func aDirectoryTreeIsReplacedWholeAndTheOldTreeIsRemoved() throws {
         let dir = try TempDirectory()
@@ -117,8 +113,6 @@ struct ReplaceItemFailureTests {
         disk.inject(ENOSPC, on: .syncDirectory)
         let error = #expect(throws: StoreError.self) { try file.replaceItem(at: Self.path, withItemAt: Self.staged) }
         #expect(error?.kind == .durabilityUnknown)
-        // The swap happened; only its durability is in doubt. The old item
-        // waits at the staged path, as after a failed removal.
         #expect(text(disk.contents(of: Self.path)!) == "new")
         #expect(text(disk.contents(of: Self.staged)!) == "old")
     }
@@ -132,7 +126,7 @@ struct ReplaceItemFailureTests {
             try file.replaceItem(at: Self.path, withItemAt: Self.staged)
         }
         #expect(text(disk.contents(of: Self.path)!) == "new")
-        #expect(text(disk.contents(of: Self.staged)!) == "old")   // left for the caller
+        #expect(text(disk.contents(of: Self.staged)!) == "old")
         #expect(events.names == ["store.replace_leftover"])
     }
 
@@ -151,7 +145,6 @@ struct ReplaceItemFailureTests {
     }
 }
 
-/// Everything exists and nothing can be swapped.
 private struct CannotSwap: FileSystem {
     func open(_ path: String, mode: OpenMode) throws(StoreError) -> OpenFile { OpenFile(rawValue: 3) }
     func read(_ file: OpenFile, at offset: Int, count: Int) throws(StoreError) -> [UInt8] { [] }
@@ -169,12 +162,9 @@ private struct CannotSwap: FileSystem {
     func createDirectory(_ path: String) throws(StoreError) {}
 }
 
-/// A deliberately wrong replace, so the crash check can be shown to fail.
 enum BrokenReplace {
     case correct
-    /// Removes the destination, then renames: a crash between leaves nothing.
     case removeThenRename
-    /// Forgets to sync the directory.
     case skipDirectorySync
 
     func replace(at path: String, withItemAt staged: String, on disk: SimulatedFileSystem) throws {
@@ -199,7 +189,6 @@ struct ReplaceItemCrashTests {
     static let path = "/d/item"
     static let staged = "/d/item.staged"
 
-    /// What the caller does first: build the new item beside the destination and make it durable.
     static func stage(_ disk: SimulatedFileSystem) throws {
         let file = try disk.open(staged, mode: .createExclusive)
         try disk.write(file, new, at: 0)
@@ -229,7 +218,6 @@ struct ReplaceItemCrashTests {
                 disk.checkpoint("returned")
             },
             check: { disk, context in
-                // The invariant is about the destination only: the staged name may hold the old item.
                 let read: (SimulatedFileSystem) throws -> [UInt8]? = { try? $0.readAll(path) }
                 return try atomicWriteInvariant(path: path, old: existing ? old : nil, new: new, read: read)(disk, context)
             }

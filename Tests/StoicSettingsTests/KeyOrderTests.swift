@@ -7,12 +7,10 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// The app's own order of the top-level sections of a file whose schema does not declare them.
 @Suite("Settings store: the order of a file's keys")
 struct KeyOrderTests {
     static let path = "/d/lodestar.json"
 
-    /// Lodestar's: a fixed order for the sections people edit most, then the rest alphabetically.
     static let sections = ["lode", "app", "gestures", "web", "scroll", "select"]
 
     static func open(
@@ -135,7 +133,6 @@ struct KeyOrderTests {
     }
 
     @Test func aVersionKeyAndADiscriminatorStayFirstUnlessTheOrderPlacesThem() throws {
-        // LodePrefs declares `version` (2) and its fields in an order of their own.
         let disk = try HandEditedTests.disk()
         let order = KeyOrder(root: ["hosts", "speed"])
         let settings = try SettingsStore.open(

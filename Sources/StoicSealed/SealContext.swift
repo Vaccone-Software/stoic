@@ -17,9 +17,6 @@
 /// secrets out of it, and keep it the same for as long as the data lives.
 /// Events carry only the first part, the purpose, so make it a constant.
 public struct SealContext: Sendable, Hashable, ExpressibleByStringLiteral {
-    /// What the context stands for. The domain keeps the contexts a layer
-    /// derives (a journal's records, its snapshot) from ever being equal to
-    /// one an app wrote: the app's are always `.value`.
     enum Domain: UInt8, Sendable {
         case value = 1
         case journalRecord = 2
@@ -48,17 +45,12 @@ public struct SealContext: Sendable, Hashable, ExpressibleByStringLiteral {
         SealContext(parts: parts + [id], domain: domain)
     }
 
-    /// The context of a thing a layer made, in its own domain, numbered:
-    /// record 7 of a journal, the snapshot through record 7.
     func deriving(_ domain: Domain, number: UInt64) -> SealContext {
         SealContext(parts: parts + [String(number)], domain: domain)
     }
 
-    /// The first part: what the value is for.
     var purpose: String { parts.first ?? "" }
 
-    /// The bytes authenticated with a sealed value: the domain, then each part
-    /// as a four-byte little-endian length and its UTF-8.
     var associatedData: [UInt8] {
         var bytes: [UInt8] = [domain.rawValue]
         for part in parts {

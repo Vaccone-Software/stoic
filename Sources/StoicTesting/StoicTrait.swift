@@ -21,8 +21,6 @@ public struct StoicTrait: TestTrait, SuiteTrait, TestScoping {
 
     public var isRecursive: Bool { true }
 
-    // `@concurrent`: Swift Testing declares this requirement without
-    // NonisolatedNonsendingByDefault, which Stoic's targets enable.
     @concurrent
     public func provideScope(
         for test: Test,

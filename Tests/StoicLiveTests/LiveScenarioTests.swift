@@ -4,9 +4,6 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// design/31's ideal scenario, as a test: a volunteering app's event screen,
-/// its roster joined by email, its edit permission, a sign-up that is one
-/// commitment however often it is tapped, and a delete that takes the proof.
 @Suite("Live: the event screen")
 @MainActor
 struct LiveScenarioTests {
@@ -20,7 +17,6 @@ struct LiveScenarioTests {
         static let name = "kindora.edit-event"
     }
 
-    /// The server: attendees, minors, and commitments deduplicated by key.
     final class Server: Sendable {
         private let state = Mutex((attendees: ["ana@x"], minors: [String](), commitments: [IdempotencyKey: String](), deleted: 0))
         let permissions = TestGate()
@@ -37,7 +33,7 @@ struct LiveScenarioTests {
         func signUp(_ email: String, key: IdempotencyKey) async {
             await signUpGate.wait()
             state.withLock { state in
-                guard state.commitments[key] == nil else { return }   // the server deduplicates by key
+                guard state.commitments[key] == nil else { return }
                 state.commitments[key] = email
                 state.attendees.append(email)
                 state.minors.append(email)
@@ -61,14 +57,14 @@ struct LiveScenarioTests {
             attendees = Live(API.roster, freshFor: .seconds(30)) { _ in server.attendees() }
             minors = Live(API.minors) { _ in server.minors() }
             roster = .joining(attendees, minors, on: \.email, \.email) { attendee, minor in
-                RosterRow(name: attendee.name, minor: minor?.isMinor)   // nil: not in the answer, shown as "unknown", never "No"
+                RosterRow(name: attendee.name, minor: minor?.isMinor)
             }
             canEdit = Live(API.roles) { _ in
                 await server.permissions.wait()
                 return try await Organisers().check(Claimed("beach-clean"), by: Session.verified(me))
             }
             signUp = Action(API.signUp, whileRunning: .join, refreshes: [attendees, minors]) { email, attempt in
-                await server.signUp(email, key: attempt.idempotencyKey)   // one key per intent
+                await server.signUp(email, key: attempt.idempotencyKey)
             }
             delete = Action(API.remove) { (_: Granted<EditEvent>, _: Attempt) async throws(Refused) in server.delete() }
         }
@@ -96,21 +92,17 @@ struct LiveScenarioTests {
             await until { screen.roster.phase.value != nil }
             #expect(screen.roster.phase == .fresh([RosterRow(name: "ana", minor: nil)]), "unknown, never \"not a minor\"")
 
-            // A delete cannot be triggered while the permissions load: there is no proof.
             guard case .unknown(.loading) = screen.canEdit.check() else { Issue.record("\(screen.canEdit.check())"); return }
 
-            // A double tap: one request, one key, one commitment.
             #expect(screen.signUp.trigger("ben@x") == .started)
             #expect(screen.signUp.trigger("ben@x") == .joined)
             server.signUpGate.open()
             await screen.signUp.waitForEnd()
             #expect(server.commitments == 1)
-            // Both lists refresh together; the roster never shows one new list beside an old one.
             #expect(screen.roster.phase == .stale([RosterRow(name: "ana", minor: nil)], refreshing: false))
             await until { screen.roster.phase.value?.count == 2 }
             #expect(screen.roster.phase == .fresh([RosterRow(name: "ana", minor: nil), RosterRow(name: "ben", minor: true)]))
 
-            // The permissions arrive: the proof exists, and only then can delete be triggered.
             server.permissions.open()
             await until { if case .granted = screen.canEdit.check() { true } else { false } }
             guard case .granted(let proof) = screen.canEdit.check() else { return }

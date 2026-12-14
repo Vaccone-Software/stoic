@@ -6,13 +6,9 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// An authenticator whose behaviour a test writes: what `prepare` does, the
-/// verdicts `received` gives in turn, and a numbered signature per attempt.
 final class ScriptedAuthenticator: HTTPAuthenticator {
     enum Preparing: Sendable {
         case immediately
-        /// Waits on the ambient clock; gives up as `timed_out` at the
-        /// caller's deadline, or `cancelled` when the caller leaves.
         case waiting(Duration, onlyFor: String? = nil)
         case failing(String)
     }
@@ -79,7 +75,6 @@ final class ScriptedAuthenticator: HTTPAuthenticator {
     }
 }
 
-/// A client with an authenticator, on a script and a test clock.
 final class AuthenticatedRig: Sendable {
     let clock = TestClock()
     let events = RecordingInstrumentation()
@@ -105,8 +100,6 @@ final class AuthenticatedRig: Sendable {
         return Task { try await api.send(request, idempotencyKey: key, overrides: overrides) }
     }
 
-    /// Waits until the `count`-th failed attempt is waiting out its backoff:
-    /// an attempt's own timeout is a sleeper too, so the event comes first.
     func waitForBackoff(_ count: Int) async {
         await eventually("backoff \(count) never began") { events.count("retry.attempt_failed") >= count }
         await clock.waitForSleepers(count: 1)
@@ -119,8 +112,6 @@ final class AuthenticatedRig: Sendable {
 
 @Suite("HTTP authenticator")
 struct HTTPAuthenticatorTests {
-    // MARK: Which attempts are authenticated
-
     @Test(.failureMode("design/29", "a signed request is retried"))
     func everyAttemptIsAuthenticatedAfreshWithTheSameKey() async throws {
         let rig = AuthenticatedRig(ScriptedAuthenticator())
@@ -230,8 +221,6 @@ struct HTTPAuthenticatorTests {
         #expect(rig.transport.requests.map { $0.headers["X-Signature"] } == ["sig-1", "sig-2"], "each of the operation's attempts signed afresh")
     }
 
-    // MARK: Waiting holds no slot
-
     @Test func aWaitInPrepareHoldsNoSlotOfTheHost() async throws {
         let rig = AuthenticatedRig(
             ScriptedAuthenticator(preparing: .waiting(.seconds(30), onlyFor: "/v1/slow")), policy: .testing(maxConcurrent: 1))
@@ -240,16 +229,12 @@ struct HTTPAuthenticatorTests {
             rig.transport.on(.get("/v1/fast"), respond: [.status(204)])
             let slow = rig.start(.get("/v1/slow"))
             await rig.clock.waitForSleepers(count: 1)
-            // The host has one slot. The slow request is waiting in `prepare`,
-            // so the fast one goes through at once.
             #expect(try await rig.api.send(.get("/v1/fast")).status == 204)
             #expect(rig.transport.requestCount == 1)
             await rig.clock.advance(by: .seconds(30))
             #expect(try await slow.value.status == 204)
         }
     }
-
-    // MARK: Verdicts
 
     @Test func aReplayPreparesAuthenticatesAndSendsOnceMore() async throws {
         let rig = AuthenticatedRig(ScriptedAuthenticator(verdicts: [.replay]))
@@ -305,8 +290,6 @@ struct HTTPAuthenticatorTests {
         #expect(rig.transport.requests.last?.headers["Authorization"] == "Bearer new")
         #expect(rig.transport.requests.map { $0.headers["X-Signature"] } == ["sig-1", "sig-2"], "the replay is signed afresh")
     }
-
-    // MARK: Failures before anything is sent
 
     @Test func aPrepareThatFailsSendsNothing() async throws {
         let rig = AuthenticatedRig(ScriptedAuthenticator(preparing: .failing("unsupported")))

@@ -5,7 +5,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// `Sealing.verify`: opening as a verification (design/28).
 @Suite("Sealing, verified")
 struct SealingVerifyTests {
     static let context = SealContext("app.notes", "note-1")
@@ -33,11 +32,9 @@ struct SealingVerifyTests {
         #expect(verified.evidence.key == key.id)
         #expect(verified.evidence.purpose == "app.notes")
         #expect(AuthenticatedDecryption.proves.contains("unchanged"))
-        // Content evidence: a value decoded from the plaintext keeps it.
         let text = verified.deriving { String(decoding: $0, as: UTF8.self) }
         #expect(text.value == "the quick brown fox" && text.evidence == verified.evidence)
 
-        // Every refusal, the same as `open`'s.
         var altered = sealed
         altered[altered.count - 1] ^= 0x01
         let otherRing = try ringHolding(SealingKey.generate())
@@ -69,7 +66,6 @@ struct SealingVerifyTests {
         let older = try Sealing.seal(bytes("balance: 100"), context: Self.context, key: key)
         let newer = try Sealing.seal(bytes("balance: 10"), context: Self.context, key: key)
         #expect(try verifying(newer, ring: ring).get().value == bytes("balance: 10"))
-        // Someone with write access puts the older file back.
         let replayed = try verifying(older, ring: ring).get()
         #expect(replayed.value == bytes("balance: 100"), "it verifies: AuthenticatedDecryption says nothing about freshness")
         #expect(!AuthenticatedDecryption.proves.contains("latest"))

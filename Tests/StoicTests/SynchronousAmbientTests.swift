@@ -3,17 +3,12 @@ import Dispatch
 import StoicTesting
 import Testing
 
-/// The synchronous `withAmbient`, which gives a synchronous entry point such as
-/// an app's `main` a context. Its tests run on a plain Dispatch thread, which
-/// is in no task, as `main` is: there the binding lives in the thread's own
-/// storage, not a task's.
 @Suite("Synchronous ambient")
 struct SynchronousAmbientTests {
     enum Typed: Error, Equatable { case boom }
 
     static func tag() -> UInt64? { Ambient.current.ledgerTag }
 
-    /// Runs `body` on a thread that is in no task.
     static func outsideAnyTask<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { continuation in
             DispatchQueue.global().async { continuation.resume(returning: body()) }
