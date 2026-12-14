@@ -59,11 +59,8 @@ public final class TestClock: Clock, Sendable {
         let continuation: CheckedContinuation<Void, any Error>
     }
 
-    /// What a `waitForSleepers` call is waiting for.
     private enum Target {
-        /// At least this many asleep right now.
         case asleep(Int)
-        /// `totalSleeps` has reached this.
         case totalSleeps(Int)
     }
 
@@ -79,26 +76,13 @@ public final class TestClock: Clock, Sendable {
 
     private struct State {
         var now: Swift.Duration = .zero
-        // How far the wall clock has been jumped away from `now`, by
-        // `jumpWallClock`: a person setting the clock, which moves moments
-        // and nothing that measures.
         var wallClockJump: Swift.Duration = .zero
         var nextID: UInt64 = 0
-        // By id, with a heap of (deadline, id) beside it: the earliest is
-        // found in O(log n), not by scanning every sleeper. A cancelled
-        // sleeper leaves its heap entry behind until it surfaces (or the
-        // heap is rebuilt); the dictionary is the truth.
         var sleepers: [UInt64: Sleeper] = [:]
         var deadlines = DeadlineHeap()
-        // Sleepers with an id that have not registered yet, and those of
-        // them whose cancellation arrived first.
         var arrivals = Arrivals<Void, Void>()
         var countWaiters: [CountWaiter] = []
         var totalSleeps = 0
-        // A wait for sleepers timed out: the test has already failed, and
-        // nothing will move this clock the way it meant to. Every sleep now
-        // ends at once, with `CancellationError`, so that whatever the test
-        // awaits can finish and the failure is one test's, not the run's.
         var aborted = false
 
         mutating func add(_ sleeper: Sleeper) {
@@ -108,15 +92,12 @@ public final class TestClock: Clock, Sendable {
 
         mutating func remove(id: UInt64) -> Sleeper? {
             let removed = sleepers.removeValue(forKey: id)
-            // Cancelled sleepers leave heap entries; rebuild before they
-            // outnumber the live ones.
             if removed != nil, deadlines.count > 2 * sleepers.count + 64 {
                 deadlines = DeadlineHeap(sleepers.values.map { ($0.deadline, $0.id) })
             }
             return removed
         }
 
-        /// The earliest deadline of a live sleeper.
         mutating func earliestDeadline() -> Swift.Duration? {
             while let top = deadlines.top {
                 if sleepers[top.id] != nil { return top.deadline }
@@ -125,9 +106,6 @@ public final class TestClock: Clock, Sendable {
             return nil
         }
 
-        /// Removes the sleepers whose deadline is the earliest, if it is not
-        /// after `limit`, in the order they went to sleep, and moves `now` to
-        /// it. Empty when nothing is due.
         mutating func takeEarliest(upTo limit: Swift.Duration) -> [Sleeper] {
             guard let earliest = earliestDeadline(), earliest <= limit else { return [] }
             now = max(now, earliest)
@@ -146,7 +124,6 @@ public final class TestClock: Clock, Sendable {
             }
         }
 
-        // Waiters whose target is now met, removed from the list.
         mutating func takeSatisfiedCountWaiters() -> [CheckedContinuation<WaitResult, Never>] {
             var ready: [CheckedContinuation<WaitResult, Never>] = []
             var waiting: [CountWaiter] = []
@@ -160,14 +137,8 @@ public final class TestClock: Clock, Sendable {
 
     private let state = Mutex(State())
     private let erasure = Mutex<AnyClock?>(nil)
-    // Told, after the fact, of every call to `sleep`: how a simulation learns
-    // that something outside it has gone to sleep on its clock.
     private let observer = Mutex<(@Sendable () -> Void)?>(nil)
 
-    /// Calls `handler` after every call to `sleep(until:)`, once it has
-    /// registered (or returned at once, or been cancelled), on the calling
-    /// thread. A simulation's driver uses it to learn that a task it does
-    /// not drive has gone to sleep on its clock, instead of timing out.
     func observeSleeps(_ handler: (@Sendable () -> Void)?) {
         observer.withLock { $0 = handler }
     }
@@ -281,7 +252,6 @@ public final class TestClock: Clock, Sendable {
                 case .sleep: break
                 }
                 waiters.forEach { $0.resume(returning: .satisfied) }
-                // Last, so a driver woken by it finds the sleeper registered.
                 observer.withLock { $0 }?()
             }
         } onCancel: {
@@ -322,11 +292,6 @@ public final class TestClock: Clock, Sendable {
         }
     }
 
-    /// Moves to the earliest pending deadline and wakes every sleeper due
-    /// then, in the order they went to sleep, without suspending: for a
-    /// driver that runs outside the clock's tasks, such as a simulation.
-    ///
-    /// - Returns: The new time, or `nil` if nothing is asleep.
     func fireNextDeadline() -> Instant? {
         let (now, due) = state.withLock { state -> (Swift.Duration, [Sleeper]) in
             guard let earliest = state.earliestDeadline() else { return (state.now, []) }
@@ -338,11 +303,6 @@ public final class TestClock: Clock, Sendable {
         return Instant(offset: now)
     }
 
-    /// Wakes every sleeper at once with `CancellationError`, whatever its
-    /// deadline, without moving time: for a simulation unwinding what a
-    /// finished run left asleep.
-    ///
-    /// - Returns: How many were woken.
     @discardableResult
     func cancelAllSleepers() -> Int {
         let all = state.withLock { state -> [Sleeper] in
@@ -485,7 +445,6 @@ public final class TestClock: Clock, Sendable {
     private func wait(
         for target: Target, timeout: Swift.Duration?, sourceLocation: SourceLocation, asked: String, needs: String
     ) async {
-        // The clock already gave up on this test: the issue is recorded.
         if state.withLock({ $0.aborted }) { return }
         let id = state.withLock { state -> UInt64 in
             defer { state.nextID += 1 }
@@ -552,8 +511,6 @@ public final class TestClock: Clock, Sendable {
     }
 }
 
-/// A binary min-heap of (deadline, id), ordered by deadline and then by the
-/// order the sleepers went to sleep.
 private struct DeadlineHeap {
     private var items: [(deadline: Swift.Duration, id: UInt64)] = []
 
@@ -608,8 +565,6 @@ private struct DeadlineHeap {
 }
 
 extension Swift.Duration {
-    /// This duration as a Dispatch interval, capped at a day so a huge
-    /// timeout cannot overflow.
     fileprivate var dispatchInterval: DispatchTimeInterval {
         let (seconds, attoseconds) = components
         let nanoseconds = Int(min(max(seconds, 0), 86_400)) * 1_000_000_000 + Int(max(attoseconds, 0) / 1_000_000_000)

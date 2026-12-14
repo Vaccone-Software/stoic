@@ -5,11 +5,8 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// The app's side (design/25): runs, calls, losses, ending.
 @Suite("XPC peer")
 struct XPCPeerTests {
-    // MARK: Starting
-
     @Test func aCallStartsARunAndReachesTheHandler() async throws {
         try await withRig { (rig) async throws in
             #expect(rig.peer.run == nil)
@@ -100,14 +97,10 @@ struct XPCPeerTests {
         }
     }
 
-    // MARK: Losing a run
-
     @Test(.failureMode("design/25", "the run is lost before a request is sent"))
     func aRequestNeverSentGoesToTheNextRun() async throws {
         try await withRig { (rig) async throws in
             _ = try await rig.peer.call(Probe.echo, "first")
-            // The process dies; its session's end is held at the fault point,
-            // so the peer still thinks the run is live and its send fails.
             let crash = Task {
                 await withAmbient({ $0.faultPolicy = HoldAtLossOrder() }) {
                     FaultPoint.install()
@@ -187,15 +180,12 @@ struct XPCPeerTests {
             _ = try await rig.peer.call(Probe.echo, "b")
             let throttled = try #require(rig.events.events(named: "xpc.relaunch_throttled").first)
             #expect(throttled.level == .notice)
-            // A run that lived longer is not.
             await rig.advance(by: .seconds(11), expecting: false)
             await rig.service.crash()
             _ = try await rig.peer.call(Probe.echo, "c")
             #expect(rig.events.count("xpc.relaunch_throttled") == 1)
         }
     }
-
-    // MARK: Cancellation
 
     @Test(.failureMode("design/25", "the caller is cancelled before its request is sent"))
     func aCallerCancelledBeforeSendingSendsNothing() async throws {
@@ -269,12 +259,8 @@ struct XPCPeerTests {
         }
     }
 
-    // MARK: Ending
-
     @Test(.failureMode("design/25", "a call is made while an ended run is still exiting"))
     func aCallDuringAnExitWaitsForTheNextRun() async throws {
-        // An exit lag short of the waiting call's 5 s attempt timeout: the two
-        // at one instant would race.
         try await withRig(policy: XPCPeerPolicy(endGrace: .seconds(10)), exitLag: .seconds(3)) { (rig) async throws in
             _ = try await rig.peer.call(Probe.echo, "first")
             let peer = rig.peer
@@ -312,8 +298,6 @@ struct XPCPeerTests {
             let peer = rig.peer
             let end = Task { await peer.end(reason: "reload") }
             await eventually { rig.events.count("xpc.host_exiting") == 1 }
-            // The host reports its exit before the process times it: the
-            // 30 s lag must count from now, not from after the advance.
             await eventually { rig.clock.pendingDeadlines.contains { rig.clock.now.duration(to: $0) == .seconds(30) } }
             await rig.advance(by: .seconds(2))
             #expect(await end.value == .wedged)
@@ -353,8 +337,6 @@ struct XPCPeerTests {
     func endingARunThatIsStartingWaitsForItsHandshake() async throws {
         try await withRig { (rig) async throws in
             rig.service.launchDelay = .seconds(3)
-            // Not repeatable: were it sent to the run being ended, it could
-            // not be sent again.
             let payment = rig.start(Probe.charge, "waiting")
             await eventually { rig.service.sessions == 1 }
             let peer = rig.peer
@@ -398,15 +380,10 @@ struct XPCPeerTests {
             _ = try await rig.peer.call(Probe.echo, "first")
             await rig.advance(by: .seconds(10))
             await eventually { rig.events.count("xpc.idle_exit") == 1 }
-            // The process lingers (short of the call's 5 s attempt timeout);
-            // its session ends, so the next call opens a new one, which
-            // reaches the same, exiting process.
             await rig.service.dropSessions()
             await eventually { rig.peer.run == nil }
             let call = rig.start(Probe.echo, "second")
             await eventually { rig.service.sessions == 2 }
-            // Heard "exiting" before time moves: a process that died under
-            // the handshake would send the call into a backoff.
             await eventually { rig.peer.isEnding }
             await rig.advance(by: .seconds(3))
             #expect(try await call.value == "second")
@@ -429,8 +406,6 @@ struct XPCPeerTests {
             await eventually { rig.service.sessions == 2 }
             await eventually { rig.peer.isEnding }
             await rig.advance(by: .seconds(2))
-            // The kill grace runs on the clock too: let the killed process go
-            // and the call reach the next one before time moves again.
             await eventually { rig.service.exits == [-9] }
             await eventually { rig.service.sessions == 3 }
             #expect(try await rig.value(of: call) == "second")
@@ -450,8 +425,6 @@ struct XPCPeerTests {
             _ = try await rig.peer.call(Probe.echo, "first")
             await rig.advance(by: .seconds(10))
             await eventually { rig.events.count("xpc.idle_exit") == 1 }
-            // The peer's own tasks wait: what it decided on the "exiting"
-            // answer, it decided then.
             executor.hold()
             let call = rig.start(Probe.echo, "second")
             await eventually { rig.events.count("retry.attempt_failed") == 1 }
@@ -501,8 +474,6 @@ struct XPCPeerTests {
         }
     }
 
-    // MARK: The kill check
-
     @Test func onlyThisAppsServicesMayBeKilled() {
         let app = URL(filePath: "/Applications/Example.app")
         let service = "/Applications/Example.app/Contents/XPCServices/Models.xpc/Contents/MacOS/Models"
@@ -518,8 +489,6 @@ struct XPCPeerTests {
     }
 }
 
-/// Holds the end of a crashed process's sessions at the fault point for a
-/// second of virtual time.
 struct HoldAtLossOrder: FaultPolicy {
     func action(at site: String) -> FaultAction {
         site == "xpc.loss_order" ? .delay(.seconds(1)) : .proceed

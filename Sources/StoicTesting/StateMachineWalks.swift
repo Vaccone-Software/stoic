@@ -79,8 +79,6 @@ public func randomWalks<State: Hashable & Sendable, Event: Sendable>(
     return nil
 }
 
-/// Removes events one at a time while the sequence still fails, until no
-/// single removal keeps it failing.
 private func shrink<State, Event>(
     _ failure: InvariantViolation<State, Event>,
     run: ([Event]) -> InvariantViolation<State, Event>?

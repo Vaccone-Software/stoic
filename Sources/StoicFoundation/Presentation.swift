@@ -38,8 +38,6 @@ extension String {
 }
 
 extension Moment {
-    /// Seconds since 1970 as a `Double`, for `Date`: exact to well under a
-    /// microsecond for any moment a person reads.
     fileprivate var secondsSinceEpoch: Double {
         let (seconds, attoseconds) = sinceEpoch.components
         return Double(seconds) + Double(attoseconds) / 1e18
@@ -58,10 +56,6 @@ extension Presenter {
     ///
     ///     withAmbient({ $0.presenter = .foundation }) { … }
     public static let foundation: Presenter = Presenter.standard
-        // Asked last. Foundation can hold any of the three as its `NSError`,
-        // and off Apple platforms a cast from that to the Swift type finds
-        // nothing, so the typed rules below never see it: the `NSError` is
-        // asked for its Swift value, as retry classification asks it.
         .adding(NSError.self) { error in
             switch error.domain {
             case NSURLErrorDomain: FoundationPresentation.urlError(URLError(_nsError: error).code)
@@ -77,8 +71,6 @@ extension Presenter {
         .adding(CocoaError.self, wordings: [StoicWording.diskFull]) { FoundationPresentation.cocoaError($0.code) }
 }
 
-/// Foundation's errors as a person reads them: shared with StoicHTTP, whose
-/// transport failures are `URLError` codes.
 package enum FoundationPresentation {
     package static let offline = Presentation(StoicWording.offline, recovery: .wait(until: nil))
     package static let diskFull = Presentation(StoicWording.diskFull, recovery: .nothing)

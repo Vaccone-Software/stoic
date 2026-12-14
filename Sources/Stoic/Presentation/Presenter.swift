@@ -18,7 +18,6 @@ public struct Presenter: Sendable {
         let present: @Sendable (any Error) -> Presentation?
     }
 
-    /// Newest last; asked newest first.
     private let rules: [Rule]
 
     /// Every wording the presenter's rules can produce, Stoic's own first, in
@@ -52,7 +51,6 @@ public struct Presenter: Sendable {
         return Presenter(rules: rules + [rule], wordings: all)
     }
 
-    /// The newest rule's presentation of `error`, if any rule has one.
     func presentation(of error: any Error) -> Presentation? {
         for rule in rules.reversed() {
             if let presentation = rule.present(error) { return presentation }

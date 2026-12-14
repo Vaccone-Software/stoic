@@ -8,8 +8,6 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// A fresh directory under the system's temporary one, removed when the test
-/// is done with it.
 struct TempDirectory: ~Copyable {
     let path: String
 
@@ -26,8 +24,6 @@ struct TempDirectory: ~Copyable {
     }
 }
 
-/// A downloader on a scripted server and the real file system, for what the
-/// simulated one cannot model: directories, swapped and removed whole.
 final class DiskHarness: Sendable {
     let clock = TestClock()
     let events = RecordingInstrumentation()
@@ -65,8 +61,6 @@ func read(_ path: String) -> [UInt8]? {
     FileManager.default.contents(atPath: path).map { [UInt8]($0) }
 }
 
-/// Writes a file for a test to find. (`createFile` is not `@discardableResult` on Linux, and says
-/// `false` for a failure that the test would then misread.)
 func put(_ path: String, _ data: Data) throws {
     guard FileManager.default.createFile(atPath: path, contents: data) else { throw CocoaError(.fileWriteUnknown) }
 }
@@ -77,8 +71,6 @@ func names(in path: String) -> [String] {
     ((try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []).sorted()
 }
 
-/// Failure-mode rows of design/23 about bundles: several files fetched into a
-/// staging directory and swapped over the destination whole.
 @Suite("Download bundles", .timeLimit(.minutes(1)))
 struct BundleTests {
     struct Model {
@@ -133,7 +125,6 @@ struct BundleTests {
         try await withDiskHarness { h in
             let model = Model()
             let destination = temp.file("model")
-            // The first run: the config arrives, the tokenizer is cut part-way and then refused.
             h.transport.on(.get("/config.json"), respond: [.serving(Resource(model.config, etag: "\"c\""))])
             h.transport.on(.get("/tokenizer/tokens.json"), respond: [
                 .serving(Resource(model.tokenizer, etag: "\"t\""), chunkSize: 500, fault: .cut(after: 1_500)), .status(403),
@@ -152,7 +143,6 @@ struct BundleTests {
             #expect(!exists(staging + "/weights.bin") && !exists(staging + "/weights.bin.partial"), "missing")
             #expect(!exists(destination), "nothing is placed until every file is in")
 
-            // The second run: nothing is asked for twice.
             model.serve(h.transport)
             let result = try await h.downloader.download(try model.bundle(to: destination))
             #expect(result.files.map(\.requests) == [0, 1, 1], "the whole file was verified and not fetched again")
@@ -175,7 +165,6 @@ struct BundleTests {
             let destination = temp.file("model")
             let staging = temp.file(".model.partial")
             try FileManager.default.createDirectory(atPath: staging, withIntermediateDirectories: true)
-            // The right size and the wrong bytes: a file of an earlier version of the model.
             try put(staging + "/config.json", Data(fileBytes(1_200, seed: 99)))
             model.serve(h.transport)
             let result = try await h.downloader.download(try model.bundle(to: destination))
@@ -256,14 +245,9 @@ struct BundleTests {
         }
     }
 
-    /// A file of a bundle keeps no resume record after a failed directory sync, unlike a
-    /// standalone download: the bundle's swap is its own durability step, and a record left in
-    /// the staging directory would be swapped into the destination beside the bundle's files.
     @Test func aFileOfABundleWhoseDirectorySyncFailedLeavesNoResumeRecordInTheDirectory() async throws {
         let temp = try TempDirectory()
         let destination = temp.file("model")
-        // Once the config is renamed into the staging directory every directory sync fails, so each
-        // file is placed there with a sync that failed, and the swap is not durable either.
         let fileSystem = FaultingFileSystem(PosixFileSystem(), syncFailsAfterRenameTo: temp.file(".model.partial/config.json"))
         try await withDiskHarness(fileSystem: fileSystem) { h in
             let model = Model()

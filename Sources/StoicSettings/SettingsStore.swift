@@ -187,59 +187,37 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         var value: Value
         var issues: [Issue]
         var source: Source
-        /// The document the value was read from (or last wrote), whose
-        /// undeclared keys the next write carries. `nil` when there is
-        /// nothing to carry.
         var document: JSONValue?
-        /// Fields the load repaired whose file values every write puts back
-        /// until the app changes them.
         var repaired: [RepairedField] = []
-        /// Why the hand-edited file as it stands cannot be used, while the
-        /// value is the last good one (or the defaults).
         var problem: SettingsFileProblem?
-        /// What the store last saw of a hand-edited file, read or written: a
-        /// reload that finds the same has nothing to do (it is how the store's
-        /// own writes, which the watcher reports too, cost nothing).
         var read: FileRead?
-        /// What changed in commits whose observers have not been told yet.
         var unnotified: Set<Observed> = []
-        /// The changes of the value in those commits, for the streams that were
-        /// listening when each was committed.
         var unannounced: [Announcement] = []
-        /// The changes of the file's problem in those commits, likewise.
         var unannouncedProblems: [ProblemAnnouncement] = []
     }
 
-    /// What reading a hand-edited file found, as far as comparing it with the
-    /// last reading goes.
     enum FileRead: Equatable {
         case missing
         case bytes([UInt8])
-        /// Never equal to the last reading: a read that failed is tried again.
         case unreadable
     }
 
-    /// A change of the value, and the streams to tell of it.
     struct Announcement {
         let change: SettingsChange<Value>
         let listeners: [AsyncStream<SettingsChange<Value>>.Continuation]
     }
 
-    /// A change of the file's problem, and the streams to tell of it.
     struct ProblemAnnouncement {
         let change: SettingsProblemChange
         let listeners: [AsyncStream<SettingsProblemChange>.Continuation]
     }
 
-    /// The streams of ``changes(buffering:)`` and ``problems(buffering:)`` that
-    /// have not ended.
     struct Listeners {
         var next: UInt64 = 0
         var continuations: [UInt64: AsyncStream<SettingsChange<Value>>.Continuation] = [:]
         var problemContinuations: [UInt64: AsyncStream<SettingsProblemChange>.Continuation] = [:]
     }
 
-    /// The observable properties, for notifying only what changed.
     enum Observed: Hashable {
         case value, issues, source, problem
     }
@@ -249,29 +227,16 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
     public let format: Format
     public let unknownKeys: UnknownKeysOnSave
     let file: AtomicFile
-    /// The cross-process lock, held for the store's lifetime.
     private let lock: FileLock?
     private let decodeOptions: DecodeOptions
     let editing: HandEditedOptions
     let current: Mutex<Current>
-    // Serialises updates end to end — validate, write, commit — without
-    // holding `current`'s lock across the write, so reads never wait on I/O.
-    // Observers are told after it is released (`notifyObservers`), so one
-    // that reacts by updating or reloading does not re-enter it.
     let writing = Mutex(())
     let listeners = Mutex(Listeners())
-    // Keeps what the streams are told in the order it was committed: taken
-    // before the changes are, held while they are yielded. A stream's yield
-    // never calls back into the store, so no observer can re-enter it.
     private let announcing = Mutex(())
     private let registrar = ObservationRegistrar()
-    /// A test seam: run between a reload's read of the file and its
-    /// publication, to put another writer exactly there.
     let betweenReloadAndPublish = Mutex<(@Sendable () -> Void)?>(nil)
-    /// How long a lock is polled for, between tries, by a caller that blocks.
     static var blockingPollInterval: Duration { .milliseconds(25) }
-    /// What ``blockingUpdate(waitingUpTo:_:)`` measures and paces its wait
-    /// with: real time. A test seam.
     let blockingWait = Mutex(BlockingClock.real)
 
     /// Opens the settings at `path`. Never fails because of what is in the
@@ -353,22 +318,14 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         self.unknownKeys = unknownKeys
         self.editing = handEdited
         var decodeOptions = format == .handEdited ? DecodeOptions.lenient : DecodeOptions(mode: .lenient)
-        // The dialect of a file a person edits is one thing, written in one
-        // place (``HandEditedOptions``); an app-owned file is strict JSON.
         if format == .handEdited { decodeOptions.parse = handEdited.parseOptions }
         self.decodeOptions = decodeOptions
-        // A hand-edited file has one generation and no envelope: the person's
-        // own text, replaced by a single rename. A previous generation would
-        // move their file aside first, and for the instant between the two
-        // renames a reader (the command-line tool) would find no file.
         self.file = AtomicFile(
             fileSystem: fileSystem,
             options: .init(envelope: format == .appOwned, keepPrevious: format == .appOwned, newFileMode: 0o600)
         )
 
         if format == .handEdited {
-            // Whatever the file holds, the store opens: a file that cannot be
-            // used is reported, never moved or rewritten.
             let loaded = Self.loadHandEdited(
                 path: path, schema: schema, file: file, options: decodeOptions, defaults: defaults, header: handEdited.fileHeader)
             current = Mutex(Self.state(from: loaded, over: nil, unknownKeys: unknownKeys))
@@ -383,16 +340,9 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         ))
         Self.report(loaded, path: path)
 
-        // Migrated, an app-owned file is brought up to date now: the old form
-        // does not linger, and survives as `.previous`. A repair alone is not
-        // written back: the value it replaced may be a newer build's, and the
-        // file keeps it until the app changes that field.
         if loaded.source == .file || loaded.source == .previousGeneration, Self.isMigrated(loaded) {
             do throws(StoreError) {
                 if let legacy = loaded.legacyBytes {
-                    // Kept beside it first, durably: the plain file is the way
-                    // back to the release that wrote it. It is then replaced,
-                    // not demoted, since a previous generation must be enveloped.
                     try AtomicFile(fileSystem: fileSystem, options: .init(envelope: false, newFileMode: 0o600))
                         .write(legacy, to: path + ".legacy")
                 }
@@ -408,10 +358,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         }
     }
 
-    /// Refuses a file header the store could not honour: a key that is a
-    /// setting (the header would overwrite what the schema writes, and the
-    /// read would ignore a setting), or a schema that rejects unknown keys
-    /// (the file's header would fail every read).
     private static func check(_ header: SettingsFileHeader, against schema: Schema<Value>, path: String) throws(StoreError) {
         guard !header.members.isEmpty, case .object(let node) = schema.node else { return }
         var claimed: Set<String> = []
@@ -433,7 +379,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
     }
 
     deinit {
-        // A stream of changes ends with the store, after what it still holds.
         let (ending, endingProblems) = listeners.withLock { listeners in
             defer {
                 listeners.continuations = [:]
@@ -444,8 +389,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         for continuation in ending { continuation.finish() }
         for continuation in endingProblems { continuation.finish() }
     }
-
-    // MARK: Reading
 
     /// The settings. Observable.
     public var value: Value {
@@ -570,8 +513,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         }
         return stream
     }
-
-    // MARK: Updating
 
     /// Changes the settings: validated, written, then published.
     ///
@@ -712,8 +653,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         return try commit(new, carrying: document, repaired: repaired, source: source)
     }
 
-    /// The update of a hand-edited file, with the cross-process lock held:
-    /// read the file as it stands, make the change to what it holds, write.
     private func updateHandEdited(_ change: (inout Value) throws -> Void, source: String?) throws -> Value {
         let state = refresh()
         if let problem = state.problem {
@@ -729,7 +668,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         return try commit(new, carrying: state.document, repaired: state.repaired, source: source)
     }
 
-    /// Validates `new`, writes it, and publishes it: the end of every update.
     private func commit(_ new: Value, carrying document: JSONValue?, repaired: [RepairedField], source: String?) throws -> Value {
         let problems = schema.validate(new)
         guard problems.isEmpty else {
@@ -742,8 +680,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         do throws(StoreError) {
             written = try write(new, carrying: document, repaired: repaired)
         } catch where error.kind == .durabilityUnknown {
-            // The file holds the new value, so memory must too: the next
-            // launch reads it unless the power fails first.
             let json = encoded(new, carrying: document, repaired: repaired)
             publish(committed(new, Written(json: json.json, repaired: json.repaired, bytes: bytes(for: json.json))), cause: .update, source: source)
             Ambient.record(Event("settings.save_failed", level: .error, label: path, fields: [
@@ -761,7 +697,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         return new
     }
 
-    /// The state after `new` was written as `written`.
     func committed(_ new: Value, _ written: Written) -> Current {
         Current(
             value: new, issues: [], source: .file, document: unknownKeys == .keep ? written.json : nil, repaired: written.repaired,
@@ -769,11 +704,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         )
     }
 
-    // MARK: Locking a hand-edited file
-
-    /// Takes the lock on `<path>.lock` if it is free; `nil` if the store holds
-    /// it for its whole life (``Options/crossProcessLock``), which excludes
-    /// the other writers already.
     func lockWithoutWaiting() throws(UpdateError) -> FileLock? {
         guard lock == nil else { return nil }
         guard let candidate = try tryLock() else {
@@ -783,8 +713,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         return candidate
     }
 
-    /// One try at the lock on `<path>.lock`: the lock if it was free, `nil` if
-    /// another holds it.
     func tryLock() throws(UpdateError) -> FileLock? {
         let candidate = FileLock(path: path + ".lock", fileSystem: file.fileSystem)
         do throws(StoreError) {
@@ -794,17 +722,12 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         }
     }
 
-    /// ``lockWithoutWaiting()``, trying again every ``blockingPollInterval``
-    /// for up to `timeout`, on the thread. Real time, for the reason
-    /// `BlockingClock` gives.
     func lockBlocking(waitingUpTo timeout: Duration) throws -> FileLock? {
         guard lock == nil else { return nil }
         let clock = blockingWait.withLock { $0 }
         let started = clock.now()
         var held: FileLock?
         let taken = try pollUntil(timeout: timeout, every: Self.blockingPollInterval, clock: clock) { () throws -> Bool in
-            // Cancellation is cancellation, not a reason the lock was busy; and a
-            // task that was cancelled does not go on to write.
             if Task.isCancelled { throw CancellationError() }
             held = try tryLock()
             return held != nil
@@ -831,7 +754,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
             case .failed(let failure):
                 throw UpdateError.storage(failure)
             case .rejected(let rejection) where rejection.isCancellation:
-                // Cancellation is cancellation, not a reason the lock was busy.
                 throw CancellationError()
             case .rejected:
                 recordBusy(waited: timeout)
@@ -841,9 +763,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         return candidate
     }
 
-    /// Lets go of the lock an update took. A failure to unlock does not change
-    /// the update's outcome, and the descriptor is closed either way, which
-    /// the system takes as letting go.
     func release(_ held: FileLock?) {
         do throws(StoreError) {
             try held?.release()
@@ -853,8 +772,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
             ]))
         }
     }
-
-    // MARK: Reloading
 
     /// Reads the file again, for one edited outside the app. Changes are
     /// published like an update's.
@@ -890,9 +807,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         }
     }
 
-    /// Reads the hand-edited file and, unless it is what the store last saw,
-    /// publishes what it holds. Returns the state after. Called under
-    /// `writing`, for the reason ``reload()`` gives.
     func refresh() -> Current {
         guard let defaults = schema.decode(JSONValue.object([:]), options: .lenient).value else {
             preconditionFailure("unreachable: checked when the store opened")
@@ -913,59 +827,37 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         return next
     }
 
-    // MARK: Internals
-
     struct Loaded {
         let value: Value
         let issues: [Issue]
         let source: Source
-        /// The parsed file the value came from, if there was one and its
-        /// keys can be carried (see `carried`).
         let document: JSONValue?
-        /// The fields that were repaired, with what the file held.
         var repaired: [RepairedField] = []
-        /// The file's bytes, when it was plain JSON from before the store
-        /// (an app-owned file with no envelope that the schema reads).
         var legacyBytes: [UInt8]?
-        /// Why a hand-edited file could not be used. Then `value` is the
-        /// defaults, and a store that holds a good value keeps it instead.
         var problem: SettingsFileProblem?
-        /// What reading a hand-edited file found.
         var read: FileRead?
     }
 
-    /// What a write put in the file, and the fields it still carries.
     struct Written {
         let json: JSONValue
         let repaired: [RepairedField]
         let bytes: [UInt8]
     }
 
-    /// Whether `loaded` came from an older form than the one this store
-    /// writes: migrated by the schema, or a plain file from before the store.
     static func isMigrated(_ loaded: Loaded) -> Bool {
         loaded.legacyBytes != nil || loaded.issues.contains { $0.code == .migrated }
     }
 
-    /// The fields the load repaired, whose file values writes carry. None for
-    /// a migrated document, for the reason `carried` gives.
     static func repairs(_ loaded: Loaded) -> [RepairedField] {
         guard !isMigrated(loaded) else { return [] }
         return loaded.repaired
     }
 
-    /// The document whose undeclared keys a write should carry. A migrated
-    /// document carries none: what the schema does not declare there is
-    /// what the migration left behind, not something a newer build added.
     static func carried(_ loaded: Loaded, _ unknownKeys: UnknownKeysOnSave) -> JSONValue? {
         guard unknownKeys == .keep, !isMigrated(loaded) else { return nil }
         return loaded.document
     }
 
-    /// Writes `value`, with the keys of `document` that the schema does not
-    /// declare put back, and the file's values of the `repaired` fields the
-    /// app has not changed. Returns what was written and the repaired fields
-    /// still carried.
     @discardableResult
     func write(
         _ value: Value, carrying document: JSONValue?, repaired: [RepairedField], options: AtomicFile.Options? = nil
@@ -976,7 +868,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         return Written(json: written.json, repaired: written.repaired, bytes: bytes)
     }
 
-    /// The document a write of `value` puts in the file.
     func encoded(
         _ value: Value, carrying document: JSONValue?, repaired: [RepairedField]
     ) -> (json: JSONValue, repaired: [RepairedField]) {
@@ -986,12 +877,7 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         return RepairedField.restoring(repaired, into: json, full: schema.encode(value, style: .init(.full, includeSecrets: true)))
     }
 
-    /// Commits `next` as the current value. Called under `writing`, so
-    /// commits happen in the order updates and reloads were serialised; what
-    /// changed is remembered for ``notifyObservers()``.
     func publish(_ next: Current, cause: SettingsChange<Value>.Cause, source: String? = nil) {
-        // Who is listening when the value changes, not when it is announced:
-        // a stream hears of what was committed after it began, no earlier.
         let (listening, listeningToProblems) = listeners.withLock {
             (Array($0.continuations.values), Array($0.problemContinuations.values))
         }
@@ -1011,8 +897,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
             if current.problem != next.problem {
                 changed.insert(.problem)
                 if !listeningToProblems.isEmpty {
-                    // An update only commits over a file that could be used, so the
-                    // problem changes with what a read of the file found, or a reset.
                     let how: SettingsProblemChange.Cause = cause == .reset ? .reset : .reload
                     unannouncedProblems.append(ProblemAnnouncement(
                         change: SettingsProblemChange(old: current.problem, new: next.problem, cause: how),
@@ -1026,10 +910,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         }
     }
 
-    /// Tells observers what changed since they were last told, outside every
-    /// lock: an observer may read, update or reload the store. Each change is
-    /// told once, by whichever call gets here first after committing it; by
-    /// then the value it reads is the latest committed, never an older one.
     func notifyObservers() {
         let (changed, dropped) = announcing.withLock { _ -> (Set<Observed>, Int) in
             let (changed, announcements, problems) = current.withLock { current in
@@ -1073,8 +953,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         if format == .appOwned, let legacy = try legacy(path: path, schema: schema, fileSystem: file.fileSystem, options: options) {
             return legacy
         }
-        // A document from a newer app version is intact, not corrupt: it must
-        // not be quarantined or fallen back over.
         let isNewer: ([UInt8]) -> Bool = { bytes in
             schema.decodeReporting(bytes, options: options).errors.contains { $0.code == .versionTooNew }
         }
@@ -1091,8 +969,6 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         }
         let decoded = schema.decodeReporting(contents.bytes, options: options)
         if let value = decoded.value {
-            // A newer document the schema could read (its unknown keys
-            // preserved) is still the newer app's: read-only.
             if let newer = decoded.issues.first(where: { $0.code == .versionTooNew }) {
                 return Loaded(value: value, issues: decoded.issues, source: .newerFormat(version: newer.foundVersion), document: nil)
             }
@@ -1108,14 +984,9 @@ public final class SettingsStore<Value: Sendable & Equatable>: Sendable, Observa
         return Loaded(value: defaults, issues: decoded.issues, source: .newerFormat(version: newer?.foundVersion), document: nil)
     }
 
-    /// The settings at `path`, if it is plain JSON from before the store: an
-    /// app adopting it keeps the file its earlier releases wrote, rather than
-    /// see it quarantined as corrupt for want of an envelope. Read through
-    /// the same schema; a file it does not read is left to the usual path.
     private static func legacy(
         path: String, schema: Schema<Value>, fileSystem: any FileSystem, options: DecodeOptions
     ) throws(StoreError) -> Loaded? {
-        // Without an envelope and without validation, a read never quarantines.
         guard let raw = try AtomicFile(fileSystem: fileSystem, options: .init(envelope: false)).read(path)?.bytes,
               !raw.starts(with: Array("STAF".utf8)) else { return nil }
         let decoded = schema.decodeReporting(raw, options: options)
@@ -1169,7 +1040,6 @@ extension SettingsStore.Source {
 }
 
 extension Issue {
-    /// The version a `version_too_new` issue found, if it says.
     var foundVersion: Int? {
         (parameters["version"]?.number?.lexeme).flatMap { Int($0) }
     }

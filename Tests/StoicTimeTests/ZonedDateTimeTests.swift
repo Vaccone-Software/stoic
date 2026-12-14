@@ -6,8 +6,6 @@ import Testing
 
 @Suite("Zoned date-times")
 struct ZonedDateTimeTests {
-    // MARK: Resolution
-
     @Test func anOrdinaryLocalTimeResolvesExactly() async throws {
         let start = try await onTestTime {
             try ZonedDateTime(Zones.date(2027, 3, 14), Zones.time(9, 0), in: Zones.newYork)
@@ -19,8 +17,6 @@ struct ZonedDateTimeTests {
         #expect(start.description == "2027-03-14T09:00:00-04:00[America/New_York]")
     }
 
-    /// 02:30 on 14 March 2027 does not exist in New York: the clocks go from
-    /// 01:59:59 EST to 03:00:00 EDT.
     @Test(.failureMode("design/26", "a local time falls in a gap"))
     func aLocalTimeInAGapIsResolvedByThePolicyAndSaysSo() async throws {
         let events = RecordingInstrumentation()
@@ -42,7 +38,6 @@ struct ZonedDateTimeTests {
             #expect(throws: TimeError.inGap(night, Zones.newYork)) {
                 try ZonedDateTime(night, in: Zones.newYork, resolving: .reject)
             }
-            // The edges: 02:00 is in the gap, 03:00 is not.
             #expect(try ZonedDateTime(Zones.local(2027, 3, 14, 2, 0), in: Zones.newYork).resolution == .gap(shiftedBy: .seconds(3600)))
             #expect(try ZonedDateTime(Zones.local(2027, 3, 14, 3, 0), in: Zones.newYork).resolution == .exact)
             #expect(try ZonedDateTime(Zones.local(2027, 3, 14, 1, 59), in: Zones.newYork).resolution == .exact)
@@ -54,8 +49,6 @@ struct ZonedDateTimeTests {
         #expect(gaps.first?.level == .info)
     }
 
-    /// 01:30 on 7 November 2027 happens twice in New York: once in EDT,
-    /// then again an hour later in EST.
     @Test(.failureMode("design/26", "a local time falls in an overlap"))
     func aLocalTimeInAnOverlapIsResolvedByThePolicyAndSaysSo() async throws {
         let events = RecordingInstrumentation()
@@ -77,7 +70,6 @@ struct ZonedDateTimeTests {
             #expect(throws: TimeError.inOverlap(night, Zones.newYork)) {
                 try ZonedDateTime(night, in: Zones.newYork, resolving: .reject)
             }
-            // Seen from the instants, each is that local time and says which.
             #expect(try later.moment.in(Zones.newYork).resolution == .overlap(chose: .later))
             #expect(try compatible.moment.in(Zones.newYork).resolution == .overlap(chose: .earlier))
         }
@@ -104,19 +96,12 @@ struct ZonedDateTimeTests {
             }
             #expect(throws: TimeError.unknownZone(unknown)) { try Moment.now.in(unknown) }
             #expect(throws: TimeError.unknownZone(unknown)) { try PlainDate.today(in: unknown) }
-            // A value read from text names it without asking the rules; using
-            // it asks them.
             let read = try ZonedDateTime(parsing: "2027-03-14T09:00:00+01:00[Mars/Olympus_Mons]")
             #expect(throws: TimeError.unknownZone(unknown)) { try read.isStale() }
             #expect(throws: TimeError.unknownZone(unknown)) { try read.refreshed() }
         }
     }
 
-    // MARK: Rule changes
-
-    /// New York's rules change in a release `2026b`: no daylight saving in
-    /// 2027. A June event resolved under `2026a` was 09:00 EDT, 13:00Z; it is
-    /// now 09:00 EST, 14:00Z.
     @Test(.failureMode("design/26", "the zone's rules change for a future zoned value"))
     func aRuleChangeMakesAFutureValueStaleAndRefreshingKeepsItsLocalTime() async throws {
         let rules = Zones.rules()
@@ -143,21 +128,16 @@ struct ZonedDateTimeTests {
         let clock = TestClock()
         try await onTestTime(rules, clock: clock) {
             let event = try ZonedDateTime(Zones.date(2027, 6, 1), Zones.time(9, 0), in: Zones.newYork)
-            // The event happens, and time moves past it.
             clock.jumpWallClock(to: Zones.moment("2027-07-01T00:00:00Z"))
             abolishDaylightSaving2027(rules)
             #expect(try !event.isStale(), "past values are final")
             let refreshed = try event.refreshed()
             #expect(refreshed == event && refreshed.resolution == event.resolution)
             #expect(refreshed.moment == Zones.moment("2027-06-01T13:00:00Z"), "it happened at the instant it was resolved to")
-            // At the very instant, it is final too.
             #expect(try !event.isStale(now: event.moment))
         }
     }
 
-    /// Release `2026c` starts New York's 2027 daylight saving on 4 April at
-    /// 02:00 instead of 14 March: an event stored for 02:30 on 4 April now
-    /// falls in the gap.
     @Test(.failureMode("design/26", "a rule change moves a stored local time into a gap"))
     func aRuleChangeThatMovesAStoredTimeIntoAGapIsResolvedByThePolicy() async throws {
         let rules = Zones.rules()
@@ -186,9 +166,6 @@ struct ZonedDateTimeTests {
         #expect(events.events(named: "time.resolved_in_gap").count == 1)
     }
 
-    /// Staleness re-resolves by the policy a value was made with: the later
-    /// 01:30 of an overlap is not stale for not being the compatible one, and
-    /// a value read from text is stale only if no policy gives its instant.
     @Test func stalenessFollowsThePolicyThatMadeTheValue() async throws {
         try await onTestTime {
             let second = try ZonedDateTime(Zones.local(2027, 11, 7, 1, 30), in: Zones.newYork, resolving: .later)
@@ -201,11 +178,6 @@ struct ZonedDateTimeTests {
         }
     }
 
-    /// Release `2026d` (made up) falls back two hours on 7 November 2027, from
-    /// EDT to -06:00: 01:30 is still shown twice, but its second showing is
-    /// an hour later. A value that took the second 01:30 is stale, and
-    /// refreshing it takes the second one again: the policy it was made with,
-    /// not the default's first.
     @Test(.failureMode("design/26", "a rule change keeps a stored local time in an overlap"))
     func refreshingKeepsTheOccurrenceTheValueWasMadeWith() async throws {
         let rules = Zones.rules()
@@ -222,24 +194,18 @@ struct ZonedDateTimeTests {
             #expect(refreshed.moment == Zones.moment("2027-11-07T07:30:00Z"))
             #expect(try !refreshed.isStale())
             #expect(try first.refreshed() == first, "the first 01:30 did not move")
-            // A policy given is still obeyed.
             let overridden = try second.refreshed(resolving: .earlier)
             #expect(overridden.resolution == .overlap(chose: .earlier) && overridden.moment == first.moment)
-            // A value read from text has no policy of its own: the default's.
             let read = try ZonedDateTime(parsing: second.description)
             #expect(try read.refreshed().resolution == .overlap(chose: .earlier))
         }
     }
 
-    /// Until it is refreshed, a stale value sorts by the instant it was
-    /// resolved to; its local time and zone, which are what is shown, are
-    /// still right.
     @Test(.failureMode("design/26", "a stale value is sorted before it is refreshed"))
     func aStaleValueSortsByItsOldInstantAndStillShowsTheRightTime() async throws {
         let rules = Zones.rules()
         try await onTestTime(rules) {
             let nineInNewYork = try ZonedDateTime(Zones.date(2027, 6, 1), Zones.time(9, 0), in: Zones.newYork)
-            // 13:30Z: between 09:00 EDT (13:00Z) and 09:00 EST (14:00Z).
             let elsewhere = try ZonedDateTime(Zones.date(2027, 6, 1), Zones.time(19, 0), in: Zones.kolkata)
             #expect(elsewhere.moment == Zones.moment("2027-06-01T13:30:00Z"))
 
@@ -253,10 +219,6 @@ struct ZonedDateTimeTests {
         }
     }
 
-    // MARK: Text
-
-    /// The text names New York with an offset of -04:00 for a day in
-    /// January, when New York is at -05:00: written under other rules.
     @Test(.failureMode("design/26", "a zoned value's text has an offset its zone does not give"))
     func textWithAnOffsetItsZoneDoesNotGiveDecodesStale() async throws {
         try await onTestTime {
@@ -301,11 +263,6 @@ struct ZonedDateTimeTests {
         }
     }
 
-    // MARK: Properties
-
-    /// In a zone with one fixed offset there are no gaps or overlaps:
-    /// resolving a local time and reading the instant back is the identity,
-    /// both ways, and every value's text reads back as itself.
     @Test func fixedOffsetZonesResolveAndReadBackAsTheIdentity() async throws {
         var random = RandomSource.seeded(9557).generator()
         try await onTestTime {
@@ -331,9 +288,6 @@ struct ZonedDateTimeTests {
         }
     }
 
-    /// In New York, every instant read as a local time and resolved back by
-    /// the policy that matches it gives the same instant, across both
-    /// transitions of 2027.
     @Test func instantsReadInAZoneResolveBackToThemselves() async throws {
         try await onTestTime {
             var instant = Zones.moment("2027-03-13T00:00:00Z")
@@ -348,10 +302,6 @@ struct ZonedDateTimeTests {
     }
 }
 
-/// Release `2026b`: New York keeps standard time through 2027.
-/// Release `2026d` (made up): New York falls back two hours on 7 November
-/// 2027, from -04:00 to -06:00 at 06:00Z, so local 00:00 to 02:00 is shown
-/// twice; the second 01:30 is 07:30Z, not 06:30Z.
 func deepenFallBack2027(_ rules: ScriptedZoneRules) {
     rules.version = "2026d"
     rules.define(

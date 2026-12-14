@@ -3,13 +3,8 @@ import Foundation
 import StoicLintCore
 import Testing
 
-/// Properties every rule must have, checked over all of them, so a new rule
-/// cannot ship without an example, a suggestion, a working suppression and
-/// its row in design/13.
 @Suite("Every rule")
 struct RuleCatalogTests {
-    /// The smallest snippet that earns each rule, and nothing else. A rule
-    /// added to `RuleID` without one here fails ``everyRuleHasAnExample()``.
     static let examples: [RuleID: String] = [
         .blockingInAsync: "func f() async {\n    semaphore.wait()\n}\n",
         .uncheckedSendable: "final class Box: @unchecked Sendable {}\n",
@@ -41,9 +36,6 @@ struct RuleCatalogTests {
         .allowWithoutReason: "// stoic:allow(force-try)\nlet x = 1\n",
     ]
 
-    /// Rules a single file can earn. `unrecorded-suppression` is decided
-    /// across a run against a baseline, and is tested in
-    /// `SuppressionBudgetTests`.
     static let sourceRules = RuleID.allCases.filter { $0 != .unrecordedSuppression }
 
     static let designDocument = URL(filePath: #filePath)
@@ -75,7 +67,6 @@ struct RuleCatalogTests {
     func everyRuleCanBeJustifiedAboveTheStatement(_ rule: RuleID) throws {
         let source = try #require(Self.examples[rule])
         let finding = try #require(findings(in: source).first)
-        // Put the justification alone on the line above the finding.
         var lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         let indent = String(lines[finding.line - 1].prefix { $0 == " " })
         lines.insert("\(indent)// stoic:allow(\(rule.shortName)): the catalog test says so", at: finding.line - 1)
@@ -120,8 +111,6 @@ struct RuleCatalogTests {
 
     @Test(arguments: Self.sourceRules)
     func theExampleIsLintedTheSameWayTwice(_ rule: RuleID) throws {
-        // Rules carry state across a walk (scope stacks); a fresh linter per
-        // file must give the same answer every time.
         let source = try #require(Self.examples[rule])
         #expect(findings(in: source) == findings(in: source))
     }

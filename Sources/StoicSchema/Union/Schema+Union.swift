@@ -118,8 +118,6 @@ extension Schema {
                 }
                 guard let index = lookup[ExactKey(tag)] else {
                     if let unknown {
-                        // The shape of what follows is unknown, so none of it
-                        // is read: it is handed over as it came.
                         state.report(
                             .unknownCase, severity: .warning, parameters: ["fallback": .string(unknown.name)],
                             expected: tagExpectation, actual: tagJSON.briefDescription,
@@ -179,8 +177,6 @@ extension Schema {
     }
 }
 
-/// Decodes a case whose payload sits under the value key: the object may
-/// hold the discriminator and the value key and nothing else.
 private func decodeKeyed<Root: Sendable>(
     _ entry: Case<Root>,
     object: JSONObject,
@@ -213,7 +209,6 @@ private func decodeKeyed<Root: Sendable>(
 }
 
 extension ExactKey {
-    /// Whether this key is the same string as `other`, by scalars.
     func isEqual(to other: String) -> Bool {
         self == ExactKey(other)
     }

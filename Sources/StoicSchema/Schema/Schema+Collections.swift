@@ -46,8 +46,6 @@ extension Schema {
                     }
                     state.pop()
                 }
-                // Check the array's own rules even if an element failed, so
-                // the caller sees the whole list of problems at once.
                 let satisfied = state.apply(constraints, to: json)
                 return failed || !satisfied ? nil : values
             },
@@ -148,8 +146,6 @@ extension Schema {
                 var failed = false
                 for member in object {
                     if let first = spelledFirst[member.key] {
-                        // Distinct in JSON, one key to Swift: refuse rather than
-                        // let the later entry replace the earlier.
                         state.report(
                             .duplicateKey, path: state.path.appending(key: member.key),
                             sourcePath: state.inputPath.appending(key: member.key), target: .key,

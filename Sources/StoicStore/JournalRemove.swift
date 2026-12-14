@@ -1,15 +1,6 @@
 internal import Stoic
 internal import Synchronization
 
-/// The journals this process has open, so that a removal can refuse one.
-///
-/// A journal is identified by the path it was opened with and the file
-/// system it was opened through (by object identity, when the file system is a
-/// class: `PosixFileSystem` and `SimulatedFileSystem` are; a file system that
-/// is a value type has no identity, and all of them share one). It is a
-/// best effort, as the removal's documentation says: a second spelling of the
-/// same path, or a second `PosixFileSystem()` instance over the same disk, is
-/// a different key, and what catches those is the cross-process lock.
 struct JournalIdentity: Hashable, Sendable {
     let system: ObjectIdentifier?
     let path: String
@@ -20,8 +11,6 @@ struct JournalIdentity: Hashable, Sendable {
     }
 }
 
-/// One open journal's entry in the registry, released by `close()` or, failing
-/// that, when the journal goes.
 final class JournalRegistration: Sendable {
     private static let table = Mutex<[JournalIdentity: Int]>([:])
 
@@ -111,8 +100,6 @@ extension Journal {
         }
         guard !family.isEmpty else { return 0 }
 
-        // The lock a writer with `crossProcessLock` holds, taken so that
-        // none opens while the files go, and held until the last is gone.
         let lock = FileLock(path: path + ".lock", fileSystem: fileSystem)
         var holding = false
         do throws(StoreError) {
@@ -121,11 +108,8 @@ extension Journal {
                 throw StoreError(kind: .busy, operation: "remove", path: path + ".lock", detail: "another process holds the journal")
             }
         } catch where error.kind == .unsupported {
-            // No advisory locks here: neither `open` nor this can use one.
         }
 
-        // Taking the lock made its file if there was none: that one goes too,
-        // last, and is not counted among what was removed.
         let lockName = StorePath.name(of: path) + ".lock"
         let doomed = holding && !family.contains(lockName) ? family + [lockName] : family
         let existing = Set(family)
@@ -136,7 +120,6 @@ extension Journal {
                     try fileSystem.remove(StorePath.join(directory, name))
                     if existing.contains(name) { removed += 1 }
                 } catch where error.kind == .notFound {
-                    // Already gone: another call, or the file system, got there first.
                 }
             }
             try fileSystem.syncDirectory(directory)
@@ -144,7 +127,6 @@ extension Journal {
             if holding { releaseQuietly(lock) }
             throw error
         }
-        // The files are gone: a lock that will not unlock is not a failed removal.
         if holding { releaseQuietly(lock) }
         StoreEvents.record(Event("store.journal_removed", level: .notice, fields: [
             .init("path", .string(path)), .init("files", .int(removed)),
@@ -152,26 +134,18 @@ extension Journal {
         return removed
     }
 
-    /// Lets go of the lock, and says nothing if that fails: either the removal's
-    /// own outcome is what is being reported, or the files are already gone, and
-    /// the descriptor the lock's deinit closes drops the lock all the same.
     private static func releaseQuietly(_ lock: FileLock) {
         _ = Result { () throws(StoreError) in try lock.release() }
     }
 }
 
-/// Which names in a directory belong to the journal called `name`.
 enum JournalFamily {
-    /// What follows a journal's own name on a file the journal keeps, and the
-    /// order they go in: the log first, then the snapshot and what it
-    /// accumulates, the tombstone, the log's damaged copies, the lock last.
     private enum Role: Int, Comparable {
         case log, snapshot, tombstone, damagedLog, lock
 
         static func < (lhs: Role, rhs: Role) -> Bool { lhs.rawValue < rhs.rawValue }
     }
 
-    /// The names in `directory` that are the journal's, in the order to remove them.
     static func members(of name: String, in directory: [String]) -> [String] {
         var found: [(role: Role, name: String)] = []
         for candidate in directory where candidate.hasPrefix(name) {
@@ -180,14 +154,12 @@ enum JournalFamily {
         return found.sorted { ($0.role, $0.name) < ($1.role, $1.name) }.map(\.name)
     }
 
-    /// `rest` is what follows the journal's name: `""` for the log itself.
     private static func role(of rest: Substring) -> Role? {
         if rest.isEmpty { return .log }
         if rest == ".lock" { return .lock }
         if let damaged = strip(rest, ".corrupt-"), isCorruptCopy(damaged) { return .damagedLog }
         for (suffix, role) in [(".snapshot-lost", Role.tombstone), (".snapshot", .snapshot)] {
             guard let after = strip(rest, suffix) else { continue }
-            // The file itself, or the temporary `AtomicFile` writes it through.
             if after.isEmpty || after == ".tmp" { return role }
             if let damaged = strip(after, ".corrupt-"), isCorruptCopy(damaged) { return role }
         }
@@ -198,7 +170,6 @@ enum JournalFamily {
         text.hasPrefix(prefix) ? text.dropFirst(prefix.count) : nil
     }
 
-    /// `N` or `N.tmp`, N being digits: a quarantined copy and its temporary.
     private static func isCorruptCopy(_ rest: Substring) -> Bool {
         let digits = rest.hasSuffix(".tmp") ? rest.dropLast(4) : rest
         return !digits.isEmpty && digits.allSatisfy { $0.isASCII && $0.isNumber }

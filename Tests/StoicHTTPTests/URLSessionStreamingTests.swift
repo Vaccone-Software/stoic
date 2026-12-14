@@ -1,6 +1,5 @@
 import Foundation
 #if canImport(FoundationNetworking)
-// URLSession and URLProtocol live here on Linux.
 import FoundationNetworking
 #endif
 @testable import StoicHTTP
@@ -8,15 +7,6 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// The real transport's streaming. Most of it runs on a real `URLSession`
-/// with a `URLProtocol` stub for a server (its table is in
-/// `URLSessionTransportTests.swift`, and these tests are in that suite, which
-/// is serialized because the stub's book is shared). What the stub cannot
-/// say, because it hands the session its bytes whatever the session decides
-/// about reading (whether a transport that stops reading really makes the
-/// server wait, and what a connection that dies mid-body leaves a reader),
-/// is said over a real TCP connection to a server on the loopback
-/// interface (`LoopbackServer`): nothing leaves the machine.
 extension URLSessionTransportTests {
     static func streamingTransport(
         bufferBytes: Int = 4 << 20, configure: (URLSessionConfiguration) -> Void = { _ in }
@@ -28,7 +18,6 @@ extension URLSessionTransportTests {
         return URLSessionTransport(configuration: configuration, streamBufferBytes: bufferBytes)
     }
 
-    /// A transport on the real network stack, for the loopback server.
     static func loopbackTransport(bufferBytes: Int = 4 << 20) -> URLSessionTransport {
         URLSessionTransport(configuration: .ephemeral, streamBufferBytes: bufferBytes)
     }
@@ -37,15 +26,8 @@ extension URLSessionTransportTests {
         HTTPRequest(method: .get, target: .url(server.url(path)))
     }
 
-    /// The byte at offset `offset` of the body the loopback tests serve: its
-    /// 64 KiB block number, so a reader can check order and completeness
-    /// without holding the body.
     static func blockByte(at offset: Int) -> UInt8 { UInt8(truncatingIfNeeded: offset / 65_536) }
 
-    /// Checks chunks against `blockByte(at:)`, in order: the first and last
-    /// byte of every chunk, and one in every 1,024 between (a debug build
-    /// cannot afford to look at all of 256 MiB, and a block that is wrong
-    /// anywhere is wrong at a sampled byte of a 64 KiB block).
     struct BlockChecker {
         private(set) var offset = 0
 
@@ -61,8 +43,6 @@ extension URLSessionTransportTests {
             offset += chunk.count
         }
     }
-
-    // MARK: Chunks
 
     @Test(.failureMode("design/19", "a body too large to hold is streamed"))
     func aBodyArrivesAsChunksNotAsOneBuffer() async throws {
@@ -90,14 +70,7 @@ extension URLSessionTransportTests {
         #expect(chunks == 0)
     }
 
-    // MARK: Backpressure
-
     @Test func aLaggingConsumerStillGetsEveryByteOnceAndInOrder() async throws {
-        // A consumer that waits while the stub hands over 8 MiB, whatever the transport does about it
-        // (suspend the task, on Apple platforms; nothing, on Linux): every byte arrives, once, in order.
-        // That the task is suspended, and the server made to wait, is `aSlowConsumerMakesTheServerWait`,
-        // on a real connection: a stub's delivery is too much at the mercy of the machine's load to
-        // say how full a buffer got.
         let transport = Self.streamingTransport(bufferBytes: 256 * 1024)
         let response = try await transport.stream(Self.request("/flood"), maxResponseBytes: 100 << 20)
         var iterator = response.body.makeAsyncIterator()
@@ -125,9 +98,6 @@ extension URLSessionTransportTests {
         let transport = Self.loopbackTransport(bufferBytes: buffer)
         let response = try await transport.stream(Self.loopbackRequest(server, "/model"), maxResponseBytes: total)
 
-        // The consumer takes one chunk and stops. The transport stops taking
-        // bytes once its buffer is full, the system stops reading at its own
-        // window, and the server's sends block.
         var iterator = response.body.makeAsyncIterator()
         var checker = BlockChecker()
         checker.check(try #require(try await iterator.next()))
@@ -141,13 +111,9 @@ extension URLSessionTransportTests {
             last = now
         }
         #expect(stable >= 6, "the server never stopped writing: \(last) bytes of \(total)")
-        // The buffer, and the system's window for the connection (11 to 13 MB
-        // on macOS 27; no API sets it): far less than the body.
         #expect(last < total / 2, "the server wrote \(last) bytes of \(total) to a reader that had stopped")
         #expect(transport.transfers.streams.peakBufferedBytes <= buffer, "the transport held more than its buffer")
 
-        // Reading on resumes the transfer, and every byte arrives in order, in
-        // chunks of at most 64 KiB, the transport never holding more than its buffer.
         while let chunk = try await iterator.next() {
             #expect(chunk.count <= 65_536)
             checker.check(chunk)
@@ -172,11 +138,6 @@ extension URLSessionTransportTests {
 
     @Test(.failureMode("design/19", "a streamed body trickles"))
     func aTrickleIsDeliveredAsItArrivesNotWhenAChunkFills() async throws {
-        // Each event is sent only once the reader has taken the one before: a
-        // transport that waited for a chunk to fill would never be sent the
-        // next, and the server gives up after ten seconds. A `Content-Type` is
-        // sent, as an event stream's server does: without one, URL loading
-        // holds the first 512 bytes to guess it.
         let received = ReaderProgress()
         let server = try LoopbackServer { connection in
             guard connection.writeHead(200, ["Content-Type": "text/event-stream"]) else { return }
@@ -207,7 +168,6 @@ extension URLSessionTransportTests {
     func aConnectionLostMidBodyIsThrownAfterTheBytesThatArrived() async throws {
         let server = try LoopbackServer { connection in
             guard connection.writeHead(200, ["Content-Length": "1000000"]) else { return }
-            // Promises a megabyte, sends 300 kB, and the connection is gone.
             for _ in 0..<5 { _ = connection.write([UInt8](repeating: 1, count: 60_000)) }
         }
         defer { server.stop() }
@@ -223,8 +183,6 @@ extension URLSessionTransportTests {
             #expect((error as? URLError)?.code == .networkConnectionLost, "got \(error)")
             #endif
         }
-        // What the system had read when it saw the connection die is what it hands over: it
-        // may have kept some of the 300 kB back, never more than was sent.
         #expect(delivered <= 300_000, "delivered \(delivered)")
         var again = 0
         for try await chunk in response.body { again += chunk.count }
@@ -248,15 +206,11 @@ extension URLSessionTransportTests {
         await eventually("the body never began") { server.bytesWritten > 1_000_000 }
         reading.cancel()
         await #expect(throws: CancellationError.self) { try await reading.value }
-        // The server's own sends find the connection closed.
         await eventually("the connection was never dropped") { server.peerGoneCount >= 1 }
-        // And cancelling the stream itself, which nothing is reading, does the same.
         let second = try await transport.stream(Self.loopbackRequest(server, "/endless"), maxResponseBytes: 1 << 30)
         second.body.cancel()
         await eventually("the second connection was never dropped") { server.peerGoneCount >= 2 }
     }
-
-    // MARK: Cancellation and limits, on the stub
 
     @Test(.failureMode("design/19", "a streamed response is abandoned unread"))
     func cancellingOrDroppingTheStreamCancelsTheDataTask() async throws {
@@ -373,9 +327,7 @@ extension URLSessionTransportTests {
     }
 
     @Test func aCallersConfigurationReachesTheSessionForStreamingToo() async throws {
-        // Lodestar's: wait for connectivity, and stay off expensive and constrained networks.
         let transport = Self.streamingTransport { configuration in
-            // swift-corelibs-foundation has these as get-only (or lacks them): Apple's session only.
             #if canImport(Darwin)
             configuration.waitsForConnectivity = true
             configuration.allowsExpensiveNetworkAccess = false
@@ -450,8 +402,6 @@ extension URLSessionTransportTests {
     }
 }
 
-/// How far a reader has got through a loopback server's events: the server's
-/// thread waits on it before sending the next.
 final class ReaderProgress: Sendable {
     private let taken = Mutex(-1)
 
@@ -459,8 +409,6 @@ final class ReaderProgress: Sendable {
         taken.withLock { $0 = max($0, index) }
     }
 
-    /// Blocks the calling thread until the reader has taken event `index`;
-    /// `false` after `timeout`.
     func wait(for index: Int, timeout: Duration) -> Bool {
         let clock = ContinuousClock()
         let end = clock.now.advanced(by: timeout)

@@ -61,8 +61,6 @@ public indirect enum SchemaNode: Sendable {
         }
     }
 
-    /// This node with `extra` constraints appended. Used by refined types,
-    /// whose constraints sit on top of their base's.
     func adding(_ extra: [Constraint]) -> SchemaNode {
         guard !extra.isEmpty else { return self }
         switch self {

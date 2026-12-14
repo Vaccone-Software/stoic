@@ -4,14 +4,11 @@ import StoicLintCore
 import StoicTesting
 import Testing
 
-/// The escape ratchet: a baseline records the findings `stoic:allow`
-/// suppressed, so a new suppression cannot appear without a baseline change.
 @Suite("Suppression budget")
 struct SuppressionBudgetTests {
     private let root = "/work"
     private let path = "/work/Sources/App/Store.swift"
 
-    /// Two justified escapes and nothing else.
     private let justified = """
         // stoic:allow(unchecked-sendable): every access goes through `lock`
         final class Box: @unchecked Sendable {}
@@ -72,7 +69,6 @@ struct SuppressionBudgetTests {
     }
 
     @Test func movingAnEscapeIsANewOneAndAStaleOne() {
-        // Same count, different place: the budget is per escape, not a number.
         let moved = """
             // stoic:allow(unchecked-sendable): every access goes through `lock`
             final class Box: @unchecked Sendable {}
@@ -100,7 +96,6 @@ struct SuppressionBudgetTests {
 
     @Test(.failureMode("design/13", "the baseline predates suppression records"))
     func aBaselineWithoutSuppressionsEnforcesNoBudget() throws {
-        // A version 1 baseline written before suppressions were recorded.
         let legacy = try Baseline.decode(Data(#"{ "entries": [], "version": 1 }"#.utf8))
         #expect(legacy.suppressions == nil)
         let outcome = lint(justified, baseline: legacy)
@@ -121,7 +116,6 @@ struct SuppressionBudgetTests {
     }
 
     @Test func theRatchetCannotBeAllowedAway() {
-        // The error is decided across the run, after every comment was read.
         let later =
             justified + "\n// stoic:allow(unrecorded-suppression): please\nlet more = try! load() // stoic:allow(force-try): fine\n"
         let outcome = lint(later, baseline: recorded(justified))
@@ -129,7 +123,6 @@ struct SuppressionBudgetTests {
     }
 
     @Test func aFindingAndAnEscapeOnOneLineAreTrackedApart() {
-        // The baselined finding stays a warning; the escape is its own entry.
         let source = "let x = try! load() // stoic:allow(force-try): bundled\nfunc f() {\n    try? save()\n}\n"
         let outcome = lint(source, baseline: recorded(source))
         #expect(outcome.exitCode == 0)
@@ -138,7 +131,6 @@ struct SuppressionBudgetTests {
     }
 
     @Test func aFindingOnALastLineWithoutANewlineKeepsItsIdentity() {
-        // Appending a line after it gives it a newline; that is not a change.
         let before = "func f() {}\nlet x = try! load()"
         let after = before + "\nlet y = 1\n"
         let baseline = recorded(before)

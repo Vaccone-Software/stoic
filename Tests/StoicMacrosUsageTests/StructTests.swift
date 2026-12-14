@@ -181,7 +181,6 @@ struct StructTests {
 
     @Test func versionsMigrationsAndPreservedKeysArePassedThrough() {
         expectEquivalent(Loose.schema, Loose.byHand, seeds: 0..<6)
-        // `unknownKeys:` together with a preserving property would be a
         let decoded = Loose.schema.decode(["v": 1, "title": "x", "future": [1, 2]])
         #expect(decoded.value?.name == "x")
         #expect(decoded.value?.extra["future"] == [1, 2])

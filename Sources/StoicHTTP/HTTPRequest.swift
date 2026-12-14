@@ -58,8 +58,6 @@ public struct HTTPRequest: Sendable, Hashable, CustomStringConvertible {
         method.isIdempotent || carriesIdempotencyKey
     }
 
-    /// Whether the request sends an `Idempotency-Key`: given as the
-    /// property, or already set as the header.
     var carriesIdempotencyKey: Bool {
         idempotencyKey != nil || headers.contains(HTTPRequest.idempotencyKeyHeader)
     }
@@ -85,8 +83,6 @@ public struct HTTPRequest: Sendable, Hashable, CustomStringConvertible {
         case .url(let url): "\(method) \(url.host ?? "")\(url.path)"
         }
     }
-
-    // MARK: Builders
 
     public static func get(_ path: String, query: [URLQueryItem] = [], headers: HTTPHeaders = [:]) -> HTTPRequest {
         HTTPRequest(method: .get, target: .path(path), query: query, headers: headers)

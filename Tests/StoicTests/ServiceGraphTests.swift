@@ -34,21 +34,17 @@ struct ServiceGraphTests {
         #expect(log.values == ["start database", "start sync", "body", "stop sync", "stop database"])
     }
 
-    /// A trap cannot be caught in-process, so the check runs in a child
-    /// process that must die on it.
     @Test(.failureMode("design/08", "a factory reads a service it did not declare")) func aFactoryReadingAnUndeclaredServiceIsAProgrammingError() async {
         await #expect(processExitsWith: .failure) {
             let database = ServiceKey<Database>("database")
             let sync = ServiceKey<Sync>("sync")
             do {
                 let graph = try ServiceGraph(label: "app") {
-                    // Reads `database` without `needs: [database.any]`.
                     Provide(sync) { services in Sync(database: services[database]) }
                     Provide(database) { _ in Database(name: "main") }
                 }
                 try await graph.run { _ in }
             } catch {
-                // Any other way out is a pass for the child, a failure for the test.
                 exit(0)
             }
         }
@@ -66,8 +62,6 @@ struct ServiceGraphTests {
     }
 
     @Test func independentServicesStartConcurrently() async throws {
-        // The starts sleep on a clock of their own: the graph's timers sleep
-        // on the ambient one, so only the starts' sleepers are counted here.
         let clock = TestClock()
         let gauge = SendableBox((current: 0, peak: 0))
         let a = ServiceKey<Int>("a"), b = ServiceKey<Int>("b"), c = ServiceKey<Int>("c")
@@ -89,8 +83,6 @@ struct ServiceGraphTests {
                 try await graph.run { _ in }
             }
         }
-        // Every start asleep at once; started one after another, there is
-        // never more than one.
         await clock.waitForSleepers(count: 3)
         #expect(gauge.value.current == 3)
         await clock.advance(by: .milliseconds(20))
@@ -213,8 +205,6 @@ struct ServiceGraphTests {
                 try await graph.run { _ in }
             }
         }
-        // The hung stop and its timeout (the starts' own timers, cancelled
-        // as each start finished, may not have left the clock yet).
         #expect(await eventually { clock.pendingDeadlines.contains { $0.offset == .seconds(5) } })
         await clock.advance(by: .seconds(5))
         try await run.value
@@ -232,7 +222,7 @@ struct ServiceGraphReviewTests {
         let log = OrderLog()
         let graph = try! ServiceGraph(label: "app") {
             Provide(Self.slow) { _ in
-                await TestGate.opened(after: .milliseconds(30))   // ignores cancellation
+                await TestGate.opened(after: .milliseconds(30))
                 log.append("slow started")
                 return 1
             } stop: { _, _ in log.append("slow stopped") }
@@ -257,9 +247,6 @@ struct ServiceGraphReviewTests {
         await #expect(throws: CancellationError.self) { try await task.value }
     }
 
-    /// Every wait has an end: a start that ignores its timeout holds `run`
-    /// for its grace at most, and if it finishes starting after all, the
-    /// service is stopped at once.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/08", "a start ignores its timeout"))
     func aStartThatIgnoresItsTimeoutIsAbandonedAndStoppedIfItFinishes() async throws {
         let clock = TestClock()
@@ -278,7 +265,7 @@ struct ServiceGraphReviewTests {
                 try await graph.run(startGrace: .seconds(5)) { _ in log.append("body must not run") }
             }
         }
-        await clock.waitForSleepers(count: 2)   // the start's timeout and its grace
+        await clock.waitForSleepers(count: 2)
         await clock.advance(by: .seconds(6))
         do {
             try await run.value
@@ -294,8 +281,6 @@ struct ServiceGraphReviewTests {
         #expect(await eventually { !AbandonedWork.current.contains { $0.label == "service graph app start slow" } })
     }
 
-    /// The drain after a failure is bounded the same way: a sibling that
-    /// ignores its cancellation is abandoned after the grace.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/08", "a start ignores cancellation after another fails"))
     func aStartThatIgnoresCancellationCannotHoldUpAFailure() async throws {
         let clock = TestClock()
@@ -317,7 +302,6 @@ struct ServiceGraphReviewTests {
                 try await graph.run(startGrace: .seconds(5)) { _ in }
             }
         }
-        // `failing` fails, `slow` is cancelled, and its grace is armed.
         #expect(await eventually { clock.pendingDeadlines.contains { $0.offset == .seconds(5) } })
         await clock.advance(by: .seconds(5))
         do {
@@ -358,7 +342,6 @@ struct ServiceGraphReviewTests {
 }
 
 extension TestGate {
-    /// Waits `duration` of real time, ignoring cancellation.
     static func opened(after duration: Duration) async {
         let gate = TestGate()
         Task { try? await Task.sleep(for: duration); gate.open() }

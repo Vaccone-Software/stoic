@@ -32,9 +32,6 @@ public struct NoInstrumentation: Instrumentation {
     public func isEnabled(_ level: Event.Level) -> Bool { false }
 }
 
-/// Where events go when nobody chose: the unified logging system on Apple
-/// platforms, standard error elsewhere. Never nowhere: a decision nobody can
-/// see is a bug (DESIGN.md, principle 7).
 @usableFromInline
 func platformDefaultInstrumentation() -> any Instrumentation {
     #if canImport(os)
@@ -93,8 +90,6 @@ extension Event.Level {
     }
 }
 #else
-/// The default sink without unified logging (Linux): one line per event on
-/// standard error, private fields redacted as OSLog would redact them.
 struct StandardErrorInstrumentation: Instrumentation {
     let minimumLevel: Event.Level = .info
 
@@ -110,9 +105,6 @@ struct StandardErrorInstrumentation: Instrumentation {
             parts.append(field.privacy == .public ? field.description : "\(field.key)=<private>")
         }
         let line = parts.joined(separator: " ") + "\n"
-        // `write(2)` rather than `stderr`, a C global Swift 6 cannot prove
-        // safe. Unsafe, justified: the buffer lives for the whole call, and
-        // the count leaves out the C string's terminator.
         _ = line.utf8CString.withUnsafeBufferPointer { unsafe write(2, $0.baseAddress, $0.count - 1) }
     }
 }

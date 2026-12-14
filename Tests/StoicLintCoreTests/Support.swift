@@ -1,8 +1,6 @@
 #if STOIC_LINT
 import StoicLintCore
 
-/// Lints an inline snippet and returns the rule short names it triggered,
-/// in source order, so a test reads as "this snippet earns exactly these".
 func rules(
     in source: String,
     path: String = "/work/Sources/App/File.swift"

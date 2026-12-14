@@ -92,7 +92,6 @@ extension Schema {
     }
 }
 
-/// Walks a ``SchemaNode`` and writes JSON Schema.
 struct JSONSchemaExporter {
     let options: JSONSchemaOptions
     var definitions = JSONObject()
@@ -107,8 +106,6 @@ struct JSONSchemaExporter {
 
         case .integer(let type, let constraints):
             out["type"] = "integer"
-            // The Swift type's own bounds are part of what it accepts. They
-            // fill any side the constraints leave open.
             var lowerGiven = false
             var upperGiven = false
             for case .range(let range) in constraints.map(\.kind) {
@@ -178,7 +175,6 @@ struct JSONSchemaExporter {
         case .lazy(let name, let resolve):
             if !started.contains(name) {
                 started.insert(name)
-                // Reserve the slot first so an inner reference finds it.
                 definitions[name] = .object(JSONObject())
                 let body = export(resolve(), location: location)
                 definitions[name] = .object(body)
@@ -196,9 +192,6 @@ struct JSONSchemaExporter {
         var properties = JSONObject()
         var required: [JSONValue] = []
         if let versioning = object.versioning {
-            // The wire format described is the current one; older documents
-            // are migrated before they are read, which is annotated, not
-            // expressible.
             properties[versioning.key] = .object([
                 "type": "integer", "const": .number(JSONNumber(versioning.current)),
                 "description": "The version of this document's format.",
@@ -237,14 +230,6 @@ struct JSONSchemaExporter {
         return out
     }
 
-    /// A union is `oneOf` its cases, and each case pins the discriminator
-    /// with a `const`, so exactly one branch can match a document. A flat
-    /// case is its payload's object schema with the discriminator added as
-    /// a required property; any other payload goes under the value key.
-    ///
-    /// A union with an unknown case has one branch more: any object whose
-    /// discriminator is a string that no other branch names, so the branches
-    /// stay mutually exclusive and `oneOf` still means exactly one.
     private mutating func export(_ union: UnionNode, location: String) -> JSONObject {
         var out = JSONObject()
         out["title"] = .string(union.name)
@@ -254,9 +239,6 @@ struct JSONSchemaExporter {
             var branch: JSONObject
             let tag = JSONValue.object(["type": "string", "const": .string(entry.tag)])
             if entry.isFlat, entry.node.objectUnderTransparentWrappers != nil {
-                // The payload node, not only the object under it: a transparent
-                // wrapper's keywords (the description from `documented()`) belong
-                // on this branch, beside the discriminator.
                 branch = export(entry.node, location: location)
                 var properties = JSONObject()
                 properties[union.discriminator] = tag
@@ -296,8 +278,6 @@ struct JSONSchemaExporter {
         return out
     }
 
-    // MARK: Constraints
-
     private mutating func apply(
         _ constraints: [Constraint],
         to out: inout JSONObject,
@@ -330,8 +310,6 @@ struct JSONSchemaExporter {
                 }
 
             case .count(let range):
-                // Each keyword applies to its own kind of value, so a node
-                // that could be either (any JSON) gets both pairs.
                 var isArray = true
                 var isObject = true
                 switch node {
@@ -358,7 +336,6 @@ struct JSONSchemaExporter {
                 set("uniqueItems", true, in: &out)
 
             case .finite:
-                // JSON has no non-finite numbers, so there is nothing to say.
                 break
 
             case .custom(let custom):
@@ -371,14 +348,6 @@ struct JSONSchemaExporter {
         }
     }
 
-    /// Writes a keyword. If the keyword is already there with a different
-    /// value (two range constraints on one number), the new one goes in an
-    /// `allOf` branch, which is conjunction and so keeps both.
-    /// Draft 2020-12's `integer` is any number with no fractional part, so a
-    /// validator admits `5.0`; the decoder, under `.strict`, refuses an
-    /// integer spelt with a fraction or an exponent. The export says so, and
-    /// lists the difference, rather than letting the documentation accept
-    /// what the decoder refuses.
     private mutating func strictInteger(_ out: inout JSONObject, location: String) {
         out["x-stoic-integer-spelling"] = "no fraction or exponent"
         unenforced.append(

@@ -34,21 +34,13 @@ public final class AsyncSemaphore: Sendable, CustomStringConvertible {
     private struct State {
         var available: Int
         var nextID: UInt64 = 0
-        // In arrival (id) order, which is not always the order waiters queue in.
         var queue: [Waiter] = []
-        // Waiters that have an id but have not queued yet, and those of them
-        // whose cancellation or deadline came first: nobody waits behind a
-        // waiter that left.
         var arrivals = Arrivals<Void, Rejection>()
 
-        /// Whether waiter `id` may take a free permit: no waiter that
-        /// arrived before it is still on its way to the queue.
         func isFirst(_ id: UInt64) -> Bool {
             arrivals.onTheirWay.allSatisfy { $0.id > id }
         }
 
-        /// Hands free permits to the queue's head while it is first in line;
-        /// called whenever an arriving waiter stops holding the line.
         mutating func grantInOrder() -> [Waiter] {
             var granted: [Waiter] = []
             while available > 0, let head = queue.first, isFirst(head.id) {
@@ -90,31 +82,19 @@ public final class AsyncSemaphore: Sendable, CustomStringConvertible {
         try await withPermit(queueing: .unbounded, body)
     }
 
-    /// How a caller that cannot have a permit at once is treated. A
-    /// semaphore queues without limit (bounded by cancellation and
-    /// deadlines); a bulkhead bounds the queue and says so in its own words.
     struct Queueing: Sendable {
-        /// The most tasks allowed to wait; arrivals beyond it are refused.
         var limit: Int?
-        /// The reason a refused arrival is given.
         var fullReason: Rejection.Reason
-        /// The event reporting any refusal, whether full, cancelled or late.
         var rejectedEvent: EventName
 
         static let unbounded = Queueing(limit: nil, fullReason: .bulkheadFull, rejectedEvent: "semaphore.rejected")
     }
 
-    /// `withPermit`, with the queue bounded as `queueing` says. The bound is
-    /// checked in the same critical section that decides to queue, so it
-    /// holds exactly however many tasks arrive at once.
     nonisolated(nonsending) func withPermit<R, Failure: Error>(
         queueing: Queueing,
         _ body: nonisolated(nonsending) () async throws(Failure) -> R
     ) async throws(PolicyError<Failure>) -> R {
         #if DEBUG
-        // Reentrancy detection costs a task-local push per permit, so it is a
-        // development aid: debug builds report the self-deadlock in waiting;
-        // release builds skip the bookkeeping.
         if HeldPermits.current.contains(ObjectIdentifier(self)) {
             Ambient.record(Event("semaphore.reentrant", level: .error, label: label, fields: [
                 .init("capacity", .int(capacity)),
@@ -148,27 +128,20 @@ public final class AsyncSemaphore: Sendable, CustomStringConvertible {
         }
     }
 
-    /// Waits for a permit without a body, for a permit held past the
-    /// caller's own scope (abandonable work keeps its permit until the
-    /// blocked thread returns). Pair every `nil` with ``releasePermit()``.
     nonisolated(nonsending) func acquirePermit() async -> Rejection? {
         await acquire(.unbounded)
     }
 
-    /// Returns a permit taken with ``acquirePermit()``.
     func releasePermit() {
         release()
     }
 
-    /// Waits for a permit. Returns `nil` once granted, or why the wait ended.
     private nonisolated(nonsending) func acquire(_ queueing: Queueing) async -> Rejection? {
         if Task.isCancelled {
             return Rejection(.cancelled, label: label)
         }
         enum Admission { case granted, full(waiting: Int), wait(UInt64) }
         let admission = state.withLock { state -> Admission in
-            // A waiter still on its way to the queue is ahead of a newcomer,
-            // however briefly: strict FIFO counts it.
             if state.available > 0, state.queue.isEmpty, state.arrivals.onTheirWayCount == 0 {
                 state.available -= 1
                 return .granted
@@ -196,8 +169,6 @@ public final class AsyncSemaphore: Sendable, CustomStringConvertible {
             id = ticket
         }
         defer {
-            // Whatever ended the wait, this waiter is gone: forget it, and
-            // let through anyone it was holding up.
             let granted = state.withLock { state -> [Waiter] in
                 guard state.arrivals.forget(id) != nil else { return [] }
                 return state.grantInOrder()
@@ -205,8 +176,6 @@ public final class AsyncSemaphore: Sendable, CustomStringConvertible {
             for waiter in granted { waiter.continuation.resume(returning: nil) }
         }
 
-        // Between deciding to wait and queueing: where a cancellation or a
-        // deadline must find the waiter in `arrivals`.
         await FaultPoint.hit("semaphore.arriving")
         let deadline = Deadline.current
         if let deadline, deadline.hasPassed {
@@ -231,7 +200,6 @@ public final class AsyncSemaphore: Sendable, CustomStringConvertible {
             group.cancelAll()
             var outcome = waited
             if outcome?.reason == .cancelled, CancellationCause.current == .deadline {
-                // Cancelled by an enclosing deadline: report it as one.
                 outcome = Rejection(.deadlineExceeded, label: label)
             }
             if let outcome {
@@ -249,8 +217,6 @@ public final class AsyncSemaphore: Sendable, CustomStringConvertible {
             if let rejection = state.arrivals.arrive(waiter.id) {
                 return (rejection, [])
             }
-            // Usually the newest id, so usually the end; a waiter that took
-            // longer to get here than one that arrived after it goes ahead.
             let index = state.queue.lastIndex { $0.id < waiter.id }.map { $0 + 1 } ?? 0
             state.queue.insert(waiter, at: index)
             return (nil, state.grantInOrder())
@@ -259,19 +225,14 @@ public final class AsyncSemaphore: Sendable, CustomStringConvertible {
         for waiter in granted { waiter.continuation.resume(returning: nil) }
     }
 
-    /// Takes waiter `id` out of the queue, if it is still waiting.
     private func leave(_ id: UInt64, because rejection: Rejection) {
         let (waiter, granted) = state.withLock { state -> (Waiter?, [Waiter]) in
             if let index = state.queue.firstIndex(where: { $0.id == id }) {
                 return (state.queue.remove(at: index), [])
             }
             if state.arrivals.leave(id, because: rejection) != nil {
-                // Not queued yet: it will find this on arrival and leave, and
-                // it no longer holds the line for those behind it.
                 return (nil, state.grantInOrder())
             }
-            // Otherwise it was already granted a permit — the body will run
-            // and see the cancellation itself — or it has already gone.
             return (nil, [])
         }
         waiter?.continuation.resume(returning: rejection)
@@ -280,8 +241,6 @@ public final class AsyncSemaphore: Sendable, CustomStringConvertible {
 
     private func release() {
         let next = state.withLock { state -> Waiter? in
-            // A waiter still arriving ahead of the queue's head takes this
-            // permit when it queues.
             guard let head = state.queue.first, state.isFirst(head.id) else {
                 state.available += 1
                 precondition(state.available <= capacity, "AsyncSemaphore \(label): released more permits than it has")
@@ -289,7 +248,6 @@ public final class AsyncSemaphore: Sendable, CustomStringConvertible {
             }
             return state.queue.removeFirst()
         }
-        // The permit passes directly to the next waiter.
         next?.continuation.resume(returning: nil)
     }
 
@@ -330,7 +288,6 @@ public final class AsyncMutex: Sendable, CustomStringConvertible {
     }
 }
 
-/// The semaphores whose permits the current task (or an ancestor) holds.
 enum HeldPermits {
     @TaskLocal static var current: [ObjectIdentifier] = []
 }

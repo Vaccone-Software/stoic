@@ -2,11 +2,6 @@ public import Foundation
 internal import Stoic
 internal import Synchronization
 
-// What a scripted transport can say with a body that has a shape: a file a
-// server holds, answered with ranges, validators and a 416, and the ways a
-// transfer goes wrong half way. Everything that waits does so on the
-// ambient clock (or, for a hang, on nothing), so a test decides when.
-
 extension ScriptedTransport {
     /// A file a scripted server holds: what ``Step/serving(_:chunkSize:chunkDelay:fault:)``
     /// answers a request for, as a real server would.
@@ -61,14 +56,12 @@ extension ScriptedTransport {
         }
     }
 
-    /// How a scripted body is cut into chunks, and what happens to it.
     struct Pacing: Sendable {
         var chunkSize = 16 * 1024
         var chunkDelay = Duration.zero
         var fault: Fault?
     }
 
-    /// Where a scripted body's bytes come from: held, or never allocated.
     enum BodySource: Sendable {
         case bytes([UInt8])
         case zeros(Int)
@@ -88,19 +81,14 @@ extension ScriptedTransport {
         }
     }
 
-    /// What a step comes to for one request: the head, and the body to be
-    /// delivered.
     struct Plan: Sendable {
         var status: Int
         var headers: HTTPHeaders
         var source: BodySource
         var pacing: Pacing
-        /// The length the server declared. A transport refuses it before the
-        /// first byte when a body will be transferred.
         var declaredLength: Int
     }
 
-    /// The answer a server holding `resource` gives `request`.
     static func answer(_ request: HTTPRequest, from resource: Resource, pacing: Pacing) -> Plan {
         var headers = HTTPHeaders()
         if let etag = resource.etag { headers["ETag"] = etag }
@@ -127,7 +115,6 @@ extension ScriptedTransport {
         )
     }
 
-    /// `bytes=N-` or `bytes=N-M`; nothing else is scripted.
     struct ByteRange {
         var start: Int
         var end: Int?
@@ -149,8 +136,6 @@ extension ScriptedTransport {
 }
 
 extension ScriptedTransport.Resource {
-    /// Whether an `If-Range` validator still names this file: its strong
-    /// `ETag`, or its `Last-Modified`, compared as RFC 9110 says (strongly).
     fileprivate func matches(ifRange validator: String) -> Bool {
         if let etag, !etag.hasPrefix("W/"), validator == etag { return true }
         if let lastModified, validator == lastModified { return true }
@@ -158,21 +143,11 @@ extension ScriptedTransport.Resource {
     }
 }
 
-/// One scripted body being delivered, chunk by chunk, to one reader.
-///
-/// The reader asks, and the body answers on the ambient clock: a chunk delay
-/// or a stall is a sleep a `TestClock` must advance, a hang waits for
-/// cancellation only. It tells its transport when it ends, however it ends,
-/// so the transport's counts of requests in flight and requests aborted are
-/// right whether the body was read to its end, failed, or was walked away from.
 final class ScriptedBody: Sendable {
     private enum Phase {
         case running
-        /// Read to its end.
         case ended
-        /// Ended by a failure the reader was told of; further reads find nothing.
         case failed
-        /// Abandoned by its reader.
         case cancelled
     }
 
@@ -188,11 +163,6 @@ final class ScriptedBody: Sendable {
     private let state = Mutex(State())
     private let gate = CancellationGate()
 
-    /// - Parameters:
-    ///   - limit: The most bytes the body may deliver.
-    ///   - finish: Told once, when the body has ended: whether it was
-    ///     abandoned (cancelled, failed, cut or over the limit) rather than
-    ///     read to its end.
     init(_ plan: ScriptedTransport.Plan, limit: Int, finish: @escaping @Sendable (_ aborted: Bool) -> Void) {
         self.plan = plan
         self.limit = limit
@@ -200,7 +170,6 @@ final class ScriptedBody: Sendable {
     }
 
     deinit {
-        // A body that was never read to its end is abandoned.
         end(.cancelled)
     }
 
@@ -213,7 +182,6 @@ final class ScriptedBody: Sendable {
         if first { finish(phase != .ended) }
     }
 
-    /// Abandons the body: a read that is hanging wakes with `CancellationError`.
     func cancel() {
         end(.cancelled)
         gate.cancel()
@@ -283,7 +251,6 @@ final class ScriptedBody: Sendable {
             }
         case .chunk(let offset, let count):
             if plan.pacing.chunkDelay > .zero { try await Ambient.sleep(for: plan.pacing.chunkDelay) }
-            // A cancelled body delivers no more, even a chunk it was about to.
             let abandoned = state.withLock { state -> Bool in
                 guard state.phase == .running else { return true }
                 state.delivered += count

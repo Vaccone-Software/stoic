@@ -1,7 +1,4 @@
 // expect-error: requires that 'Grant<Edit>' conform to 'ContentEvidence'
-//
-// A grant on one subject is nothing on another: `deriving` does not exist for
-// `Grant` (design/28).
 import Stoic
 
 enum Edit: Permission {

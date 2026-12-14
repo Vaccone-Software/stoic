@@ -4,10 +4,8 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// What one call changes about the policy, for that call only.
 @Suite("HTTP overrides")
 struct HTTPOverrideTests {
-    // Row: a call asks for its own attempt timeout and retry schedule.
     @Test(.failureMode("design/19", "a call asks for its own attempt timeout and retry schedule"))
     func aCallCanHaveItsOwnTimeoutAndScheduleWhileTheNextUsesThePolicys() async throws {
         try await withRig(.testing(attempts: 3, timeout: .seconds(10))) { (rig) async throws in
@@ -25,7 +23,6 @@ struct HTTPOverrideTests {
             #expect(try await task.value.status == 200)
             #expect(rig.events.events(named: "http.retry").map { $0.duration("delay") } == [.seconds(5)])
 
-            // The next call has the policy's.
             rig.transport.on(.get("/other"), respond: [.hang])
             let plain = rig.start(.get("/other"))
             await rig.waitForHangingAttempt()
@@ -47,7 +44,6 @@ struct HTTPOverrideTests {
         }
     }
 
-    // Row: a call opts out of the breaker while it is open.
     @Test(.failureMode("design/19", "a call opts out of the breaker while it is open"))
     func aCallThatBypassesTheBreakerIsSentWhileItIsOpen() async throws {
         try await withRig(.testing(attempts: 1)) { (rig) async throws in
@@ -103,7 +99,6 @@ struct HTTPOverrideTests {
             await rig.clock.advance(by: .seconds(1))
             for task in tasks { _ = try await task.value }
             #expect(rig.transport.requestCount == 1)
-            // Without the override the same calls are not shared.
             let plain = [rig.start(.get("/avatar")), rig.start(.get("/avatar"))]
             await eventually { rig.transport.inFlightCount == 2 }
             await rig.clock.waitForSleepers(count: 4)

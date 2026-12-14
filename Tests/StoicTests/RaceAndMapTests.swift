@@ -29,7 +29,6 @@ struct RaceAndMapTests {
         let task = Task {
             let value = try? await race(
                 { () async throws(Failure) -> String in
-                    // Cannot be cancelled, but can see that it was.
                     await withTaskCancellationHandler {
                         await gate.wait()
                     } onCancel: {
@@ -42,8 +41,8 @@ struct RaceAndMapTests {
             returned.mutate { $0 = true }
             return value
         }
-        await waitUntil { loserCancelled.value }   // the race has a winner and has cancelled the loser
-        #expect(await holdsThroughout { !returned.value })   // but the loser still runs, so race has not returned
+        await waitUntil { loserCancelled.value }
+        #expect(await holdsThroughout { !returned.value })
         gate.open()
         #expect(await task.value == "fast")
     }
@@ -106,7 +105,6 @@ struct RaceAndMapTests {
         } catch { thrown = error }
         let event = try #require(events.events.first { $0.name == "race.all_failed" })
         guard case .int(3)? = event["failures"] else { Issue.record("failures: \(String(describing: event["failures"]))"); return }
-        // Completion order is the scheduler's; `first` is the one thrown.
         let reported = ["first", "also_1", "also_2"].compactMap { event[$0]?.description }
         #expect(reported.count == 3)
         for index in 0..<3 { #expect(reported.contains { $0.hasSuffix("boom(\(index))") }) }
@@ -136,8 +134,6 @@ struct RaceAndMapTests {
         #expect(gauge.value.peak >= 2)
     }
 
-    /// What `body` came to. A `Task` closure with a typed throw crashes the
-    /// Swift 6.4 compiler (IRGen), so tasks return this instead.
     func captured<R, E: Error>(_ body: () async throws(E) -> R) async -> Result<R, E> {
         do throws(E) {
             return .success(try await body())
@@ -177,7 +173,6 @@ struct RaceAndMapTests {
                 if entered.mutate({ $0 += 1; return $0 }) == 3 { ready.open() }
                 await ready.wait()
                 if value == 0 { throw .boom(0) }
-                // Fails of its own accord while being cancelled, not because of it.
                 await waitUntil { Task.isCancelled }
                 throw .boom(value)
             }
@@ -199,8 +194,6 @@ struct RaceAndMapTests {
                 failed.open()
                 throw .boom(0)
             }
-            // Every other element waits until the first has failed, then
-            // sees whether that cancelled it.
             await failed.wait()
             if Task.isCancelled { cancelledSiblings.mutate { $0 += 1 } }
             return value
@@ -222,8 +215,6 @@ struct RaceAndMapTests {
         #expect(failures == (0..<5).map { .boom($0) })
     }
 
-    /// The caller is cancelled as the last element returns: every element
-    /// has an outcome, and all of them are returned.
     @Test(.failureMode("design/03", "a `mapConcurrentResults` caller is cancelled after every element finished"))
     func aSettledFanOutCancelledAfterEveryElementFinishedReturnsThemAll() async throws {
         let caller = SendableBox<Task<[Result<Int, Failure>], any Error>?>(nil)
@@ -302,9 +293,6 @@ struct RaceAndMapTests {
         #expect(error?.rejection?.reason == .cancelled)
     }
 
-    /// A typed failure cannot hold a `CancellationError`; the caller's
-    /// cancellation is spelled `.rejected(.cancelled)` all the same, never
-    /// as an array shorter than the input.
     @Test(.stoic(seed: 74), .timeLimit(.minutes(1)), .failureMode("design/03", "`mapConcurrent` with a typed failure is cancelled midway"))
     func aTypedFailureIsRejectedCancelledNeverGivenAShortArray() async {
         let started = SendableBox(0)
@@ -345,7 +333,7 @@ struct RaceAndMapTests {
                         }
                     }
                 }
-                await clock.waitForSleepers(count: 3)   // the deadline's timer and two elements
+                await clock.waitForSleepers(count: 3)
                 await clock.advance(by: .seconds(1))
                 return await group.next()!
             }
@@ -363,13 +351,13 @@ struct RaceAndMapTests {
             await captured { () async throws(PolicyError<Never>) -> [Int] in
                 try await mapConcurrent(Array(0..<5), limit: 5) { (value: Int) async throws(Never) -> Int in
                     if started.mutate({ $0 += 1; return $0 }) == 5 { entered.open() }
-                    await release.wait()   // finishes despite the cancellation
+                    await release.wait()
                     return value
                 }
             }
         }
         await entered.wait()
-        task.cancel()   // too late to stop anything
+        task.cancel()
         release.open()
         #expect(try await task.value.get() == [0, 1, 2, 3, 4])
     }

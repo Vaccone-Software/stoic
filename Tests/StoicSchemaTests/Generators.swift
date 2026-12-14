@@ -1,10 +1,6 @@
 import StoicJSON
 import StoicSchema
 
-/// Random but reproducible values for tests, biased toward the edges where
-/// validators go wrong. (Generators derived from schemas are a later layer;
-/// these are written by hand for the `Settings` fixture and are what the
-/// property tests round-trip.)
 struct Gen {
     var random: SeededGenerator
 
@@ -13,7 +9,6 @@ struct Gen {
     }
 
     mutating func int(_ range: ClosedRange<Int>) -> Int {
-        // One time in four, an edge of the range.
         if Int.random(in: 0..<4, using: &random) == 0 {
             switch Int.random(in: 0..<4, using: &random) {
             case 0: return range.lowerBound
@@ -29,8 +24,6 @@ struct Gen {
         Bool.random(using: &random)
     }
 
-    /// A double in `range` with at most `places` decimals, so that it has a
-    /// short exact spelling like the numbers people write.
     mutating func double(_ range: ClosedRange<Double>, places: Int = 3) -> Double {
         let scale = (0..<places).reduce(1.0) { value, _ in value * 10 }
         let low = Int((range.lowerBound * scale).rounded(.up))
@@ -38,19 +31,17 @@ struct Gen {
         return Double(int(low...high)) / scale
     }
 
-    /// A string of exactly `count` Unicode scalars, mixing ASCII, accented
-    /// letters, CJK, combining marks and astral emoji.
     mutating func string(scalars count: Int) -> String {
         var scalars = String.UnicodeScalarView()
         for _ in 0..<count {
             let value: UInt32
             switch Int.random(in: 0..<10, using: &random) {
-            case 0: value = UInt32.random(in: 0xC0...0x17F, using: &random)  // Latin-1/Extended
-            case 1: value = UInt32.random(in: 0x4E00...0x4E80, using: &random)  // CJK
-            case 2: value = UInt32.random(in: 0x300...0x36F, using: &random)  // combining
-            case 3: value = UInt32.random(in: 0x1F600...0x1F64F, using: &random)  // emoji
-            case 4: value = UInt32.random(in: 0x20...0x2F, using: &random)  // punctuation incl. quote
-            default: value = UInt32.random(in: 0x61...0x7A, using: &random)  // a-z
+            case 0: value = UInt32.random(in: 0xC0...0x17F, using: &random)
+            case 1: value = UInt32.random(in: 0x4E00...0x4E80, using: &random)
+            case 2: value = UInt32.random(in: 0x300...0x36F, using: &random)
+            case 3: value = UInt32.random(in: 0x1F600...0x1F64F, using: &random)
+            case 4: value = UInt32.random(in: 0x20...0x2F, using: &random)
+            default: value = UInt32.random(in: 0x61...0x7A, using: &random)
             }
             if let scalar = Unicode.Scalar(value) { scalars.append(scalar) }
         }

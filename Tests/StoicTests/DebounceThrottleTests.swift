@@ -8,8 +8,6 @@ struct DebounceThrottleTests {
 
     func ms(_ clock: TestClock) -> Int { Int(clock.now.offset / .milliseconds(1)) }
 
-    /// A call that waits for its fate: its operation returns `name@time`, and
-    /// the task's value is that, or the reason the call was rejected.
     func call<P: Policy>(_ policy: P, _ name: String, _ clock: TestClock, log: SendableBox<[String]>) -> Task<String, Never> {
         Task {
             let result = await outcome(of: policy) { () async -> String in
@@ -24,12 +22,9 @@ struct DebounceThrottleTests {
         }
     }
 
-    /// Lets work that is ready to run run.
     func settle() async {
         for _ in 0..<50 { await Task.yield() }
     }
-
-    // MARK: - Debouncer
 
     @Test(.stoic(seed: 31), .timeLimit(.minutes(1)), .failureMode("design/20", "a debounced call arrives while an earlier one waits"))
     func aNewerCallSupersedesTheWaitingOne() async {
@@ -43,7 +38,7 @@ struct DebounceThrottleTests {
         let b = call(debouncer, "B", clock, log: log)
         await clock.waitForSleepers(newerThan: mark)
         #expect(await a.value == "superseded")
-        await clock.advance(by: .milliseconds(299))   // 399: A's period is over, B's is not
+        await clock.advance(by: .milliseconds(299))
         await settle()
         #expect(log.value.isEmpty)
         await clock.advance(by: .milliseconds(1))
@@ -81,7 +76,6 @@ struct DebounceThrottleTests {
         await clock.waitForSleepers(newerThan: mark)
         await clock.advance(by: .milliseconds(300))
         #expect(await b.value == "B@400")
-        // A burst of one call runs once, not again at its end.
         #expect(await call(debouncer, "C", clock, log: log).value == "C@400")
         await clock.advance(by: .seconds(5))
         await settle()
@@ -96,9 +90,9 @@ struct DebounceThrottleTests {
         #expect(await call(debouncer, "A", clock, log: log).value == "A@0")
         await clock.advance(by: .milliseconds(100))
         #expect(await call(debouncer, "B", clock, log: log).value == "suppressed")
-        await clock.advance(by: .milliseconds(250))   // 350: past A's burst, inside B's extension
+        await clock.advance(by: .milliseconds(250))
         #expect(await call(debouncer, "C", clock, log: log).value == "suppressed")
-        await clock.advance(by: .milliseconds(350))   // 700: the burst is over
+        await clock.advance(by: .milliseconds(350))
         #expect(await call(debouncer, "D", clock, log: log).value == "D@700")
         let drops = StoicTest.events.events(named: "debounce.dropped")
         #expect(drops.compactMap { $0.text("reason") } == ["suppressed", "suppressed"])
@@ -117,7 +111,6 @@ struct DebounceThrottleTests {
         await settle()
         #expect(log.value.isEmpty)
         #expect(clock.sleeperCount == 0)
-        // A deadline that cancels the wait is a deadline, not an abandonment.
         let b = Task { () -> Rejection.Reason? in
             do throws(PolicyError<Never>) {
                 _ = try await withTimeout(.milliseconds(100), clock: clock.erased) { () async throws(PolicyError<Never>) -> Int in
@@ -146,7 +139,6 @@ struct DebounceThrottleTests {
         await settle()
         #expect(log.value.isEmpty)
         #expect(clock.sleeperCount == 0)
-        // Inside a scope that lives long enough, the call runs.
         try await withTaskScope { scope in
             debouncer.submit(in: scope) { log.mutate { $0.append("ran") } }
             await clock.waitForSleepers(count: 1)
@@ -170,8 +162,6 @@ struct DebounceThrottleTests {
         await clock.advance(by: .milliseconds(100))
         #expect((try? await next.value.get()) == 7)
     }
-
-    // MARK: - Throttler
 
     @Test(.stoic(seed: 41), .timeLimit(.minutes(1)), .failureMode("design/20", "a call arrives inside the window with `trailing` off"))
     func aLeadingThrottlerSuppressesCallsInsideTheWindow() async {
@@ -221,7 +211,6 @@ struct DebounceThrottleTests {
         await clock.waitForSleepers(count: 1)
         await clock.advance(by: .milliseconds(800))
         #expect(await b.value == "B@1000")
-        // B opened a window to 2000: a call at 1100 waits for it, not for 2100.
         await clock.advance(by: .milliseconds(100))
         let mark = clock.totalSleeps
         let c = call(throttler, "C", clock, log: log)
@@ -259,13 +248,9 @@ struct DebounceThrottleTests {
         let b = call(throttler, "B", clock, log: log)
         await clock.waitForSleepers(newerThan: mark)
         await clock.advance(by: .milliseconds(700))
-        #expect(await b.value == "B@1000")   // the window A opened, not 1300
+        #expect(await b.value == "B@1000")
     }
 
-    // MARK: - Late timers
-
-    /// A clock whose time is set by hand and whose timers fire only when
-    /// `inner` is advanced: a timer that fires late, as every real one does.
     struct LateClock: Clock {
         typealias Instant = TestClock.Instant
         let inner: TestClock
@@ -277,7 +262,6 @@ struct DebounceThrottleTests {
         }
     }
 
-    /// A call whose operation returns `name@time`, on a late clock.
     func call<P: Policy>(_ policy: P, _ name: String, at offset: SendableBox<Duration>) -> Task<String, Never> {
         Task {
             let result = await outcome(of: policy) { () async -> String in "\(name)@\(Int(offset.value / .milliseconds(1)))" }
@@ -295,13 +279,13 @@ struct DebounceThrottleTests {
         let debouncer = Debouncer(quiet: .milliseconds(300), label: "late", clock: AnyClock(LateClock(inner: inner, offset: offset)))
         let a = call(debouncer, "A", at: offset)
         await inner.waitForSleepers(count: 1)
-        offset.mutate { $0 = .milliseconds(301) }   // A's burst is over; its timer has not fired
+        offset.mutate { $0 = .milliseconds(301) }
         let b = call(debouncer, "B", at: offset)
         #expect(await a.value == "A@301", "previously superseded by a call after its burst")
-        await inner.waitForSleepers(count: 1)        // B's; A's timer ended with A
+        await inner.waitForSleepers(count: 1)
         offset.mutate { $0 = .milliseconds(601) }
         await inner.advance(to: .init(offset: .milliseconds(601)))
-        #expect(await b.value == "B@601")            // B opened a burst of its own
+        #expect(await b.value == "B@601")
     }
 
     @Test(.stoic(seed: 47), .timeLimit(.minutes(1)), .failureMode("design/20", "a call arrives after the window ends, before its timer fires"))
@@ -312,13 +296,13 @@ struct DebounceThrottleTests {
                                   clock: AnyClock(LateClock(inner: inner, offset: offset)))
         let a = call(throttler, "A", at: offset)
         await inner.waitForSleepers(count: 1)
-        offset.mutate { $0 = .milliseconds(1001) }  // A's window is over; its timer has not fired
+        offset.mutate { $0 = .milliseconds(1001) }
         let b = call(throttler, "B", at: offset)
         #expect(await a.value == "A@1001", "previously superseded, and B ran at once")
         await inner.waitForSleepers(count: 1)
         offset.mutate { $0 = .milliseconds(2001) }
         await inner.advance(to: .init(offset: .milliseconds(2001)))
-        #expect(await b.value == "B@2001")           // A's run opened the next window: runs stay `interval` apart
+        #expect(await b.value == "B@2001")
     }
 }
 

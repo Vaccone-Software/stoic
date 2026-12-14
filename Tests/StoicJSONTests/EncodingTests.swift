@@ -8,15 +8,12 @@ struct EncodingTests {
         return try #require(outcome.value, "\(outcome.error.map(String.init(describing:)) ?? "")")
     }
 
-    // MARK: Canonical
-
     @Test func canonicalSortsKeysAndRemovesWhitespace() throws {
         let v = try value(#"{ "b": [1, 2], "a": { "d": true, "c": null } }"#)
         #expect(v.encodedString(style: .canonical) == #"{"a":{"c":null,"d":true},"b":[1,2]}"#)
     }
 
     @Test func canonicalSortsByUTF16CodeUnitsLikeRFC8785() throws {
-        // RFC 8785 section 3.2.3: the sorted order differs from UTF-8 byte order.
         let v = try value(#"""
             {"\u20ac":"Euro Sign","\r":"Carriage Return","\ufb33":"Hebrew Letter Dalet With Dagesh","1":"One","\ud83d\ude00":"Emoji: Grinning Face","\u0080":"Control","\u00f6":"Latin Small Letter O With Diaeresis"}
             """#)
@@ -25,7 +22,6 @@ struct EncodingTests {
     }
 
     @Test func canonicalRFC8785Sample() throws {
-        // RFC 8785 section 3.2.4 (numbers that a double holds exactly).
         let v = try value(#"""
             {"numbers":[1E30,4.50,2e-3,0.000000000000000000000000001],"string":"\u20ac$\u000F\u000aA'\u0042\u0022\u005c\\\"\/","literals":[null,true,false]}
             """#)
@@ -45,8 +41,6 @@ struct EncodingTests {
         let b = try value(#"{"y":{"q":2,"p":1},"x":1}"#)
         #expect(a.encoded() == b.encoded())
     }
-
-    // MARK: Compact and pretty
 
     @Test func compactKeepsSourceOrderAndSpelling() throws {
         let v = try value(#"{ "b": 1.0, "a": [1E2, true] }"#)
@@ -87,8 +81,6 @@ struct EncodingTests {
         }
     }
 
-    // MARK: Strings
-
     @Test func stringsUseMinimalEscapes() {
         let v = JSONValue.string("\"\\/\u{8}\u{9}\u{A}\u{C}\u{D}\u{0}\u{1}\u{1F}\u{7F}\u{80}\u{2028}\u{1F600}")
         #expect(
@@ -110,8 +102,6 @@ struct EncodingTests {
         let v = JSONValue.string("\u{E9}\u{1F600}")
         #expect(v.encoded() == [0x22, 0xC3, 0xA9, 0xF0, 0x9F, 0x98, 0x80, 0x22])
     }
-
-    // MARK: Round trips
 
     @Test(arguments: [JSONEncodingStyle.canonical, .compact, .pretty(indent: 2), .pretty(indent: 7)])
     func roundTripOfADenseDocument(_ style: JSONEncodingStyle) throws {

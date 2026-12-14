@@ -12,8 +12,6 @@
 /// takes only the bounded kind, so an unbounded retry is a compile error,
 /// not a production incident.
 public struct Schedule: Sendable, Hashable, CustomStringConvertible {
-    // Only the cases that hold a node are indirect: a base is stored inline,
-    // so `.fixed(…)` built at a call site costs no allocation.
     enum Node: Sendable, Hashable {
         case fixed(Duration)
         case linear(Duration)
@@ -37,8 +35,6 @@ public struct Schedule: Sendable, Hashable, CustomStringConvertible {
     init(_ node: Node) {
         self.node = node
     }
-
-    // MARK: Bases
 
     /// The same delay before every retry.
     public static func fixed(_ delay: Duration) -> Schedule {
@@ -85,8 +81,6 @@ public struct Schedule: Sendable, Hashable, CustomStringConvertible {
         precondition(base > .zero, "decorrelated jitter needs a positive base: each delay grows from the last")
         return Schedule(.decorrelated(base: base, cap: max(base, cap)))
     }
-
-    // MARK: Shape
 
     /// No delay longer than `maximum`.
     ///
@@ -149,8 +143,6 @@ public struct Schedule: Sendable, Hashable, CustomStringConvertible {
     public func andThen(_ next: Schedule) -> Schedule {
         Schedule(.andThen(node, next.node))
     }
-
-    // MARK: Stepping
 
     /// A fresh stepper over this schedule.
     public func makeStepper(random: RandomGenerator) -> Stepper {
@@ -218,9 +210,6 @@ public struct BoundedSchedule: Sendable, Hashable, CustomStringConvertible {
         totalDelay(stretchedBy: 1)
     }
 
-    /// The most a struggling device stretches a retry's delays: hot, in Low
-    /// Power Mode or short of memory, ``SystemConditions/backoffFactor``
-    /// reaches eight times, never past the schedule's own cap.
     static let maximumBackoffFactor = 8.0
 
     /// The longest a retry under this schedule can take, if each attempt is
@@ -236,7 +225,6 @@ public struct BoundedSchedule: Sendable, Hashable, CustomStringConvertible {
             .saturatingAdding(totalDelay(stretchedBy: Self.maximumBackoffFactor))
     }
 
-    /// Every delay at its maximum, each stretched by `factor` up to the cap.
     private func totalDelay(stretchedBy factor: Double) -> Duration {
         let retries = maximumAttempts - 1
         let cap = schedule.node.delayCap
@@ -250,8 +238,6 @@ public struct BoundedSchedule: Sendable, Hashable, CustomStringConvertible {
             total = total.saturatingAdding(delay)
             longest = max(longest, delay)
         }
-        // Beyond 100,000 retries, bound the rest by the longest delay seen
-        // rather than step them all.
         return total.saturatingAdding(longest.saturatingMultiplied(by: Double(retries - exact)))
     }
 
@@ -311,9 +297,6 @@ public enum Jitter: Sendable, Hashable, CustomStringConvertible {
     }
 }
 
-// MARK: - Interpretation
-
-/// The mutable state of one walk through a schedule tree.
 private indirect enum StepState: Sendable {
     case fixed(Duration)
     case linear(Duration, retry: Int)
@@ -348,7 +331,6 @@ private indirect enum StepState: Sendable {
         }
     }
 
-    /// `random == nil` means "jitter at its maximum": the deterministic upper bound.
     mutating func next(elapsed: Duration, random: inout RandomGenerator?) -> Duration? {
         switch self {
         case .fixed(let delay):
@@ -408,8 +390,6 @@ private indirect enum StepState: Sendable {
             guard elapsed < limit else { return nil }
             let delay = inner.next(elapsed: elapsed, random: &random)
             self = .elapsed(inner, limit)
-            // The limit is when waiting must be over, not the last moment a
-            // wait may begin.
             guard let delay, elapsed.saturatingAdding(delay) <= limit else { return nil }
             return delay
 
@@ -459,7 +439,6 @@ private func uniform(from lower: Duration, to upper: Duration, random: inout Ran
 }
 
 private func pow(_ base: Double, _ exponent: Int) -> Double {
-    // Repeated squaring, saturating to infinity (which saturatingMultiplied clamps).
     var result = 1.0
     var square = base
     var remaining = exponent
@@ -475,8 +454,6 @@ private func pow(_ base: Double, _ exponent: Int) -> Double {
 extension Duration {
     fileprivate var clampedNonNegative: Duration { max(.zero, self) }
 
-    /// `self` stretched by a struggling device's backoff `factor`, never past
-    /// the schedule's `cap`: the cap is the last word.
     func stretched(by factor: Double, cap: Duration?) -> Duration {
         let stretched = saturatingMultiplied(by: factor)
         guard let cap else { return stretched }
@@ -506,13 +483,6 @@ extension Schedule.Node: CustomStringConvertible {
     }
 }
 
-// The bases, reachable from a `BoundedSchedule` context so that a call site
-// can write an implicit member chain:
-//
-//     try await retry(.exponential(base: .seconds(1)).jittered().attempts(5)) { … }
-//
-// Each returns an unbounded `Schedule`; the chain must end in a bound to
-// type-check, which is the point.
 extension BoundedSchedule {
     public static func fixed(_ delay: Duration) -> Schedule { Schedule.fixed(delay) }
     public static var immediate: Schedule { Schedule.immediate }
@@ -524,7 +494,6 @@ extension BoundedSchedule {
 }
 
 extension Schedule.Node {
-    /// The most attempts this node allows, or `nil` when unbounded.
     var attemptLimit: Int? {
         switch self {
         case .fixed, .linear, .exponential, .fibonacci, .decorrelated:
@@ -552,12 +521,6 @@ extension Schedule.Node {
         }
     }
 
-    /// The longest delay any `capped(at:)` (or a base's default cap) lets
-    /// this node produce, or `nil` when nothing caps it.
-    ///
-    /// Only caps count, not a base's own size: a fixed one-second delay may
-    /// be stretched by a struggling device, while a schedule capped at one
-    /// second never waits longer than that, whatever the device.
     var delayCap: Duration? {
         switch self {
         case .fixed, .linear, .exponential, .fibonacci, .delays:
@@ -574,7 +537,6 @@ extension Schedule.Node {
         }
     }
 
-    /// This node with every elapsed-time limit removed: for computing bounds.
     var removingElapsedLimits: Schedule.Node {
         switch self {
         case .fixed, .linear, .exponential, .fibonacci, .decorrelated, .delays: self
@@ -590,7 +552,6 @@ extension Schedule.Node {
         }
     }
 
-    /// This node with its default cap replaced, if its wrapper spine has one.
     func replacingDefaultCap(with cap: Duration) -> Schedule.Node? {
         switch self {
         case .defaultCap(let inner, _): .capped(inner, cap)
@@ -602,7 +563,6 @@ extension Schedule.Node {
         }
     }
 
-    /// This node with its default jitter replaced, if its wrapper spine has one.
     func replacingDefaultJitter(with jitter: Jitter) -> Schedule.Node? {
         switch self {
         case .defaultJitter(let inner): .jittered(inner, jitter)

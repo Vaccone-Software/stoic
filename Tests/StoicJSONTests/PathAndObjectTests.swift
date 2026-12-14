@@ -41,7 +41,6 @@ struct PathTests {
     }
 
     @Test func rfc6901Samples() throws {
-        // RFC 6901 section 5.
         let document = try #require(parse(#"""
             {"foo":["bar","baz"],"":0,"a/b":1,"c%d":2,"e^f":3,"g|h":4,"i\\j":5,"k\"l":6," ":7,"m~n":8}
             """#).value)
@@ -67,9 +66,6 @@ struct PathTests {
     }
 
     @Test func tokensThatBeginWithACombiningMarkStayApart() {
-        // `/` and U+0301 are one Character; splitting on Characters would
-        // fuse the second token into the first, and drop the mark from the
-        // first token of all.
         #expect(JSONPath(pointer: "/a/\u{301}b") == [.key("a"), .key("\u{301}b")])
         #expect(JSONPath(pointer: "/\u{301}") == [.key("\u{301}")])
         let path: JSONPath = [.key("x"), .key("\u{301}~/")]
@@ -97,7 +93,6 @@ struct PathTests {
         let index = try #require(JSONPath(pointer: "/b/3", resolvingAgainst: document))
         #expect(index == [.key("b"), .index(3)])
         #expect(document.value(at: index) == "index")
-        // Where the path leaves the document, the digit rule applies.
         #expect(JSONPath(pointer: "/missing/3", resolvingAgainst: document) == [.key("missing"), .index(3)])
     }
 
@@ -114,7 +109,7 @@ struct PathTests {
     @Test func pointerRoundTripWithNumericKeysNeedsTheDocument() throws {
         let document = try #require(parse(#"{"3":{"4":[0,1]}}"#).value)
         let path: JSONPath = [.key("3"), .key("4"), .index(1)]
-        #expect(JSONPath(pointer: path.pointer) != path)  // ambiguous on its own
+        #expect(JSONPath(pointer: path.pointer) != path)
         #expect(JSONPath(pointer: path.pointer, resolvingAgainst: document) == path)
     }
 
@@ -195,7 +190,7 @@ struct ObjectTests {
         #expect(object.index(forKey: "b") == 0)
         #expect(object.index(forKey: "d") == 2)
         #expect(object["a"] == nil)
-        object["zzz"] = nil  // absent: no-op
+        object["zzz"] = nil
         #expect(object.count == 3)
         object["a"] = 5
         #expect(object.keyList == ["b", "c", "d", "a"])

@@ -1,5 +1,3 @@
-// This file, and only this file, imports Foundation: the bridge itself must
-// not, and these tests show it works with the decoders that do.
 import Foundation
 import StoicJSON
 import StoicTesting
@@ -119,7 +117,6 @@ struct FoundationCoderTests {
     }
 
     @Test func propertyListCodersWorkToo() throws {
-        // A decoder that is not JSON at all: the schema sees only the tree.
         var settings = Settings()
         settings.scrollSpeed = 640
         settings.theme = .light
@@ -147,9 +144,6 @@ struct FoundationCoderTests {
 
     @Test(.failureMode("design/06", "a value read through the Codable bridge nests deeper than `maxDepth`"))
     func deepNestingIsRefusedNotACrash() async throws {
-        // 250 levels: inside JSONDecoder's own limit, and enough to crash the
-        // recursive walk this replaced, in an ordinary task, under a key the
-        // schema does not even declare.
         await #expect(processExitsWith: .success) {
             let text = #"{"limit": {"a": 1, "junk": "# + nestedTreeText(levels: 250) + "}}"
             let decoded = await Task.detached {
@@ -164,7 +158,6 @@ struct FoundationCoderTests {
         } catch let DecodingError.dataCorrupted(context) {
             #expect(context.debugDescription == "nesting is deeper than 64 levels, the limit")
         }
-        // The limit is the parse options' and moves with them.
         let decoder = JSONDecoder()
         var options = DecodeOptions(mode: .lenient)
         options.parse.maxDepth = 200
@@ -175,8 +168,6 @@ struct FoundationCoderTests {
 
     @Test(.failureMode("design/06", "a value read through the Codable bridge repeats a key"))
     func aRepeatedKeyIsResolvedByTheDecoderBeforeTheSchemaSeesIt() throws {
-        // StoicJSON refuses the document; JSONDecoder keeps the first value,
-        // and the bridge cannot know there was a second.
         let text = #"{"a": 5, "a": 50}"#
         #expect(Flat.schema.decodeReporting(text).issues.map(\.code) == [.parseError])
         #expect(try JSONDecoder().decode(SchemaCoded<Flat>.self, from: Data(text.utf8)).value == Flat(a: 5))
@@ -184,8 +175,6 @@ struct FoundationCoderTests {
 
     @Test(.failureMode("design/06", "a decode that succeeds with warnings is asked only for its value"))
     func aWarningTravelsWithTheValueThroughTheBridge() throws {
-        // `init(from:)` cannot hand a warning to anyone, so the wrapper
-        // keeps it beside the value, with its path from the document root.
         let text = #"{"limit": {"a": 1, "ids": [1, "two", 3]}}"#
         let decoded = try JSONDecoder().decode(LossyEnvelope.self, from: Data(text.utf8))
         #expect(decoded.limit.value.ids == [1, 3])
@@ -217,8 +206,6 @@ struct FoundationCoderTests {
     }
 }
 
-/// A flat model that ignores the keys it does not declare: the bridge still
-/// walks whatever is under them.
 struct Flat: Schematic, Equatable {
     var a: Int
 
@@ -232,7 +219,6 @@ struct FlatEnvelope: Decodable {
     var limit: SchemaCoded<Flat>
 }
 
-/// A model with a lossy array, whose dropped elements are warnings.
 struct Lossy: Schematic, Equatable {
     var a: Int
     var ids: [Int]
@@ -248,12 +234,10 @@ struct LossyEnvelope: Decodable {
     var limit: SchemaCoded<Lossy>
 }
 
-/// `levels` objects, each holding an array holding the next.
 func nestedTreeText(levels: Int) -> String {
     String(repeating: #"{"children":["#, count: levels) + String(repeating: "]}", count: levels)
 }
 
-/// Reads any JSON into a tree with the bridge.
 private struct JSONTree: Decodable {
     var value: JSONValue
     init(from decoder: any Decoder) throws { value = try JSONValue(reading: decoder) }
@@ -261,10 +245,6 @@ private struct JSONTree: Decodable {
 
 @Suite("Foundation-free")
 struct FoundationFreeTests {
-    /// StoicJSON never imports Foundation, and StoicSchema imports it only in
-    /// the files that give Foundation's own types their schemas (design/06,
-    /// "Foundation"): the decoder, the encoder and every tool are written
-    /// against the standard library.
     @Test func theLibrarySourcesImportFoundationOnlyForFoundationTypes() throws {
         let sources = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

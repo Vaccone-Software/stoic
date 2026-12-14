@@ -37,11 +37,8 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
     private let passLock: AsyncMutex
     private let runLock: AsyncMutex
     private let bell = Doorbell()
-    /// Passes ended and loop sleeps, for tests to wait on.
     let progress = ReconcilerProgress()
     private let registrar = ObservationRegistrar()
-    // Built once: a key path into a generic class is otherwise rebuilt, and its
-    // generic arguments demangled, every time its literal is evaluated.
     private let statusKeyPath: any KeyPath<Reconciler, ReconcilerStatus<Key>> & Sendable = \.status
 
     init(
@@ -88,8 +85,6 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
         self.init(reconciliation, every: schedule, policy: policy, clock: clock, faults: [])
     }
 
-    /// The keyed reconciler, with defects built in for the tests that must
-    /// fail (design/30, Testing).
     convenience init<R: Reconciliation>(
         _ reconciliation: R, every schedule: Schedule, policy: ReconcilePolicy, clock: AnyClock?, faults: ReconcilerFaults
     ) where R.Key == Key {
@@ -134,8 +129,6 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
         self.init(name: name, schedule: schedule, policy: policy, clock: clock, engine: .job(JobEngine(pass: pass, nextDue: nextDue)))
     }
 
-    // MARK: Reading
-
     /// Whether the two sides agree.
     ///
     /// Observable: a view or a health check that reads it is updated after
@@ -145,8 +138,6 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
         registrar.access(self, keyPath: statusKeyPath)
         return core.withLock { $0.published }
     }
-
-    // MARK: Triggers
 
     /// These keys may have changed: a scoped pass over them follows once no
     /// new keys have arrived for `coalesce`, and no later than
@@ -214,8 +205,6 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
         requestFullPass()
     }
 
-    // MARK: Passes
-
     /// One pass now, after any pass in progress, at the caller's urgency and
     /// under the earlier of the caller's deadline and `passDeadline`.
     ///
@@ -267,10 +256,7 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
         }
     }
 
-    // MARK: The loop
-
     private func loop() async throws(CancellationError) {
-        // Triggers recorded while nothing ran are covered by the first pass.
         core.withLock { $0.owed = nil }
         var next = NextPass<Key>(scope: .all, cause: .start)
         while true {
@@ -287,9 +273,6 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
         }
     }
 
-    /// A due moment that is still not in the future after the pass it caused
-    /// is ignored until the next scheduled pass, so a defective `nextDue`
-    /// cannot make the loop spin.
     private func checkDueMoved() async {
         guard let due = await engine.nextChange(), due <= wallClock.now else { return }
         let newly = core.withLock { core -> Bool in
@@ -303,16 +286,12 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
         }
     }
 
-    /// Sleeps until a pass is due, and says which.
     private func waitForNextPass() async throws(CancellationError) -> NextPass<Key> {
         while true {
             if Task.isCancelled { throw CancellationError() }
             let change = core.withLock { $0.dueIgnored } ? nil : await engine.nextChange()
             let now = clock.now
             let moment = wallClock.now
-            // A moment is a wait on the reconciler's clock, recomputed every
-            // time the loop goes to sleep: after a wall-clock jump the error
-            // is bounded by the next scheduled pass.
             let changeAt = change.map { now.advanced(by: max(.zero, moment.duration(to: $0))) }
             let (decision, overdue) = core.withLock { core in
                 core.decide(at: now, moment: moment, changeAt: changeAt, clock: clock)
@@ -336,7 +315,6 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
         ]))
     }
 
-    /// `body` holding the pass lock: passes never overlap.
     private func exclusive(
         _ body: () async -> PassResult<Key>
     ) async throws(ReconcileError) -> PassResult<Key> {
@@ -348,14 +326,10 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
         }
     }
 
-    // MARK: One pass
-
     private func runPass(_ scope: ReconcileScope<Key>, cause: PassCause) async -> PassResult<Key> {
         let started = wallClock.now
         let startedAt = clock.now
         let deadline = Deadline.after(policy.passDeadline, clock: clock).narrowedByCurrent
-        // What this pass covers leaves the queue now: triggers that arrive
-        // while it runs are folded into the next one.
         core.withLock { core in core.take(scope, at: startedAt) }
         var events: [Event] = []
         let result: PassResult<Key>
@@ -385,7 +359,6 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
                 .init("duration", .duration(startedAt.duration(to: endedAt))),
             ]))
         }
-        // Outside every lock: neither an observer nor a sink can deadlock it.
         registrar.withMutation(of: self, keyPath: statusKeyPath) {}
         for event in events { Ambient.record(event) }
         progress.note(.passes)
@@ -398,8 +371,6 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
         case .keys(let keys): "keys(\(keys.count))"
         }
     }
-
-    // MARK: A keyed pass
 
     private func keyedPass(
         _ keyed: KeyedEngine<Key>, scope: ReconcileScope<Key>, started: Moment, deadline: Deadline,
@@ -429,13 +400,11 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
         let readAt = wallClock.now
         let now = clock.now
 
-        // Verdicts on what earlier passes did, then what this one may do.
         let selection = core.withLock { core in
             core.judge(
                 reading, scope: scope, now: now, moment: readAt, policy: policy, faults: faults, name: name, events: &events)
         }
 
-        // The corrections, in plan order, at most `concurrency` at once.
         let outcomes = await keyed.correct(selection.run, passKey: IdempotencyKey.random(), concurrency: policy.concurrency, deadline: deadline)
         let cancelled = Task.isCancelled
 
@@ -446,8 +415,6 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
         }
         return .read(report)
     }
-
-    // MARK: A job's pass
 
     private func jobPass(
         _ job: JobEngine<Key>, scope: ReconcileScope<Key>, started: Moment, deadline: Deadline, events: inout [Event]
@@ -466,11 +433,6 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
         case .failure where Task.isCancelled:
             return .cancelled
         case .failure(let error):
-            // Nobody cancelled the pass. A job that ends in cancellation all
-            // the same was cut off by the pass's deadline (or threw it by
-            // itself): what it did is not known, so it is a pass that could
-            // not read, tried again on the failed pass backoff. The loop goes
-            // on: `run()` ends only when it is cancelled.
             let cutOff = deadline.hasPassed && containsCancellation(error)
             let failure = ReconcileFailure(cutOff ? Rejection(.deadlineExceeded, label: name) : error)
             events.append(Event("reconciler.unreadable", level: .warning, label: name, fields: [
@@ -490,40 +452,29 @@ public final class Reconciler<Key: Hashable & Comparable & Sendable>: Sendable, 
     }
 }
 
-/// Defects a reconciler can be built with, for the tests that must fail
-/// (design/30, Testing): each disables one of the guarantees, so the harness
-/// is shown to catch the real code going wrong, not a copy of it.
 struct ReconcilerFaults: OptionSet, Sendable {
     let rawValue: Int
-    /// A truth read that fails is read as empty.
     static let removesOnFailedTruthRead = ReconcilerFaults(rawValue: 1 << 0)
-    /// An empty truth read beside a derived side is believed.
     static let treatsEmptyTruthAsTrue = ReconcilerFaults(rawValue: 1 << 1)
-    /// Passes do not queue on the lock.
     static let letsPassesOverlap = ReconcilerFaults(rawValue: 1 << 2)
-    /// A correction that returned success is taken as done, unread.
     static let doesNotVerify = ReconcilerFaults(rawValue: 1 << 3)
 }
 
-/// Why a pass runs.
 enum PassCause: Sendable, Hashable {
     case start, scheduled, failedRetry, triggered, nextChange, requested
 }
 
-/// The pass the loop runs next.
 struct NextPass<Key: Hashable & Sendable>: Sendable {
     let scope: ReconcileScope<Key>
     let cause: PassCause
 }
 
-/// How a pass ended.
 enum PassResult<Key: Hashable & Sendable>: Sendable {
     case read(ReconcilePassReport<Key>)
     case unreadable(ReconcileSide, ReconcileFailure)
     case cancelled
 }
 
-/// A person's confirmation of a hold, waiting for the next full pass.
 struct ReconcileConfirmation<Key: Hashable & Sendable>: Sendable {
     let keys: Set<Key>
     let because: String

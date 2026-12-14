@@ -114,9 +114,6 @@ public final class Broadcast<Element: Sendable>: Sendable {
                 missed = true
             }
         }
-        // A subscriber that left is skipped. One that `finish()` ended while
-        // this publish was under way missed the element, and the publisher
-        // must not believe it was delivered.
         if missed, state.withLock({ $0.finished }) { throw Rejection(.closed, label: label) }
     }
 
@@ -174,8 +171,6 @@ public final class Broadcast<Element: Sendable>: Sendable {
 
             public mutating func next(isolation actor: isolated (any Actor)?) async -> Element? {
                 let element = await subscription.channel.receive()
-                // Finished and drained, or the consumer was cancelled: either
-                // way this subscriber is done, and must not hold up a publisher.
                 if element == nil { subscription.end() }
                 return element
             }

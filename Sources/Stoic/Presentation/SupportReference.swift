@@ -11,11 +11,8 @@
 /// person types what they heard: case does not matter, hyphens and spaces
 /// are ignored, `O` reads as `0` and `I` and `L` as `1`.
 public struct SupportReference: Sendable, Hashable, Codable, CustomStringConvertible {
-    /// The 50 bits.
     let value: UInt64
 
-    /// Crockford's alphabet: no `I`, `L`, `O` or `U`, so nothing reads as
-    /// another symbol.
     private static let alphabet: [Character] = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
     private static let symbols = 10
     private static let mask: UInt64 = (1 << 50) - 1

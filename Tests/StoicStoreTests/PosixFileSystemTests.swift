@@ -43,10 +43,10 @@ struct PosixFileSystemTests {
         let file = try fs.open(path, mode: .createExclusive)
         try fs.write(file, bytes("hello"), at: 0)
         try fs.write(file, bytes("world"), at: 5)
-        try fs.write(file, bytes("!"), at: 12)   // leaves a two-byte hole
+        try fs.write(file, bytes("!"), at: 12)
         #expect(try fs.size(of: file) == 13)
         #expect(try fs.read(file, at: 3, count: 4) == bytes("lowo"))
-        #expect(try fs.read(file, at: 10, count: 10) == [0, 0, 0x21])   // short read at end
+        #expect(try fs.read(file, at: 10, count: 10) == [0, 0, 0x21])
         #expect(try fs.read(file, at: 100, count: 4).isEmpty)
         try fs.truncate(file, to: 5)
         #expect(try fs.size(of: file) == 5)

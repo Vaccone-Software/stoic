@@ -3,9 +3,6 @@ import Foundation
 import StoicTesting
 import Testing
 
-/// What must not compile with StoicAttestation (scripts/compile-fail/attestation),
-/// compiled through SIL against the trait build's modules, as the kernel's
-/// fixtures are (Tests/StoicTests/CompileFailTests.swift).
 @Suite("App Attest: what does not compile", .serialized)
 struct AttestationCompileFailTests {
     static let root = URL(filePath: #filePath)

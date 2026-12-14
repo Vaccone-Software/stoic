@@ -44,7 +44,6 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
         /// Who holds it, as the holder said when it asked.
         public let holder: String
         let id: UInt64
-        /// Which lock: a number never given to another, as an address may be.
         let lock: UInt64
 
         public var description: String { "Lease(\(holder) #\(id))" }
@@ -67,7 +66,6 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
     /// Names the lock in events and diagnostics.
     public let label: String
 
-    /// Where a waiter is woken: a task's continuation, or a blocked thread's handoff.
     private enum Wake: Sendable {
         case task(CheckedContinuation<Result<Lease, Rejection>, Never>)
         case thread(ThreadHandoff<Result<Lease, Rejection>>)
@@ -94,15 +92,8 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
     private struct State {
         var nextID: UInt64 = 0
         var held: Held?
-        // In arrival (id) order, which is not always the order waiters queue in.
         var queue: [Waiter] = []
-        // Async waiters that have an id and have not queued yet, and those of
-        // them whose cancellation or deadline came first. A blocking waiter
-        // queues in the critical section that gives it its id, so it is never
-        // on its way.
         var arrivals = Arrivals<Void, Rejection>()
-        // Bounded, as a revoked holder may never release; ids up to
-        // `forgottenRevocation` count as revoked.
         var revoked: [UInt64] = []
         var forgottenRevocation: UInt64?
         static let revocationMemory = 64
@@ -120,13 +111,10 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
             return forgottenRevocation.map { id <= $0 } ?? false
         }
 
-        /// Whether waiter `id` may take a free lock: no waiter that arrived
-        /// before it is still on its way to the queue.
         func isFirst(_ id: UInt64) -> Bool {
             arrivals.onTheirWay.allSatisfy { $0.id > id }
         }
 
-        /// Gives a free lock to the queue's head while it is first in line.
         mutating func handOver(lock: UInt64, at now: AnyClock.Instant) -> (Wake, Lease)? {
             guard held == nil, let head = queue.first, isFirst(head.id) else { return nil }
             queue.removeFirst()
@@ -135,7 +123,6 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
             return (head.wake, lease)
         }
 
-        /// Takes a free lock for a newcomer, if nobody is ahead of it.
         mutating func takeIfFree(as holder: String, lock: UInt64, at now: AnyClock.Instant) -> Lease? {
             guard held == nil, queue.isEmpty, arrivals.onTheirWayCount == 0 else { return nil }
             defer { nextID += 1 }
@@ -159,8 +146,6 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
 
     private static let locks = Atomic<UInt64>(0)
 
-    // MARK: - Asking
-
     /// Who holds the lock, or `nil` when it is free.
     public var holding: Holding? {
         let now = livenessClock.now
@@ -181,8 +166,6 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
     public func holds(_ lease: Lease) -> Bool {
         state.withLock { $0.held?.lease == lease }
     }
-
-    // MARK: - Acquiring
 
     /// Waits for the lock and returns its lease. Pair every lease with
     /// ``release(_:)``, or use ``withLease(as:timeout:_:)``.
@@ -216,11 +199,8 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
         case .granted(let lease): return lease
         case .wait(let ticket): id = ticket
         }
-        // From arrival: the time on the way to the queue is part of the wait.
         let deadline = timeout.map { Deadline.after($0).narrowedByCurrent } ?? Deadline.current
         defer {
-            // Whatever ended the wait, this waiter is gone: forget it, and let
-            // through anyone it was holding up.
             let now = livenessClock.now
             let next = state.withLock { state -> (Wake, Lease)? in
                 guard state.arrivals.forget(id) != nil else { return nil }
@@ -229,8 +209,6 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
             if let (wake, lease) = next { wake(.success(lease)) }
         }
 
-        // Between deciding to wait and queueing: where a cancellation or a
-        // deadline must find the waiter in `arrivals`.
         await FaultPoint.hit("lease.arriving")
         if let deadline, deadline.hasPassed {
             throw rejected(Rejection(.deadlineExceeded, label: label), holder: holder)
@@ -259,7 +237,6 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
             return lease
         case .failure(let rejection):
             if rejection.reason == .cancelled, CancellationCause.current == .deadline {
-                // Cancelled by an enclosing deadline: report it as one.
                 throw rejected(Rejection(.deadlineExceeded, label: label), holder: holder)
             }
             throw rejected(rejection, holder: holder)
@@ -307,7 +284,6 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
         }
         let end = clock.now() + max(.zero, timeout)
         if handoff.wait(until: end, on: clock) == nil {
-            // Out of time: leave, unless the lock was handed over meanwhile.
             leave(id, because: Rejection(.deadlineExceeded, label: label))
         }
         guard let outcome = handoff.current else {
@@ -358,8 +334,6 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
         case .failure(let failure): throw .failed(failure)
         }
     }
-
-    // MARK: - Giving back
 
     /// Gives the lock back, to the next waiter or to nobody.
     ///
@@ -421,16 +395,12 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
         return true
     }
 
-    // MARK: - The queue
-
     private func enqueue(_ waiter: Waiter) {
         let now = livenessClock.now
         let (rejection, next) = state.withLock { state -> (Rejection?, (Wake, Lease)?) in
             if let rejection = state.arrivals.arrive(waiter.id) {
                 return (rejection, nil)
             }
-            // Usually the newest id, so usually the end; a waiter that took
-            // longer to get here than one that arrived after it goes ahead.
             let index = state.queue.lastIndex { $0.id < waiter.id }.map { $0 + 1 } ?? 0
             state.queue.insert(waiter, at: index)
             return (nil, state.handOver(lock: number, at: now))
@@ -439,7 +409,6 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
         if let (wake, lease) = next { wake(.success(lease)) }
     }
 
-    /// Takes waiter `id` out of the queue, if it is still waiting.
     private func leave(_ id: UInt64, because rejection: Rejection) {
         let now = livenessClock.now
         let (gone, next) = state.withLock { state -> (Waiter?, (Wake, Lease)?) in
@@ -447,19 +416,14 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
                 return (state.queue.remove(at: index), nil)
             }
             if state.arrivals.leave(id, because: rejection) != nil {
-                // Not queued yet: it will find this on arrival and leave, and
-                // it no longer holds the line for those behind it.
                 return (nil, state.handOver(lock: number, at: now))
             }
-            // Otherwise it was handed the lease already, or has gone.
             return (nil, nil)
         }
         gone?.wake(.failure(rejection))
         if let (wake, lease) = next { wake(.success(lease)) }
     }
 
-    /// Development aid, as the semaphore's: a holder inside ``withLease(as:timeout:_:)``
-    /// that asks again waits for itself.
     private func reportIfReentrant(_ holder: String) {
         #if DEBUG
         if HeldPermits.current.contains(ObjectIdentifier(self)) {
@@ -470,7 +434,6 @@ public final class RevocableLock: Sendable, CustomStringConvertible {
         #endif
     }
 
-    /// Reports a waiter that left without the lease, and returns why.
     private func rejected(_ rejection: Rejection, holder: String) -> Rejection {
         Ambient.record(Event("lease.rejected", level: .info, label: label, fields: [
             .init("reason", .string(rejection.reason.rawValue), privacy: .public),

@@ -3,7 +3,6 @@ import Testing
 
 @testable import StoicSchema
 
-/// A recursive configuration: a menu whose items can hold menus.
 struct Menu: Sendable, Equatable {
     var title = "Menu"
     var enabled = true
@@ -93,7 +92,7 @@ struct RecursionTests {
     }
 
     @Test func aDeepButAllowedDocumentDecodes() {
-        let depth = 30  // each level is two JSON containers: 60 < 64
+        let depth = 30
         let text = String(repeating: #"{"items":["#, count: depth) + "{}" + String(repeating: "]}", count: depth)
         #expect(Menu.schema.decodeReporting(text).value != nil)
     }

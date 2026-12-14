@@ -3,8 +3,6 @@ import StoicTesting
 import StoicTime
 import Testing
 
-/// `Reconciler.zonedValues` (design/26, design/30): future zoned values kept
-/// right under the rules in force, level-triggered.
 @Suite("Reconciler over zoned values")
 struct ZonedValuesReconcilerTests {
     enum Events {
@@ -12,7 +10,6 @@ struct ZonedValuesReconcilerTests {
         static let restart = Backend.local("test.events-db").idempotent("restart")
     }
 
-    /// An app's stored event starts.
     actor Starts {
         var values: [String: ZonedDateTime]
         var writes: [[String: ZonedDateTime]] = []
@@ -42,10 +39,7 @@ struct ZonedValuesReconcilerTests {
 
     @Test(.failureMode("design/30", "a future zoned value was written under other rules"))
     func aValueWrittenUnderOtherRulesIsRefreshedThoughTheVersionNeverChanged() async throws {
-        // Written by another device, whose rules had daylight saving in 2027.
         let written = try await onTestTime { try Self.upcoming() }
-        // This device's rules have none, under the same version label: a
-        // sweep that watches the version would never look.
         let rules = Zones.rules()
         abolishDaylightSaving2027(rules)
         rules.version = "2026a"
@@ -93,7 +87,7 @@ struct ZonedValuesReconcilerTests {
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     group.addTask { try await reconciler.run() }
                     try await Ambient.sleep(for: .seconds(3_600))
-                    abolishDaylightSaving2027(rules)        // an OS update, while the app runs
+                    abolishDaylightSaving2027(rules)
                     while await starts.writes.isEmpty { try await Ambient.sleep(for: .seconds(60)) }
                     #expect(context.clock.now.offset > .seconds(86_000), "at the next daily pass")
                     #expect(context.clock.now.offset <= .seconds(86_460))

@@ -6,7 +6,6 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// The tag an app gives an update, which rides on the change it makes.
 @Suite("Settings store: who made a change")
 struct UpdateSourceTests {
     static let path = HandEditedTests.path
@@ -37,8 +36,8 @@ struct UpdateSourceTests {
         let settings = try HandEditedTests.open(disk)
         let collector = collect(settings.changes(), count: 3)
         try await settings.coordinatedUpdate(source: "cli: set speed") { $0.speed = 900 }
-        try settings.blockingUpdate(waitingUpTo: .zero, source: "") { $0.speed = 800 }       // the empty tag is a tag
-        try settings.blockingUpdate(source: "import \u{2028}\"quoted\"\n") { $0.speed = 700 }   // as given, whatever it holds
+        try settings.blockingUpdate(waitingUpTo: .zero, source: "") { $0.speed = 800 }
+        try settings.blockingUpdate(source: "import \u{2028}\"quoted\"\n") { $0.speed = 700 }
         let changes = await gathered(collector)
         #expect(changes.map(\.source) == ["cli: set speed", "", "import \u{2028}\"quoted\"\n"])
         #expect(changes.map(\.cause) == [.update, .update, .update])
@@ -74,7 +73,7 @@ struct UpdateSourceTests {
         let disk = try HandEditedTests.disk()
         let settings = try HandEditedTests.open(disk)
         let collector = collect(settings.changes(), count: 1)
-        try settings.update(source: "nothing") { $0.speed = 600 }       // the value it has
+        try settings.update(source: "nothing") { $0.speed = 600 }
         try settings.update(source: "sentinel") { $0.speed = 900 }
         #expect(await gathered(collector).map(\.source) == ["sentinel"])
     }

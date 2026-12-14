@@ -2,52 +2,16 @@
 internal import Foundation
 internal import Synchronization
 
-/// One streamed response, pulled from `URLSession.bytes(for:)` a byte at a
-/// time into a ring the consumer takes chunks from (design/19, Streaming).
-///
-/// **Why pulled.** A data task's delegate is handed what the system has read,
-/// and the system reads ahead of a delegate queue that is not running: with
-/// the queue held for a second, a loopback server wrote all 268 MB of a body
-/// into the process while the transfer had asked to stop at 512 KiB. Suspending
-/// the task cannot recall what is already queued. `bytes(for:)` is flow
-/// controlled inside the loading system: when its reader stops, the system
-/// stops reading at a window of its own (measured at 11 to 13 MB on macOS 27,
-/// whatever the load, and set by no API), and the server waits.
-///
-/// **The bound.** What this transfer holds is at most `capacity` bytes,
-/// exactly: the pump takes no byte from the system while the ring is full.
-/// What the system holds for the connection is its own window on top.
-///
-/// **The pump** (a task of its own, never on an actor: an actor would hop
-/// executors on every byte) stores each byte in the ring and publishes it with
-/// one atomic store. It wakes the reader only when the byte the reader asked
-/// for has arrived, so a reader that keeps up costs it nothing more.
-///
-/// **The reader** takes what has arrived, up to `chunk` bytes. When less than
-/// a chunk has arrived it waits for a full chunk or for `linger`, whichever
-/// comes first: a fast body arrives in full chunks, and a trickle (one event a
-/// second) is delivered within `linger` of arriving, not when a chunk fills.
-/// The pump cannot tell the reader "nothing more right now": `bytes(for:)`
-/// does not say when its next byte would wait.
-///
-/// The consumer is told of the end, or of a failure, only after it has taken
-/// every byte that arrived first.
 final class PulledTransfer: Sendable {
     private enum End: Sendable {
         case finished
         case failed(any Error)
     }
 
-    /// Where the transfer is, as the consumer sees it.
     private enum Phase: Sendable {
-        /// Bytes can still arrive.
         case live
-        /// The pump has stopped, and the consumer is not yet told why.
         case ending(End)
-        /// The consumer has been told; reads that follow return the end.
         case endDelivered
-        /// The consumer gave up. Reads throw `CancellationError`, even after
-        /// the end was delivered.
         case abandoned
 
         var isAbandoned: Bool {
@@ -55,9 +19,7 @@ final class PulledTransfer: Sendable {
         }
     }
 
-    /// The tasks an abandon cancels.
     private enum Pump: Sendable {
-        /// `open` has not handed them over yet.
         case opening
         case running(pump: Task<Void, Never>, data: URLSessionDataTask)
         case stopped
@@ -71,9 +33,7 @@ final class PulledTransfer: Sendable {
         var reading = false
     }
 
-    /// The most bytes one chunk carries.
     static let chunkBytes = 65_536
-    /// How long a reader waits for a chunk to fill once a byte has arrived.
     static let linger = Duration.milliseconds(1)
 
     private let limit: Int
@@ -83,16 +43,10 @@ final class PulledTransfer: Sendable {
     private let method: HTTPMethod
     private let ring: ByteRing
 
-    /// Bytes the pump has stored: every one below it may be read.
     private let written = Atomic<Int>(0)
-    /// Bytes the reader has taken: every slot below it may be written again.
     private let read = Atomic<Int>(0)
-    /// The pump wakes the reader once `written` reaches this; `Int.max` when
-    /// no reader waits.
     private let wakeAt = Atomic<Int>(.max)
-    /// Whether the pump waits for room in the ring.
     private let pumpWaiting = Atomic<Bool>(false)
-    /// Whether the pump has stopped, without the lock: `State.phase` says why.
     private let ended = Atomic<Bool>(false)
     private let state = Mutex(State())
 
@@ -105,11 +59,6 @@ final class PulledTransfer: Sendable {
         ring = ByteRing(capacity: capacity)
     }
 
-    // MARK: The head
-
-    /// Sends `request` and returns the head; the pump then starts taking the
-    /// body. A declared length over the limit is refused before the first
-    /// byte when a body will be transferred.
     func open(_ request: URLRequest, on session: URLSession) async throws -> HTTPURLResponse {
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
@@ -124,9 +73,6 @@ final class PulledTransfer: Sendable {
             task.cancel()
             throw URLError(.badServerResponse)
         }
-        // A HEAD, 204 or 304 transfers no body. Content-Length is the size a
-        // GET would have sent, not bytes about to arrive. Bytes that do arrive
-        // are still counted by the pump.
         if ResponseBody.willBeTransferred(method: method, status: http.statusCode), response.expectedContentLength > Int64(limit) {
             task.cancel()
             throw HTTPTransportError.responseTooLarge(limit: limit)
@@ -134,7 +80,6 @@ final class PulledTransfer: Sendable {
         let pump = Task { await self.pump(bytes) }
         let abandoned = state.withLock { state -> Bool in
             if state.phase.isAbandoned { return true }
-            // A pump that has already stopped keeps no tasks to cancel.
             if case .opening = state.pump { state.pump = .running(pump: pump, data: task) }
             return false
         }
@@ -145,8 +90,6 @@ final class PulledTransfer: Sendable {
         return http
     }
 
-    // MARK: The pump
-
     @concurrent
     private func pump(_ bytes: URLSession.AsyncBytes) async {
         var stored = 0
@@ -155,7 +98,6 @@ final class PulledTransfer: Sendable {
         do {
             for try await byte in bytes {
                 if stored == limit {
-                    // One byte past the limit: the excess is never kept.
                     end = .failed(HTTPTransportError.responseTooLarge(limit: limit))
                     bytes.task.cancel()
                     break
@@ -181,8 +123,6 @@ final class PulledTransfer: Sendable {
         wakeReader()
     }
 
-    /// Waits until the reader has taken a byte of a full ring. `false` when
-    /// the transfer was abandoned meanwhile.
     private func waitForRoom(_ stored: Int) async -> Bool {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let now = state.withLock { state -> Bool in
@@ -216,8 +156,6 @@ final class PulledTransfer: Sendable {
         }
     }
 
-    // MARK: The reader
-
     private func wakeReader() {
         let reader = state.withLock { state -> CheckedContinuation<Void, Never>? in
             defer {
@@ -229,9 +167,6 @@ final class PulledTransfer: Sendable {
         reader?.resume()
     }
 
-    /// Parks the reader until `written` reaches `target`, the pump stops, the
-    /// transfer is abandoned, or something wakes it: every wake is a hint, and
-    /// the caller reads the conditions again.
     private func park(until target: Int) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let now = state.withLock { state -> Bool in
@@ -250,7 +185,6 @@ final class PulledTransfer: Sendable {
 
     private var isAbandoned: Bool { state.withLock { $0.phase.isAbandoned } }
 
-    /// The next chunk, or `nil` at the end of the body.
     func next() async throws -> [UInt8]? {
         let second = state.withLock { state -> Bool in
             defer { state.reading = true }
@@ -270,7 +204,6 @@ final class PulledTransfer: Sendable {
         let taken = read.load(ordering: .relaxed)
         while written.load(ordering: .sequentiallyConsistent) == taken {
             if ended.load(ordering: .sequentiallyConsistent) {
-                // The pump's last bytes are published before it ends.
                 if written.load(ordering: .sequentiallyConsistent) > taken { break }
                 return try deliverEnd()
             }
@@ -278,12 +211,10 @@ final class PulledTransfer: Sendable {
             if isAbandoned { throw CancellationError() }
         }
         if written.load(ordering: .sequentiallyConsistent) - taken < chunk, !ended.load(ordering: .sequentiallyConsistent) {
-            // Less than a chunk: wait for one, or for `linger`, whichever comes first.
             let clock = ContinuousClock()
             let lingerEnds = clock.now.advanced(by: Self.linger)
             await withTaskGroup(of: Void.self) { group in
                 group.addTask {
-                    // Cancelled once the chunk has filled: the wake is not sent.
                     guard (try? await clock.sleep(until: lingerEnds, tolerance: .zero)) != nil else { return }
                     self.wakeReader()
                 }
@@ -305,8 +236,6 @@ final class PulledTransfer: Sendable {
         return bytes
     }
 
-    /// The end, told once: `nil` for a finished body, the failure for one that
-    /// failed, then `nil`; `CancellationError` once abandoned.
     private func deliverEnd() throws -> [UInt8]? {
         let end = try state.withLock { state throws(CancellationError) -> End? in
             switch state.phase {
@@ -325,11 +254,6 @@ final class PulledTransfer: Sendable {
         return nil
     }
 
-    // MARK: Abandoning
-
-    /// Ends the transfer from the consumer's side: the pump and the data task
-    /// are cancelled, what was held is dropped, and a reader that is waiting or
-    /// comes later gets `CancellationError`. Harmless after the end.
     func abandon() {
         let (reader, waitingPump, running) = state.withLock { state in
             guard !state.phase.isAbandoned else {
@@ -351,13 +275,6 @@ final class PulledTransfer: Sendable {
     }
 }
 
-/// The bytes between the pump and the reader.
-///
-/// One writer and one reader, never at the same slot: the pump writes a slot
-/// only after the reader's `read` says it was taken, and the reader copies a
-/// slot only after the pump's `written` says it was stored. Both counters are
-/// sequentially consistent atomics in `PulledTransfer`, which orders each
-/// slot's write before its read and its read before its next write.
 // stoic:allow(unchecked-sendable): one writer and one reader, ordered by PulledTransfer's `written` and `read` (see above)
 @safe
 final class ByteRing: @unchecked Sendable {
@@ -374,13 +291,11 @@ final class ByteRing: @unchecked Sendable {
         unsafe storage.deallocate()
     }
 
-    /// Stores `byte` at `slot`, which is below `capacity`.
     @inline(__always)
     func store(_ byte: UInt8, at slot: Int) {
         unsafe storage[slot] = byte
     }
 
-    /// `count` bytes from `start`, wrapping at the end of the ring.
     func copy(from start: Int, count: Int) -> [UInt8] {
         let first = min(count, capacity - start)
         return unsafe [UInt8](unsafeUninitializedCapacity: count) { buffer, initialized in

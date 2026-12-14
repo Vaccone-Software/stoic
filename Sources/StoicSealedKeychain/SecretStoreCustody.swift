@@ -83,8 +83,6 @@ public struct SecretStoreCustody: KeyCustody {
 }
 
 extension CustodyError {
-    /// Nothing a secret store refuses is "absent": every case but an invalid
-    /// key or value means the item may exist (table on ``SecretStoreCustody``).
     init(_ error: SecretStoreError) {
         switch error {
         case .locked: self = .unavailable(.locked)

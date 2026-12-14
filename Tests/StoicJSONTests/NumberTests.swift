@@ -7,14 +7,12 @@ private func number(_ lexeme: String) throws -> JSONNumber {
 
 @Suite("Numbers")
 struct NumberTests {
-    // MARK: Exactness
-
     @Test func integerAbove2To53IsExactInt64ButNotExactDouble() throws {
         let n = try number("9007199254740993")
         #expect(n.int64 == 9_007_199_254_740_993)
         #expect(n.uint64 == 9_007_199_254_740_993)
         #expect(n.isInteger)
-        #expect(n.double == 9_007_199_254_740_992)  // the nearest double, not the number
+        #expect(n.double == 9_007_199_254_740_992)
         #expect(!n.isExactlyRepresentableAsDouble)
     }
 
@@ -46,8 +44,6 @@ struct NumberTests {
     }
 
     @Test func overflowIsOutOfRangeNeverInfinity() throws {
-        // A number that could be built but not parsed would break every
-        // encoding's promise to parse back; so it cannot be built.
         #expect(JSONNumber(lexeme: "1e400") == nil)
         #expect(JSONNumber(lexeme: "-1e400") == nil)
         #expect(JSONNumber(lexeme: "1e99999999999999999999999") == nil)
@@ -55,11 +51,9 @@ struct NumberTests {
     }
 
     @Test func underflowToZeroIsOutOfRangeToo() throws {
-        // Decision: a nonzero number that would round to zero is out of
-        // range, like overflow. One rule, and no silent 0.
         #expect(JSONNumber(lexeme: "1E-400") == nil)
         #expect(JSONNumber(lexeme: "1e-324") == nil)
-        #expect(try number("0e-400").double == 0)  // actual zero is fine
+        #expect(try number("0e-400").double == 0)
         #expect(try number("0.000e500").double == 0)
     }
 
@@ -73,8 +67,6 @@ struct NumberTests {
 
     @Test(arguments: [801, 10_000, 100_000, 1_000_000])
     func rangeIsDecidedByTheNumberNotTheLengthOfItsText(digits: Int) throws {
-        // The standard library's conversion gives up on long text; a number
-        // about 0.78 is in range however many digits spell it.
         let sevens = String(repeating: "7", count: digits)
         #expect(try number("0." + sevens).double == 0.7777777777777778)
         #expect(try number("-0." + sevens + "e-300").double == -0.7777777777777778e-300)
@@ -85,9 +77,6 @@ struct NumberTests {
     }
 
     @Test func longLexemesRoundLikeTheStandardLibraryWhereItCanStillTell() throws {
-        // Past 800 digits the conversion keeps the first 800 and a sticky 1;
-        // under ten thousand the standard library still converts the whole
-        // text, so the two must agree.
         var random = SeededGenerator(seed: 0xD161)
         for _ in 0..<300 {
             let length = Int.random(in: 801...4000, using: &random)
@@ -153,8 +142,6 @@ struct NumberTests {
         #expect(!(try number("3.14159265358979323846264338327950288").isExactlyRepresentableAsDouble))
     }
 
-    // MARK: Equality and hashing
-
     @Test func equalityIsNumericAcrossSpellings() throws {
         let spellings = ["1", "1.0", "1e0", "1E0", "10e-1", "0.1e1", "1.000", "0.01e2", "100e-2"]
         let numbers = try spellings.map(number)
@@ -167,8 +154,6 @@ struct NumberTests {
         #expect(try number("10") != number("1"))
         #expect(try number("0.1") != number("0.01"))
     }
-
-    // MARK: Construction
 
     @Test func integerConstructorsAreCanonical() {
         #expect(JSONNumber(0).lexeme == "0")
@@ -222,8 +207,6 @@ struct NumberTests {
         }
     }
 
-    // MARK: Lexeme validation
-
     @Test(arguments: ["0", "-0", "1", "-1", "10", "0.5", "-0.5", "1e5", "1E5", "1e+5", "1e-5", "1.5e5", "123456789"])
     func wellFormedLexemes(_ text: String) {
         #expect(JSONNumber(lexeme: text) != nil)
@@ -235,12 +218,9 @@ struct NumberTests {
     }
 
     @Test func wellFormedButOutOfRangeLexemesAreRefused() throws {
-        // Built, it would encode to text the parser refuses.
         #expect(JSONNumber(lexeme: "1e400") == nil)
         #expect(throws: JSONParseError.self) { try JSONValue(parsing: "1e400") }
     }
-
-    // MARK: Order and multiples
 
     @Test func orderIsNumericAcrossSpellingsAndSigns() throws {
         func order(_ a: String, _ b: String) throws -> Int {
@@ -258,7 +238,6 @@ struct NumberTests {
     }
 
     @Test func orderIsExactPastAnyFixedPrecision() throws {
-        // Forty-two digits: a Double, or 38 digits of Decimal, calls these equal.
         let above = try number("10.0000000000000000000000000000000000000001")
         #expect(above > (try number("10")))
         #expect(try number("-10.0000000000000000000000000000000000000001") < number("-10"))
@@ -280,15 +259,11 @@ struct NumberTests {
         #expect(try multiple("7e300", of: "7e-300"))
         #expect(try multiple("2.5", of: "1.25"))
         #expect(try !multiple("2.5", of: "1.5"))
-        // A step of more than 37 digits takes the long-division path.
         let step = "1" + String(repeating: "0", count: 40) + "3"
         #expect(try multiple(step + "0", of: step))
         #expect(try !multiple(step + "1", of: step))
-        // A long dividend is judged exactly, not rounded into one that passes.
         #expect(try !multiple("0.1" + String(repeating: "0", count: 60) + "1", of: "0.1"))
     }
-
-    // MARK: Canonical spelling
 
     @Test func canonicalSpellingNormalisesEquivalentNumbers() throws {
         let cases: [(String, String)] = [
@@ -305,17 +280,14 @@ struct NumberTests {
     @Test func canonicalSpellingNeverLosesDigitsTheSourceHad() throws {
         #expect(try number("9007199254740993").canonicalLexeme == "9007199254740993")
         #expect(try number("0.10000000000000000555").canonicalLexeme == "0.10000000000000000555")
-        // Twenty-three digits: past ECMAScript's 21-digit window, so exponent form.
         #expect(try number("12345678901234567890123").canonicalLexeme == "1.2345678901234567890123e+22")
     }
 
     @Test func rfc8785NumberSamples() throws {
-        // RFC 8785 section 3.2.4, where the number fits a double exactly.
         #expect(try number("1E30").canonicalLexeme == "1e+30")
         #expect(try number("4.50").canonicalLexeme == "4.5")
         #expect(try number("2e-3").canonicalLexeme == "0.002")
         #expect(try number("0.000000000000000000000000001").canonicalLexeme == "1e-27")
-        // The RFC rounds this through a double; Stoic keeps the digits it was given.
         #expect(try number("333333333.33333329").canonicalLexeme == "333333333.33333329")
     }
 

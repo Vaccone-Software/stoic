@@ -6,23 +6,11 @@ internal import Foundation
 internal import Synchronization
 internal import XPC
 
-/// The system's side of a host: an `XPCListener` for the bundled service,
-/// a watchdog timer on a queue of its own, and an exit queue no request
-/// ever holds.
 enum SystemListener {
-    /// Where the process exits: a queue no request holds, so an exit is
-    /// never stuck behind the work it ends.
     static let exitQueue = DispatchQueue(label: "stoic.xpc.exit")
 
-    /// Where the watchdog checks: off the listener's queue and off the
-    /// cooperative pool, so handlers that block every thread of the pool
-    /// cannot stop the watchdog that ends them.
     static let watchdogQueue = DispatchQueue(label: "stoic.xpc.watchdog")
 
-    /// How long a service that has decided to exit goes on refusing
-    /// requests ("exiting", never run) before it exits: a request already on
-    /// its way when the decision was made is answered, not lost with the
-    /// process and left `.unknown`.
     static let exitDrain: UInt32 = 250_000
 
     static func run(_ host: XPCHost, service: String) -> Never {
@@ -35,7 +23,7 @@ enum SystemListener {
                     exit(code)
                 }
             },
-            watch: { _ in }  // the timer below checks every half second
+            watch: { _ in }
         ))
         let watchdog = DispatchSource.makeTimerSource(queue: watchdogQueue)
         watchdog.schedule(deadline: .now() + .milliseconds(500), repeating: .milliseconds(500), leeway: .milliseconds(100))
@@ -63,12 +51,6 @@ enum SystemListener {
     }
 }
 
-/// A message from a session, answered once, from any queue.
-///
-/// `XPCReceivedMessage` is not `Sendable`, and Swift 6 refuses every way of
-/// carrying it off the listener's queue: a capture in a `Task`, a move into a
-/// `Mutex` (the handler's parameter is not `sending`). This wrapper is the
-/// one audited exception (design/25, Origin).
 // stoic:allow(unchecked-sendable): the message is decoded only on the listener's queue, before it is shared; replying is thread-safe in libxpc, and the Mutex makes it happen once.
 final class SystemMessage: HostMessage, @unchecked Sendable {
     private let message: XPCReceivedMessage

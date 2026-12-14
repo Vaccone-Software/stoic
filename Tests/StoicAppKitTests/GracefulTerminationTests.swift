@@ -47,10 +47,6 @@ struct GracefulTerminationTests {
         #expect(events.names.contains("lifecycle.terminate_overran"))
     }
 
-    /// A shutdown step that blocks its thread (a synchronous call into a
-    /// framework that has stopped answering) must not hold the deadline
-    /// hostage: it runs off the main actor, so the timer still fires and the
-    /// reply still goes out, with what was left running named in the event.
     @Test func aBlockingShutdownStepStillQuitsAtTheDeadline() async {
         let clock = TestClock()
         let replies = SendableReplies()
@@ -77,8 +73,6 @@ struct GracefulTerminationTests {
     private func withEvents<T>(_ events: RecordingInstrumentation, _ body: () -> T) -> T { body() }
 }
 
-/// Blocks the calling thread, which is what the step under test must be able
-/// to do. Bounded so a regression fails the test instead of hanging it.
 private func blockThread(on semaphore: DispatchSemaphore) {
     _ = semaphore.wait(timeout: .now() + 5)
 }

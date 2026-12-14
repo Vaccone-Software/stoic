@@ -3,21 +3,12 @@ import StoicJSON
 import StoicSchema
 import Testing
 
-/// The value at a path of object keys.
 func at(_ value: JSONValue, _ path: String...) -> JSONValue? {
     var current: JSONValue? = value
     for key in path { current = current?.object?[key] }
     return current
 }
 
-/// The macro is sugar, so a macro-written schema and the same schema written
-/// by hand must be indistinguishable: the same tree, the same JSON Schema,
-/// and the same verdict, value and issues on every document either accepts
-/// or refuses.
-///
-/// "Every document" is the generator's: valid ones, and each valid one with
-/// every minimal violation applied, decoded strictly and leniently, and
-/// encoded in every style.
 func expectEquivalent<Value: Sendable & Equatable>(
     _ macro: Schema<Value>, _ hand: Schema<Value>, seeds: Range<UInt64> = 0..<12,
     sourceLocation: Testing.SourceLocation = #_sourceLocation

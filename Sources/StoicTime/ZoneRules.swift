@@ -46,28 +46,21 @@ public struct ZoneRules: Sendable {
         .seconds(try offsetSeconds(of: zone, atSecond: Self.wholeSeconds(moment.sinceEpoch)))
     }
 
-    /// The offset in seconds at the whole second `second` since the epoch.
     func offsetSeconds(of zone: TimeZoneID, atSecond second: Int64) throws(TimeError) -> Int {
         if let fixed = zone.fixedOffset { return fixed }
         guard let offset = source.offset(of: zone.identifier, atSecond: second) else { throw .unknownZone(zone) }
         return offset
     }
 
-    /// The whole seconds of `duration`, rounded towards the past, clamped to
-    /// what an `Int64` holds: offsets change only on whole seconds, and no
-    /// zone has rules past the year 9999.
     static func wholeSeconds(_ duration: Duration) -> Int64 {
         let (seconds, _) = floorDivision(duration.attoseconds, by: 1_000_000_000_000_000_000)
         return Int64(clamping: seconds)
     }
 }
 
-/// A source of zone offsets: the system's or a test's.
 protocol ZoneRulesSource: Sendable {
     var version: String { get }
     var deviceZone: TimeZoneID { get }
-    /// Seconds east of UTC in the zone named `identifier` at the whole
-    /// second `second` since the epoch, or `nil` if the zone is unknown.
     func offset(of identifier: String, atSecond second: Int64) -> Int?
 }
 
@@ -96,8 +89,6 @@ public func withZoneRules<R, Failure: Error>(
 ) throws(Failure) -> R {
     try ZoneRules.$stored.withValueTyped(rules, operation: operation)
 }
-
-// MARK: - Scripted rules
 
 /// Zone rules a test writes: each zone's offsets and the instants they
 /// change, and a version, all of which the test can change while it runs.
@@ -129,7 +120,6 @@ public final class ScriptedZoneRules: Sendable {
 
     private struct Zone {
         var initialOffset: Int
-        /// Sorted by instant: (the whole second it starts, its offset).
         var transitions: [(second: Int64, offset: Int)]
     }
 
@@ -187,7 +177,6 @@ public final class ScriptedZoneRules: Sendable {
     private func offset(of identifier: String, atSecond second: Int64) -> Int? {
         state.withLock { state in
             guard let zone = state.zones[identifier] else { return nil }
-            // The last transition at or before `second`.
             var low = 0
             var high = zone.transitions.count
             while low < high {

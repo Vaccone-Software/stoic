@@ -38,11 +38,9 @@ struct ScheduleTests {
     }
 
     @Test func worstCaseCountsEveryAttemptAndEveryDelayAsAStrugglingDeviceStretchesIt() {
-        // Two attempts of 2.5 s, and one 650 ms delay stretched eight times.
         let schedule = Schedule.fixed(.milliseconds(650)).attempts(2)
         #expect(schedule.maximumTotalDelay == .milliseconds(650))
         #expect(schedule.worstCase(attemptTimeout: .milliseconds(2500)) == .milliseconds(10_200))
-        // A cap is the last word: never stretched past it.
         let capped = Schedule.fixed(.milliseconds(650)).capped(at: .seconds(1)).attempts(2)
         #expect(capped.worstCase(attemptTimeout: .milliseconds(2500)) == .milliseconds(6000))
         let defaultCap = Schedule.exponential(base: .seconds(100)).attempts(3)
@@ -114,8 +112,6 @@ struct ScheduleTests {
     }
 
     @Test func randomSchedulesRespectTheirCapsAndNeverGoNegative() {
-        // Property: for many generated schedules, every jittered delay lies
-        // within [0, cap] and the bounded ones stop where they say they will.
         var generator = RandomSource.seeded(2026).generator()
         for _ in 0..<300 {
             let base = Duration.milliseconds(Int.random(in: 0...5_000, using: &generator))
@@ -173,13 +169,11 @@ struct ScheduleReviewTests {
     }
 
     @Test func anElapsedLimitNeverSchedulesADelayPastIt() {
-        // The limit is when waiting must be over: a minute's delay does not
-        // fit a ten-second limit, even when it would begin inside it.
         #expect(Schedule.fixed(.seconds(60)).upTo(elapsed: .seconds(10)).maximalDelays(limit: 5) == [])
         var stepper = Schedule.fixed(.seconds(4)).upTo(elapsed: .seconds(10)).makeStepper(random: RandomSource.seeded(1).generator())
-        #expect(stepper.next(elapsed: .seconds(1)) == .seconds(4))   // ends at 5 s
-        #expect(stepper.next(elapsed: .seconds(6)) == .seconds(4))   // ends at exactly 10 s
-        #expect(stepper.next(elapsed: .seconds(7)) == nil)           // would end at 11 s
+        #expect(stepper.next(elapsed: .seconds(1)) == .seconds(4))
+        #expect(stepper.next(elapsed: .seconds(6)) == .seconds(4))
+        #expect(stepper.next(elapsed: .seconds(7)) == nil)
     }
 
     @Test func decorrelatedRaisesACapBelowItsBase() {
@@ -187,8 +181,6 @@ struct ScheduleReviewTests {
         #expect(delays == [.seconds(2), .seconds(2), .seconds(2)])
     }
 
-    /// A trap cannot be caught in-process, so the check runs in a child
-    /// process that must die on it.
     @Test(.failureMode("design/02", "`decorrelated` is given a base that is not positive"))
     func decorrelatedRefusesABaseThatCouldNeverBackOff() async {
         await #expect(processExitsWith: .failure) {
@@ -200,7 +192,6 @@ struct ScheduleReviewTests {
     }
 
     @Test func boundsAreStructuralAndCheap() {
-        // Previously O(n) in time and memory, and wrong under jitter + elapsed.
         let huge = Schedule.immediate.attempts(Int.max)
         #expect(huge.maximumAttempts == Int.max)
         #expect(huge.maximumTotalDelay == .zero)

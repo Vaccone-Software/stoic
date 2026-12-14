@@ -1,15 +1,10 @@
 #if STOIC_CRYPTO
-// No `@testable` here, on purpose: this file sees only what a downstream
-// package sees, so it fails to compile if a type a codec's tests need to
-// build has lost its public initializer.
 import StoicSealed
 import StoicStore
 import Testing
 
 @Suite("SealedJournal.Replay as a value")
 struct ReplayValueTests {
-    /// What Lodestar's codec tests do: build a replay by hand, hand it to the
-    /// function that decodes one, and compare.
     private func decode(_ replay: SealedJournal.Replay) -> [String] {
         (replay.snapshot.map { [String(decoding: $0.bytes, as: UTF8.self)] } ?? [])
             + replay.records.map { "\($0.sequence):" + String(decoding: $0.bytes, as: UTF8.self) }

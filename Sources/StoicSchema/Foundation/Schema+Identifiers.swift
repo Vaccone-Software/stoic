@@ -5,8 +5,6 @@ public import Foundation
 #endif
 internal import StoicJSON
 
-// MARK: - URL
-
 /// Which URLs a schema accepts.
 public enum URLFormat: Sendable, Hashable, CaseIterable {
     /// A URL with a scheme: `https://example.com/a`, `mailto:a@example.com`.
@@ -61,8 +59,6 @@ extension URL: Schematic {
     public static var schema: Schema<URL> { .url() }
 }
 
-// MARK: - UUID
-
 extension Schema where Value == UUID {
     /// A UUID in its 8-4-4-4-12 hexadecimal form. Upper and lower case are
     /// read alike; it is written in lower case, the form RFC 9562 asks for.
@@ -100,8 +96,6 @@ extension Schema where Value == UUID {
 extension UUID: Schematic {
     public static var schema: Schema<UUID> { .uuid }
 }
-
-// MARK: - Data
 
 /// How bytes are spelt in a JSON string.
 public enum DataFormat: Sendable, Hashable, CaseIterable {
@@ -155,7 +149,6 @@ extension Data: Schematic {
     public static var schema: Schema<Data> { .data() }
 }
 
-/// Base64 in either alphabet, with a reason for what is wrong.
 enum Base64 {
     static func decode(_ text: String, url: Bool) -> Result<Data, FormatFailure> {
         var standard = ""

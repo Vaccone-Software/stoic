@@ -2,7 +2,6 @@
 import StoicTesting
 import Testing
 
-/// A policy that logs when it is entered and left, and can refuse.
 struct Tracer: Policy {
     let name: String
     let log: OrderLog
@@ -24,10 +23,6 @@ struct Tracer: Policy {
 
 @Suite("Pipeline")
 struct PipelineTests {
-    // MARK: - Order and nesting
-
-    /// A trap cannot be caught in-process, so each check runs in a child
-    /// process that must die on it.
     @Test(.failureMode("design/10", "a pipeline's stages are out of the recommended order"))
     func aPipelineOutOfOrderIsRefusedWhenBuilt() async {
         await #expect(processExitsWith: .failure) {
@@ -40,7 +35,6 @@ struct PipelineTests {
             _ = Pipeline(Bulkhead(maxConcurrent: 1, label: "api"), RateLimiter(rate: 1, label: "api"))
         }
         await #expect(processExitsWith: .failure) {
-            // A nested pipeline counts as its stages written in place.
             _ = Pipeline(Pipeline(RateLimiter(rate: 1, label: "api")), CircuitBreaker(label: "api"))
         }
     }
@@ -72,8 +66,6 @@ struct PipelineTests {
         let breaker = CircuitBreaker(label: "api", testConfiguration(minimumCalls: 1))
         let bulkhead = Bulkhead(maxConcurrent: 1, label: "api")
         func call(_ fails: Bool) async -> PolicyError<Boom>? {
-            // Nested by hand, the error is PolicyError<PolicyError<Boom>>;
-            // flattened() makes it the PolicyError<Boom> a Pipeline throws.
             do throws(PolicyError<PolicyError<Boom>>) {
                 _ = try await breaker.execute { () async throws(PolicyError<Boom>) -> Int in
                     try await bulkhead.execute { () async throws(Boom) -> Int in
@@ -90,7 +82,6 @@ struct PipelineTests {
         let failure = await call(true)
         #expect(failure?.failure == .failed)
         breaker.forceClosed()
-        // An inner refusal is `.rejected`, and the breaker does not count it.
         let gate = AsyncGate()
         let holder = Task { _ = await outcome(of: bulkhead) { await gate.wait() } }
         await waitUntil { gate.waiterCount == 1 }
@@ -126,7 +117,6 @@ struct PipelineTests {
             let pipeline = Pipeline(stages)
             let result = await outcome(of: pipeline) { () throws(Boom) in log.append("operation") }
             guard case .failure(let error) = result else { return unexpected("expected a rejection") }
-            // One level: `.rejected`, never `.failed(.rejected(…))`.
             #expect(error.rejection?.label == "stage \(refusingDepth)")
             #expect(error.failure == nil)
             #expect(!log.values.contains("operation"))
@@ -169,12 +159,12 @@ struct PipelineTests {
             let limiter = RateLimiter(rate: 1, burst: 1, queueLimit: 0, label: "api", clock: clock.erased)
             let pipeline = Pipeline(breaker, limiter)
             await breaker.failUntilOpen()
-            #expect(limiter.tryAcquire())                 // drain the bucket
-            await clock.advance(by: .milliseconds(30_000))   // the breaker half-opens; the bucket refills one permit
-            #expect(limiter.tryAcquire())                 // drain it again
+            #expect(limiter.tryAcquire())
+            await clock.advance(by: .milliseconds(30_000))
+            #expect(limiter.tryAcquire())
             let refusal = await rejection(from: pipeline) { () throws(Boom) in unexpected() }
             #expect(refusal?.reason == .rateLimited)
-            #expect(breaker.state == .halfOpen)           // the probe permit came back
+            #expect(breaker.state == .halfOpen)
             await clock.advance(by: .seconds(1))
             let result = await outcome(of: pipeline) { 1 }
             if case .success = result {} else { unexpected("the probe should run") }
@@ -187,12 +177,11 @@ struct PipelineTests {
         await withBreakerWorld { clock, events in
             let breaker = CircuitBreaker(label: "api", testConfiguration(), clock: clock.erased)
             await breaker.failUntilOpen()
-            await clock.advance(by: .seconds(10))   // 20 s of the open period remain
+            await clock.advance(by: .seconds(10))
             let pipeline = Pipeline(
                 Retrying(.fixed(.seconds(1)).attempts(3), budget: .unlimited, label: "api"),
                 breaker
             )
-            // The schedule says one second; the breaker says twenty: fail fast.
             let result = await outcome(of: pipeline) { 42 }
             guard case .failure(let error) = result else { return unexpected("expected the breaker's refusal") }
             #expect(error.rejection?.reason == .circuitOpen)
@@ -208,15 +197,13 @@ struct PipelineTests {
         await withBreakerWorld { clock, events in
             let breaker = CircuitBreaker(label: "api", testConfiguration(), clock: clock.erased)
             await breaker.failUntilOpen()
-            await clock.advance(by: .seconds(10))   // 20 s of the open period remain
+            await clock.advance(by: .seconds(10))
             let pipeline = Pipeline(
                 Retrying(.fixed(.seconds(30)).attempts(3), budget: .unlimited, label: "api"),
                 breaker
             )
             let task = Task { await outcome(of: pipeline) { 42 } }
             await clock.waitForSleepers(count: 1)
-            // The breaker's twenty seconds, stretched by up to a tenth so that
-            // callers turned away together do not all reach the probe at once.
             let delay = events.events(named: "retry.attempt_failed").first?.duration("delay")
             #expect(delay.map { $0 >= .seconds(20) && $0 <= .seconds(22) } == true, "waited \(String(describing: delay))")
             await clock.advance(by: .seconds(22))
@@ -227,16 +214,11 @@ struct PipelineTests {
     }
 
     @Test func callersTurnedAwayTogetherReachTheProbeAtDifferentTimes() {
-        // The jitter is drawn per call site and attempt under a seed, and per
-        // call in production: under the system source two waits differ.
         var first = RandomSource.system.generator(discriminator: 2, fileID: "a", line: 1)
         var second = RandomSource.system.generator(discriminator: 2, fileID: "a", line: 1)
         #expect(first.next() != second.next())
     }
 
-    /// An inner `withTimeout` cancels a hung attempt, and the retry stage sees
-    /// a plain cancellation, which it takes for the caller's and stops on.
-    /// `Retrying(attemptTimeout:)` knows the attempt timed out, so it retries.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/10", "an attempt under `Retrying(attemptTimeout:)` runs out of time"))
     func retryingBoundsEachAttemptAndRetriesOneThatTimesOut() async {
         let clock = TestClock()
@@ -249,21 +231,17 @@ struct PipelineTests {
             let task = Task {
                 await outcome(of: pipeline) { () async throws -> Int in
                     calls.mutate { $0 += 1 }
-                    try await clock.sleep(for: .seconds(3600))   // hangs until its attempt is cut off
+                    try await clock.sleep(for: .seconds(3600))
                     return 1
                 }
             }
-            // Each wait is for sleeps begun since the last advance: the cut-off
-            // attempt's own sleep is cancelled, not gone, the moment the
-            // timeout fires, so counting what is asleep would take it for the
-            // backoff.
             var mark = clock.totalSleeps
             for attempt in 1...3 {
-                await clock.waitForSleepers(newerThan: mark, count: 2)       // the attempt, and its timeout
+                await clock.waitForSleepers(newerThan: mark, count: 2)
                 mark = clock.totalSleeps
                 await clock.advance(by: .seconds(2))
                 if attempt < 3 {
-                    await clock.waitForSleepers(newerThan: mark)             // the backoff
+                    await clock.waitForSleepers(newerThan: mark)
                     mark = clock.totalSleeps
                     await clock.advance(by: .seconds(1))
                 }
@@ -277,8 +255,6 @@ struct PipelineTests {
 
     @Test(.failureMode("design/10", "a `Retrying` stage with a custom classifier runs inside a pipeline"))
     func aCustomRetryingClassifierSeesTheOperationsOwnErrorAloneAndInAPipeline() async {
-        // Retry `.failed`, stop on anything else: written against the
-        // operation's error type, as a caller would write it.
         let classifier = RetryClassifier<any Error> { ($0 as? Boom) == .failed ? .retry : .stop }
         let stage = Retrying(.fixed(.seconds(1)).attempts(3), budget: .unlimited, classify: classifier)
         let alone = SendableBox(0)
@@ -296,8 +272,6 @@ struct PipelineTests {
         #expect(alone.value == 3)
         #expect(inPipeline.value == 3, "the classifier was handed the PolicyError, not Boom")
     }
-
-    // MARK: - Retrying's stops
 
     @Test(.timeLimit(.minutes(1)), .failureMode("design/10", "`Retrying`'s caller is cancelled during a backoff"))
     func aCallerCancelledDuringRetryingsBackoffIsARejectionForCancellation() async {
@@ -320,8 +294,6 @@ struct PipelineTests {
     }
 
     @Test(.timeLimit(.minutes(1))) func aBackoffCancelledByADeadlineIsARejectionForTheDeadline() async {
-        // Retry never starts a backoff that outlasts Deadline.current, so the
-        // cause is recorded by hand, as a deadline Stoic did not set would.
         let clock = TestClock()
         let cause = CancellationCauseBox()
         let task = Task {
@@ -393,17 +365,14 @@ struct PipelineTests {
                     throw .failed
                 }
             }
-            // Attempts 1 and 2 fail (t = 0, 200 ms) and open the breaker; attempt 3
-            // (t = 400 ms) is rejected for 30 s, far longer than the schedule's
-            // 200 ms, so the retry stops: the breaker said "fail fast".
             for _ in 0..<2 {
                 await clock.waitForSleepers(count: 1)
                 await clock.advanceToNextDeadline()
             }
             let result = await task.value
             guard case .failure(let error) = result else { return unexpected("expected a failure") }
-            #expect(error.rejection?.reason == .circuitOpen)   // one flat level
-            #expect(calls.value == 2)                           // the rejected attempt never ran it
+            #expect(error.rejection?.reason == .circuitOpen)
+            #expect(calls.value == 2)
             let delays = events.events(named: "retry.attempt_failed").map { $0.duration("delay") }
             #expect(delays == [.milliseconds(200), .milliseconds(200)])
             #expect(events.events(named: "retry.breaker_open").count == 1)
@@ -441,7 +410,7 @@ struct PipelineTests {
             #expect(clock.now.offset == .milliseconds(400))
             #expect(breaker.snapshot.calls == 3)
             #expect(breaker.snapshot.failures == 2)
-            #expect(limiter.availablePermits == 99)   // 100, less one per call, refilled between
+            #expect(limiter.availablePermits == 99)
             #expect(bulkhead.activeCount == 0)
             #expect(events.events(named: "retry.attempt_failed").count == 2)
             #expect(events.events(named: "retry.succeeded").count == 1)
@@ -454,7 +423,6 @@ struct PipelineTests {
             let pipeline = Pipeline(breaker, Bulkhead(maxConcurrent: 4, label: "api"))
             let task = Task { () async -> Result<Int, PolicyError<Boom>> in
                 do throws(PolicyError<Boom>) {
-                    // withTimeout passes the pipeline's error type through untouched.
                     return .success(try await withTimeout(.seconds(5)) { () async throws(PolicyError<Boom>) -> Int in
                         try await pipeline.execute { () async throws(Boom) -> Int in
                             do { try await clock.sleep(until: .init(offset: .seconds(100)), tolerance: nil) } catch { throw .failed }
@@ -470,8 +438,6 @@ struct PipelineTests {
             let result = await task.value
             guard case .failure(let error) = result else { return unexpected("expected the timeout to cut the call short") }
             #expect(error.failure == .failed)
-            // The timeout's deadline cut the call short: the dependency did
-            // not answer in time, which is a slow failure.
             #expect(breaker.state == .open)
             #expect(events.events(named: "breaker.opened").first?.number("failures") == 1)
             #expect(events.events(named: "breaker.recorded").first?.text("reason") == "timed_out")
@@ -489,11 +455,11 @@ struct PipelineTests {
             for _ in 0..<2 {
                 let task = Task {
                     await outcome(of: pipeline) { () async throws -> Int in
-                        try await clock.sleep(for: .seconds(3600))   // the dependency hangs
+                        try await clock.sleep(for: .seconds(3600))
                         return 1
                     }
                 }
-                await clock.waitForSleepers(count: 2)   // the attempt and its timeout
+                await clock.waitForSleepers(count: 2)
                 await clock.advance(by: .seconds(2))
                 _ = await task.value
             }
@@ -504,8 +470,6 @@ struct PipelineTests {
 
     @Test(.timeLimit(.minutes(1)), .failureMode("design/10", "a call waits in an inner bulkhead's or limiter's queue"))
     func timeQueuedInAnInnerBulkheadIsNotTheDependencysLatency() async {
-        // Every call the dependency serves takes 0.9 s, under the 1 s
-        // slow-call duration; the second also waits 0.9 s for the slot.
         await withBreakerWorld { clock, events in
             let breaker = CircuitBreaker(
                 label: "api", testConfiguration(window: .calls(10), minimumCalls: 2, slowAfter: .seconds(1), slowRate: 0.5),
@@ -541,7 +505,7 @@ struct PipelineTests {
                 clock: clock.erased
             )
             let limiter = RateLimiter(rate: 1, per: .seconds(5), label: "api", clock: clock.erased)
-            #expect(limiter.tryAcquire())   // the bucket is empty: the next permit is 5 s away
+            #expect(limiter.tryAcquire())
             let pipeline = Pipeline(breaker, limiter)
             let task = Task {
                 await outcome(of: pipeline) { () async throws -> Int in
@@ -549,9 +513,9 @@ struct PipelineTests {
                     return 1
                 }
             }
-            await clock.waitForSleepers(count: 1)   // waiting for the permit
+            await clock.waitForSleepers(count: 1)
             await clock.advance(by: .seconds(5))
-            await clock.waitForSleepers(count: 1)   // the call itself
+            await clock.waitForSleepers(count: 1)
             await clock.advance(by: .milliseconds(100))
             _ = await task.value
             #expect(breaker.snapshot.calls == 1)
@@ -575,7 +539,6 @@ struct PipelineTests {
             await clock.waitForSleepers(count: 2)
             await clock.advance(by: .seconds(2))
             _ = await task.value
-            // The caller was not cancelled; the attempt timed out: a failure, which opened it.
             #expect(breaker.state == .open)
             #expect(events.events(named: "breaker.opened").first?.number("failures") == 1)
         }

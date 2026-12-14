@@ -15,7 +15,6 @@ struct SlugRule {}
 @Refined([Int].self, .count(1...3), .unique)
 enum TriadRule {}
 
-/// The same refinement by hand.
 enum HandScrollSpeedRule: Refinement {
     typealias Base = Double
     static var constraints: [Constraint] { [.range(0.1...10), .finite] }

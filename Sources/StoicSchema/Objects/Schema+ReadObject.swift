@@ -1,30 +1,5 @@
 public import StoicJSON
 
-// Objects without a default instance (form (b)).
-//
-// Why this shape. A type with no `init()` can only be built by calling an
-// initialiser with every field in hand, and Swift gives a builder only two
-// ways to hold a field that failed to decode: stop (throw) or substitute a
-// value of the field's type, which does not exist for an arbitrary type. A
-// `try ctx.field(...)` style therefore stops at the first bad field, which
-// is exactly the behaviour this layer exists to avoid.
-//
-// So the declaration is split in two steps that cannot be confused. Step
-// one *reads* each field and returns a `Slot`, a handle that is not the
-// value: it cannot be used as one, and a failed read is just an empty slot,
-// so reading carries on. Step two, `build`, is a closure that turns the
-// slots into the value, and the only way to get a slot's value is through
-// the `Values` token that `build` passes in, which exists only when every
-// slot is full. The framework runs `build` if and only if nothing failed,
-// so a missing value cannot be observed, and every field's issues have been
-// collected before the initialiser is called.
-//
-// The same closure runs once at declaration time with a reader that
-// describes instead of decoding, which is how the schema learns its own
-// shape (keys, documentation, requiredness) without a second declaration.
-// The closure must therefore be a pure description: read the fields, call
-// `build`, do nothing else.
-
 /// What a field read produced: a value, or nothing because the read failed.
 ///
 /// A slot is deliberately not the value. It is a receipt, redeemed through
@@ -66,18 +41,14 @@ public final class ObjectReader<Root: Sendable> {
     var succeeded = true
     var nodes: [FieldNode] = []
     var codecs: [FieldCodec<Root>] = []
-    /// Set by ``unknownKeys(_:)`` while describing.
     var preserved: (@Sendable (Root) -> JSONObject)?
 
-    /// A reader that records the declaration and decodes nothing.
     init() {
         mode = .describing
         state = DecodeState(options: .strict)
         scan = ObjectScan(object: JSONObject(), keys: DeclaredKeys([], spellings: .exact, in: ""))
     }
 
-    /// A reader that decodes `object`. The state is a placeholder until the
-    /// caller swaps the real one in.
     init(object: JSONObject, keys: DeclaredKeys, options: DecodeOptions) {
         mode = .decoding
         state = DecodeState(options: options)
@@ -134,10 +105,6 @@ public final class ObjectReader<Root: Sendable> {
                         return schema.encoder(root[keyPath: keyPath], &encoding)
                     },
                     baseline: { _ in
-                        // Without an explicit default, absence is the baseline
-                        // for a type that has a meaning for it (an optional's
-                        // nil); a required field has no baseline and is
-                        // always written.
                         guard let fallback = defaultValue ?? schema.absent() else { return nil }
                         var encoding = EncodeState(style: .full)
                         return .some(schema.encoder(fallback, &encoding))
@@ -253,9 +220,6 @@ extension Schema {
                 }
                 let errorsBefore = state.errorCount
                 let reader = ObjectReader<Value>(object: object, keys: keys, options: state.options)
-                // The reader works on the caller's state by holding it for the
-                // duration: swapping moves it, where assigning would copy the
-                // issue list at every nesting level.
                 swap(&reader.state, &state)
                 let construction = declare(reader)
                 reader.scan.finish(policy: policy, state: &reader.state)
@@ -272,8 +236,6 @@ extension Schema {
                             parameters: issue.parameters, expected: issue.expected, actual: issue.actual,
                             suggestions: issue.suggestions)
                     }
-                    // A failure must leave an error behind, or the caller
-                    // would take the missing value for success.
                     if state.errorCount == errorsBefore {
                         state.report(
                             .custom, parameters: ["message": .string("rejected while building the value")])

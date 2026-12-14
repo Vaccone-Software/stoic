@@ -44,9 +44,9 @@ struct BroadcastTests {
         let after = broadcast.subscribe(.dropOldest(10))
         try await broadcast.publish(1)
         let publisher = Task { try await broadcast.publish(2) }
-        #expect(await holdsThroughout { after.bufferedCount == 1 })   // 2 has not got past `slow`
+        #expect(await holdsThroughout { after.bufferedCount == 1 })
         var iterator = slow.makeAsyncIterator()
-        #expect(await iterator.next() == 1)   // room opens
+        #expect(await iterator.next() == 1)
         try await publisher.value
         #expect(await iterator.next() == 2)
         #expect(after.bufferedCount == 2)
@@ -61,7 +61,7 @@ struct BroadcastTests {
         let publisher = Task { try await broadcast.publish(2) }
         #expect(await holdsThroughout { after.bufferedCount == 1 })
         slow.cancel()
-        try await publisher.value   // released, and went on to the rest
+        try await publisher.value
         #expect(after.bufferedCount == 2)
         #expect(broadcast.subscriberCount == 1)
     }
@@ -75,10 +75,8 @@ struct BroadcastTests {
         let publisher = Task { () -> Rejection? in
             do throws(Rejection) { try await broadcast.publish(2); return nil } catch { return error }
         }
-        #expect(await holdsThroughout { after.bufferedCount == 1 })   // held up at `slow`
+        #expect(await holdsThroughout { after.bufferedCount == 1 })
         broadcast.finish()
-        // `slow` never got it. (Whether `after` did depends on whether the
-        // released publish reaches it before `finish()` does.)
         #expect(await publisher.value?.reason == .closed, "previously returned as if delivered")
         #expect(slow.bufferedCount == 1)
     }
@@ -110,7 +108,6 @@ struct BroadcastTests {
         consumer.cancel()
         _ = await consumer.value
         #expect(broadcast.subscriberCount == 0)
-        // Nobody is left to hold a publisher up.
         for value in 2...4 { try await broadcast.publish(value) }
     }
 
@@ -120,7 +117,7 @@ struct BroadcastTests {
         func subscribeAndForget() { _ = broadcast.subscribe(.suspend(1)) }
         subscribeAndForget()
         #expect(broadcast.subscriberCount == 0)
-        for value in 1...3 { try await broadcast.publish(value) }   // would hang on a full buffer
+        for value in 1...3 { try await broadcast.publish(value) }
     }
 
     @Test(.stoic(seed: 68), .timeLimit(.minutes(1)), .failureMode("design/20", "`finish()` is called"))

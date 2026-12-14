@@ -1,11 +1,6 @@
 public import Stoic
 public import StoicSchema
 
-// Schema leaves for the time types: each reads and writes the type's text
-// form, refuses the others' (a date where a moment is expected is one
-// `invalid_format` issue saying so), and exports as a JSON string with the
-// JSON Schema `format` where there is one.
-
 extension Schema where Value == Moment {
     /// A moment, as RFC 3339 text: `2026-11-09T18:34:12.425Z`. Any offset is
     /// read; it is written in UTC, exactly.

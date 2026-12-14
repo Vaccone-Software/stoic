@@ -3,8 +3,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// design/15: an outbox opened with `rememberSettled` keeps the keys of the
-/// last entries to settle, so enqueueing one of them again writes nothing.
 @Suite("Outbox: remembered settled keys")
 struct OutboxRememberTests {
     static let path = "/d/outbox"
@@ -87,14 +85,12 @@ struct OutboxRememberTests {
         var outbox = try open(disk, threshold: 1)
         let keys = (0..<4).map { IdempotencyKey(rawValue: "k\($0)") }
         for key in keys { try await outbox.enqueue("x", key: key) }
-        try await deliverAll(outbox)   // compacts afterwards: the log is past one byte
+        try await deliverAll(outbox)
         try await outbox.enqueue("y", key: IdempotencyKey(rawValue: "pending"))
         try await outbox.close()
-        // Relaunch: the snapshot carries the four, the log the pending one.
         outbox = try open(disk, threshold: 1)
         for key in keys { #expect(await outbox.isSettled(key)) }
         #expect(await outbox.pendingKeys == [IdempotencyKey(rawValue: "pending")])
-        // Relaunch again after a delivery whose acknowledgement is only in the log.
         try await outbox.close()
         outbox = try open(disk, threshold: 64 * 1024)
         try await deliverAll(outbox)
@@ -115,7 +111,6 @@ struct OutboxRememberTests {
         #expect(await outbox.isSettled(keys[0]) == false)
         #expect(await outbox.isSettled(keys[1]))
         #expect(await outbox.isSettled(keys[2]))
-        // Forgotten: enqueued again, it is a new entry, delivered under the same key.
         try await outbox.enqueue("x", key: keys[0])
         #expect(await outbox.pendingKeys == [keys[0]])
         try await outbox.close()
@@ -125,8 +120,6 @@ struct OutboxRememberTests {
         try await outbox.close()
     }
 
-    /// The window stays bounded however many settle, and order holds across
-    /// the squeezes that keep it so.
     @Test func theWindowIsBoundedAndOrdered() {
         var window = Outbox<String>.SettledKeys(capacity: 100)
         for index in 0..<10_000 { window.add(IdempotencyKey(rawValue: "k\(index)")) }
@@ -149,7 +142,6 @@ struct OutboxRememberTests {
         #expect(await outbox.isSettled(IdempotencyKey(rawValue: "k1")) == false)
         try await outbox.close()
         let snapshot = try #require(try Journal.open(at: Self.path, fileSystem: disk).replay().snapshot)
-        // Exactly the 0.5.0 layout: count 1, the entry, nothing after.
         #expect(snapshot.bytes == littleEndian(UInt32(1)) + littleEndian(UInt64(2)) + [2] + bytes("k2") + littleEndian(UInt32(1)) + bytes("B"))
         #expect(try Self.releasedDecodeSnapshot(snapshot.bytes, path: Self.path).map(\.key) == [IdempotencyKey(rawValue: "k2")])
     }
@@ -179,9 +171,6 @@ struct OutboxRememberTests {
         }
     }
 
-    /// `Outbox.decodeSnapshot` exactly as release 0.5.0 shipped it
-    /// (`git show 0.5.0:Sources/StoicStore/Outbox.swift`): what an older build
-    /// does with a snapshot.
     static func releasedDecodeSnapshot(_ bytes: [UInt8], path: String) throws(StoreError) -> [Outbox<String>.Stored] {
         typealias Stored = Outbox<String>.Stored
         let stampedFlag: UInt32 = 0x8000_0000
@@ -220,8 +209,6 @@ struct OutboxRememberTests {
     }
 }
 
-/// design/15's crash invariants, run again on an outbox that remembers: and
-/// one more, that no acknowledged key is ever enqueued again.
 @Suite("Outbox crash consistency, remembering")
 struct OutboxRememberCrashTests {
     static let keys = OutboxCrashTests.keys
@@ -259,10 +246,8 @@ struct OutboxRememberCrashTests {
             },
             recovery: { disk in _ = try await Self.open(disk, threshold: threshold).entries() },
             check: { disk, context in
-                // design/15's own invariants hold for an outbox that remembers…
                 let opened = try Self.open(disk, threshold: threshold)
                 let acknowledged = OutboxCrashTests.reached(context, "acked:")
-                // …and an acknowledged key is remembered: enqueued again, it is not pending.
                 for index in 0..<acknowledged {
                     guard await opened.isSettled(Self.keys[index]) else { return "acknowledged key \(index) was forgotten" }
                     try await opened.enqueue("again", key: Self.keys[index])

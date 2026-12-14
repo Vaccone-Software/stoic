@@ -96,7 +96,6 @@ public struct Migration: Sendable, Hashable {
             return operation
         }
 
-        /// Traps on an operation that cannot do what it says to any document.
         func checkDeclaration() {
             guard case .move(let from, let to) = kind else { return }
             let source = PathEdit.split(from)
@@ -269,8 +268,6 @@ public struct Versioning: Sendable, Hashable {
             precondition(step.to <= current, "a migration goes to version \(step.to), beyond the schema's version \(current)")
             precondition(seen.insert(step.from).inserted, "two migrations start from version \(step.from)")
         }
-        // Every step must lead on until the current version, or a document
-        // would be migrated to a dead end.
         for step in migrations where step.to < current {
             precondition(
                 migrations.contains { $0.from == step.to },
@@ -281,7 +278,6 @@ public struct Versioning: Sendable, Hashable {
     /// The oldest version a document may have and still be read.
     public var oldest: Int { migrations.map(\.from).min() ?? current }
 
-    /// The step that reads `version`, if any.
     func step(from version: Int) -> Migration? {
         migrations.first { $0.from == version }
     }

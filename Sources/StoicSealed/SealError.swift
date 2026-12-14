@@ -57,8 +57,6 @@ public enum SealError: Error, Sendable, Hashable, CustomStringConvertible, Retry
     /// Nothing about trying again changes any of these.
     public var retryDecision: RetryDecision { .stop }
 
-    /// A short, stable name for the kind, for events and metrics: carries
-    /// nothing about the value.
     var label: String {
         switch self {
         case .tampered: "tampered"

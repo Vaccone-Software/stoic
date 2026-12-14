@@ -1,7 +1,4 @@
 // expect-error: cannot convert value of type 'String' to expected argument type 'Verified<
-//
-// A check takes a verified principal: "who is asking" as a plain argument
-// does not compile (design/28).
 import Stoic
 
 struct Session: PrincipalEvidence {

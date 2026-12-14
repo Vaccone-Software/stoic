@@ -123,20 +123,17 @@ public final class Supervisor: Sendable {
             continuation.finish()
             return stream
         }
-        // A subscriber that stops listening is forgotten.
         continuation.onTermination = { [weak self] _ in
             self?.subscribers.withLock { _ = $0.continuations.removeValue(forKey: id) }
         }
         return stream
     }
 
-    /// Delivers `event` to every ``events()`` stream.
     func publish(_ event: SupervisorEvent) {
         let listeners = subscribers.withLock { $0.continuations.valuesInKeyOrder }
         for listener in listeners { listener.yield(event) }
     }
 
-    /// Finishes every ``events()`` stream, and every one made later.
     private func finishEvents() {
         let listeners = subscribers.withLock { subscribers in
             subscribers.finished = true
@@ -157,7 +154,6 @@ public final class Supervisor: Sendable {
             return running
         }
         precondition(!alreadyRan, "Supervisor \(label) runs once; create a new one to run again")
-        // The event streams end with the run, so `for await` over them ends too.
         defer { finishEvents() }
         let run = SupervisorRun(supervisor: self, ambient: Ambient.current)
         try await run.execute()

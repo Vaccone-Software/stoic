@@ -94,14 +94,10 @@ struct ObjectAccumulationTests {
                 "$.network.hosts[1] too_short",
                 "$.zoom out_of_range",
             ])
-        // Issues come in reading order: `port` is written before `hosts`
-        // in the file, though `hosts` is declared first.
         #expect(result.errors.count == 6)
     }
 
     @Test func theLocationsAreExactlyTheBrokenFieldsAndNothingElse() {
-        // Mutate each field in turn and in combination: the issue paths must be
-        // exactly the mutated paths.
         let mutations: [(path: String, json: String)] = [
             ("$.scrollSpeed", "\"fast\""),
             ("$.theme", "5"),
@@ -174,7 +170,7 @@ struct ObjectAccumulationTests {
 struct UnknownKeyTests {
     @Test func aTypoIsAWarningWithTheRightSuggestionAndTheDocumentStillDecodes() {
         let result = decode(#"{"scrolSpeed": 2000}"#)
-        #expect(result.value == Settings())  // the typo'd key did nothing
+        #expect(result.value == Settings())
         #expect(result.issues.count == 1)
         let issue = result.issues[0]
         #expect(issue.severity == .warning)
@@ -198,8 +194,6 @@ struct UnknownKeyTests {
 
     @Test func nestedObjectsSuggestTheirOwnKeys() {
         let result = decode(#"{"network": {"prot": 80, "useTls": true}}"#)
-        // `useTls` differs from `useTLS` only in case: an alias, not unknown.
-        // Issues are in reading order, and `prot` comes first in the text.
         #expect(result.issues.map(\.code) == [.unknownKey, .deprecatedKey])
         #expect(result.issues[0].path.description == "$.network.prot")
         #expect(result.issues[0].suggestions == ["port"])
@@ -247,9 +241,6 @@ struct UnknownKeyTests {
     }
 
     @Test func keysThatDifferOnlyByNormalisationAreNotTheSameKey() {
-        // "cafe\u{301}" is a different key from "caf\u{E9}" in JSON. It is
-        // accepted as the field only the way any other respelling is, with a
-        // warning, and never silently merged with an exact key.
         struct Cafe: Sendable { var name = "x" }
         let schema = Schema.object(Cafe.self, default: Cafe(), unknownKeys: .reject) {
             Field("caf\u{E9}", \.name, .string())
@@ -275,7 +266,7 @@ struct AliasTests {
         #expect(issue.code == .deprecatedKey)
         #expect(issue.path.description == "$.scrollSpeed")
         #expect(issue.suggestions == ["scrollSpeed"])
-        #expect(issue.source?.start.column == 2)  // the key as written
+        #expect(issue.source?.start.column == 2)
         #expect(
             issue.description
                 == "1:2 $.scrollSpeed: warning: `scroll_speed` is a deprecated spelling of `scrollSpeed` (did you mean `scrollSpeed`?)")
@@ -301,7 +292,7 @@ struct AliasTests {
         let result = decode(#"{"network": {"servers": ["a", ""]}}"#)
         let error = result.errors[0]
         #expect(error.path.description == "$.network.hosts[1]")
-        #expect(error.source?.start.column == 31)  // the empty string in the file
+        #expect(error.source?.start.column == 31)
     }
 
     @Test func twoSpellingsOfOneFieldAreADuplicateNotAGuess() {
@@ -315,8 +306,6 @@ struct AliasTests {
     }
 
     @Test func aFieldIsNotStolenFromItsOwnExactKey() {
-        // `useTLS` and `useTls` normalise alike; the exact one wins its field
-        // and the other is a duplicate, not an unknown key.
         let result = decode(#"{"network": {"useTLS": false, "useTls": true}}"#)
         #expect(result.issues.map(\.code) == [.duplicateKey])
     }
@@ -362,7 +351,6 @@ struct LenientRepairTests {
     }
 
     @Test func repairHappensAtTheInnermostFieldWithADefault() {
-        // The port is replaced, not the whole network.
         let result = decode(#"{"network": {"port": 0, "useTLS": false}}"#, .lenient)
         #expect(result.value?.network.useTLS == false)
         #expect(result.value?.network.port.value == 8080)
@@ -411,8 +399,6 @@ struct LenientRepairTests {
     }
 
     @Test func warningsInsideARepairedFieldAreKept() {
-        // The deprecated spelling's warning was raised before the field was
-        // read, and stays a warning.
         let result = decode(#"{"scroll_speed": 99999}"#, .lenient)
         #expect(result.issues.map(\.severity) == [.warning, .repaired])
         #expect(result.value?.scrollSpeed == 1200)
@@ -443,7 +429,6 @@ struct SecretTests {
     @Test func aSecretStringIsNotSuggestedFromItsDigits() {
         let result = decode(#"{"apiToken": "x"}"#)
         #expect(result.issues.isEmpty)
-        // A number where a string belongs would otherwise suggest `"12345"`.
         #expect(decode(#"{"apiToken": 12345}"#).issues[0].suggestions.isEmpty)
     }
 

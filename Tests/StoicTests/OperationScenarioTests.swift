@@ -3,11 +3,6 @@ import StoicTesting
 import Synchronization
 import Testing
 
-// The ideal scenario of design/22, on virtual time: a podcast app whose
-// catalogue is remote and whose payments go through a remote API that
-// deduplicates by key. Declarations hold facts; none of the numbers the
-// scenario names (two attempts, ten seconds, six patient attempts) is at a
-// call site.
 extension Backend {
     static let podcastCatalogue = Backend.remote("podcast.catalogue")
     static let podcastPayments = Backend.remote("podcast.payments")
@@ -74,7 +69,6 @@ struct OperationScenarioTests {
                     }
                     return (receipt, nil)
                 } catch let error where error.outcome == .unknown {
-                    // It may have been charged: reconcile under the key, never re-ask.
                     return (nil, .unknown)
                 } catch {
                     return (nil, error.outcome)

@@ -46,17 +46,13 @@ public struct CancellationCause: Hashable, Sendable, CustomStringConvertible {
     }
 }
 
-/// The cell Stoic writes a cause into before it cancels a task it started.
-/// Installed as a task-local in that task, so the task can read its own cause.
 final class CancellationCauseBox: Sendable {
     private let storage = Mutex<CancellationCause?>(nil)
 
-    /// The box of the enclosing Stoic scope, when this one is nested.
     let parent: CancellationCauseBox?
 
     @TaskLocal static var current: CancellationCauseBox?
 
-    /// A box nested in the current task's box, if it has one.
     init(parent: CancellationCauseBox? = CancellationCauseBox.current) {
         self.parent = parent
     }
@@ -65,28 +61,16 @@ final class CancellationCauseBox: Sendable {
         storage.withLock { $0 }
     }
 
-    /// This scope's cause, or the nearest enclosing scope's.
     var resolvedCause: CancellationCause? {
         cause ?? parent?.resolvedCause
     }
 
-    /// Records `cause` unless a cause is already recorded: the first reason
-    /// a task was cancelled is the reason.
     func record(_ cause: CancellationCause) {
         storage.withLock { stored in
             if stored == nil { stored = cause }
         }
     }
 
-    /// The cause of a cancellation that reached a task from outside, as a
-    /// cancellation handler in it should record it: the cause the nearest
-    /// enclosing Stoic scope (`box` and its parents) recorded before it
-    /// cancelled, and ``CancellationCause/userRequested`` only when none did.
-    ///
-    /// A handler that records `.userRequested` outright hides the real
-    /// cause: inside a scope under an expiring deadline, the scope's work
-    /// would read "the user cancelled" and every policy in it would answer
-    /// `.cancelled` instead of `.deadlineExceeded`.
     static func outsideCause(seenBy box: CancellationCauseBox?) -> CancellationCause {
         box?.resolvedCause ?? .userRequested
     }

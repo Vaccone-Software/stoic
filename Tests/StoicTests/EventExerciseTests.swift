@@ -3,14 +3,6 @@ import Dispatch
 import StoicTesting
 import Testing
 
-/// Events are API (AGENTS.md), and EventCatalogTests only proves that a name
-/// appears in the sources. Each test here makes the library emit one event
-/// that no other test provoked, and checks its level, label and fields.
-///
-/// `scope.fork_after_exit` is covered in TaskScopeStateTests, through the
-/// scope's state: through the public API it cannot be triggered at all,
-/// because the handle that forks cannot outlive its body. `slot.superseded_late`
-/// is covered in FailureModeTests (work that ignores cancellation).
 @Suite("Events: every one is provoked by a test")
 struct EventExerciseTests {
     func fields(of event: Event) -> [String: String] {
@@ -116,7 +108,7 @@ struct EventExerciseTests {
         await clock.advance(by: .seconds(2))
         _ = try? await task.value
         #expect(StoicTest.events.events(named: "abandoned.completed").isEmpty, "still wedged")
-        await clock.advance(by: .seconds(5))   // it is five seconds late when it finally returns
+        await clock.advance(by: .seconds(5))
         wedge.release()
 
         #expect(await eventually { !StoicTest.events.events(named: "abandoned.completed").isEmpty })
@@ -138,7 +130,6 @@ struct EventExerciseTests {
                 }
             }
         }
-        // The sluggish finalizer (newest) runs first: 3 s of its 5 s allowance.
         await eventually { clock.pendingDeadlines.count == 2 }
         await clock.advance(to: clock.now.advanced(by: .seconds(3)))
         await task.value

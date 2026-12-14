@@ -12,14 +12,11 @@ struct SealingTests {
 
     let key = SealingKey.generate()
 
-    /// A keyring holding exactly `key`, so a test seals under a key it holds.
     func ringHolding(_ key: SealingKey) throws -> Keyring {
         let custody = InMemoryKeyCustody()
         custody.put(RingFormat.encode([key]), name: "test.keyring")
         return try Keyring.open(name: "test.keyring", custody: custody, ifMissing: .fail).keyring
     }
-
-    // MARK: Round trips
 
     @Test(.failureMode("design/24", "a value is sealed and opened with its context and a key the keyring holds"))
     func aSealedValueOpensWithItsContextAndKey() throws {
@@ -48,8 +45,6 @@ struct SealingTests {
         #expect(Array(one[22..<34]) != Array(two[22..<34]))
     }
 
-    // MARK: The format, checked against the cipher itself
-
     @Test func theLayoutIsWhatTheContractSaysAndTheCipherAgrees() throws {
         let sealed = try Sealing.seal(Self.plaintext, context: Self.context, key: key)
         let exported = key.exportedForWrapping()
@@ -62,9 +57,6 @@ struct SealingTests {
         let tag = sealed[(sealed.count - 16)...]
         #expect(ciphertext.count == Self.plaintext.count)
 
-        // The associated data as the contract writes it: the 22 header bytes,
-        // the domain byte (1 for a value), then each part as a 4-byte
-        // little-endian length and its UTF-8.
         var associated = Array(sealed[0..<22]) + [1]
         for part in ["app.notes", "note-1"] {
             let utf8 = Array(part.utf8)
@@ -74,7 +66,6 @@ struct SealingTests {
         let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
         #expect(Array(try AES.GCM.open(box, using: symmetric, authenticating: associated)) == Self.plaintext)
 
-        // And the other way: a value assembled by hand from the contract opens.
         let handmade = try AES.GCM.seal(Self.plaintext, using: symmetric, authenticating: associated)
         let assembled = Array(sealed[0..<22]) + Array(handmade.nonce) + Array(handmade.ciphertext) + Array(handmade.tag)
         #expect(try Sealing.open(assembled, context: Self.context, key: key) == Self.plaintext)
@@ -89,13 +80,6 @@ struct SealingTests {
         #expect(nonces.count == 50_000)
     }
 
-    // MARK: Header, ciphertext and tag: every bit
-
-    /// The kind a flipped bit at `offset` must report, from the header's own
-    /// layout: the magic is how a sealed value is recognised, the version and
-    /// algorithm how it is read, the key identifier how its key is found (all
-    /// read before anything is authenticated); the nonce, ciphertext and tag
-    /// are the cipher's.
     static func expectation(at offset: Int, key: SealingKey) -> (SealError) -> Bool {
         switch offset {
         case 0..<4: { $0 == .notSealed }
@@ -131,8 +115,6 @@ struct SealingTests {
         #expect(throws: SealError.tampered) { try Sealing.open(sealed, context: Self.context, keyring: ring) }
     }
 
-    // MARK: Cut short, and added to
-
     @Test(.failureMode("design/24", "a sealed value is cut short"))
     func aCutValueIsTornTamperedOrNotSealedByWhereItWasCut() throws {
         let ring = try ringHolding(key)
@@ -156,25 +138,22 @@ struct SealingTests {
         #expect(throws: SealError.tampered) { try Sealing.open(sealed + [0], context: Self.context, keyring: ring) }
     }
 
-    // MARK: Context
-
     @Test(.failureMode("design/24", "a sealed value is opened under another context"))
     func aValueMovedToAnotherContextDoesNotOpen() throws {
         let ring = try ringHolding(key)
         let sealed = try Sealing.seal(Self.plaintext, context: Self.context, key: key)
         let others: [SealContext] = [
-            SealContext("app.notes", "note-2"),          // another object
-            SealContext("app.clips", "note-1"),          // another kind
-            SealContext("app.notes"),                    // no id
-            SealContext("app.notes", "note-1", "extra"), // one more
-            SealContext("note-1", "app.notes"),          // swapped
-            "app.notes",                                 // the purpose alone, as a literal
-            SealContext("app.notes", "Note-1"),          // case
+            SealContext("app.notes", "note-2"),
+            SealContext("app.clips", "note-1"),
+            SealContext("app.notes"),
+            SealContext("app.notes", "note-1", "extra"),
+            SealContext("note-1", "app.notes"),
+            "app.notes",
+            SealContext("app.notes", "Note-1"),
         ]
         for other in others {
             #expect(throws: SealError.tampered) { try Sealing.open(sealed, context: other, keyring: ring) }
         }
-        // And the right one still works.
         #expect(try Sealing.open(sealed, context: SealContext("app.notes", "note-1"), keyring: ring) == Self.plaintext)
     }
 
@@ -190,7 +169,6 @@ struct SealingTests {
     @Test func aLayersDerivedContextsNeverEqualOneTheAppWrote() throws {
         let ring = try ringHolding(key)
         let base = SealContext("app.log", "main")
-        // The app writes what a journal would derive for record 7.
         let appWrote = SealContext("app.log", "main", "7")
         let record = base.deriving(.journalRecord, number: 7)
         let snapshot = base.deriving(.journalSnapshot, number: 7)
@@ -201,8 +179,6 @@ struct SealingTests {
         #expect(throws: SealError.tampered) { try Sealing.open(sealed, context: snapshot, keyring: ring) }
         #expect(throws: SealError.tampered) { try Sealing.open(sealed, context: base.deriving(.journalRecord, number: 8), keyring: ring) }
     }
-
-    // MARK: Keys
 
     @Test(.failureMode("design/24", "a sealed value names a key the keyring does not hold"))
     func aKeyTheRingDoesNotHoldIsUnknownNotTampered() throws {
@@ -241,8 +217,6 @@ struct SealingTests {
         #expect(throws: SealError.torn) { try Sealing.keyID(of: Array(sealed.prefix(20))) }
         #expect(throws: SealError.torn) { try Sealing.keyID(of: Array(sealed.prefix(4))) }
     }
-
-    // MARK: Keys never show
 
     @Test(.failureMode("design/24", "a key, error or event is printed, logged or reflected over"))
     func aKeyShowsItsIdentifierAndNothingElse() throws {
@@ -291,12 +265,10 @@ struct SealingTests {
         let (ring, _) = try makeRing()
         let object = SealingKey.generate()
         let blob = try Sealing.seal(bytes("the object"), context: SealContext("app.blob", "b1"), key: object)
-        // The wrapped key travels inside a record sealed under the ring.
         let wrapped = try Sealing.seal(object.exportedForWrapping(), context: SealContext("app.blob.key", "b1"), key: ring.current)
         let unwrapped = try Sealing.open(wrapped, context: SealContext("app.blob.key", "b1"), keyring: ring)
         let recovered = try #require(SealingKey(importing: unwrapped))
         #expect(try Sealing.open(blob, context: SealContext("app.blob", "b1"), key: recovered) == bytes("the object"))
-        // Drop the wrapped key and the blob is noise: the ring cannot open it.
         #expect(throws: SealError.unknownKey(object.id)) { try Sealing.open(blob, context: SealContext("app.blob", "b1"), keyring: ring) }
     }
 }

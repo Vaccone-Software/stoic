@@ -17,9 +17,6 @@ struct TimeSchemaTests {
         expectSchemaSuite(Schema<TimeZoneID>.timeZoneID, seed: 7, cases: 300)
     }
 
-    /// A date where a moment is expected, or a moment where a date is: one
-    /// `invalid_format` issue that says which form it is, never a value read
-    /// by guessing (midnight UTC, or the date part).
     @Test(.failureMode("design/26", "a plain date is decoded from a moment's text, or the reverse"))
     func aPlainDateAndAMomentDoNotReadAsEachOther() {
         let asMoment = Moment.schema.decodeReporting(#""2027-03-14""#)

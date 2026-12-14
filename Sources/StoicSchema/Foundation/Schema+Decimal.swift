@@ -80,9 +80,6 @@ extension Schema where Value == Decimal {
             return .number(number)
         }
 
-        // What the generator may draw: whichever of these the constraints
-        // allow. A conversion is code, so the schema proves its examples by
-        // reading them.
         var candidates: [JSONValue] = [
             "0", "1", "-1", "0.1", "-0.5", "19.99", "100", "1.50", "1e3", "1.5E-2", "123456789.123456789",
             "99999999999999999999999999999999999999", "-0.0000000000000000000000000000000000001",
@@ -103,8 +100,6 @@ extension Schema where Value == Decimal {
             counterexamples += ["1,5", "", " 1", "+1", ".5", "NaN", "twelve"].map {
                 .init(.string($0), code: .invalidFormat)
             }
-            // A number, or text that spells one. The base is "anything" and
-            // the alternatives are keywords, because a node has one type.
             var exporter = JSONSchemaExporter(options: JSONSchemaOptions())
             var number = exporter.export(.number(constraints: constraints), location: "$")
             number["format"] = "decimal"
@@ -132,13 +127,9 @@ extension Decimal: Schematic {
     public static var schema: Schema<Decimal> { .decimal() }
 }
 
-/// Between JSON's numbers and `Decimal`, through digits.
 enum DecimalNumber {
-    /// A JSON number's grammar, as a pattern.
     static let pattern = #"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$"#
 
-    /// The `Decimal` with exactly the digits of `number`, or `nil` if it has
-    /// more than 38 significant digits or its power of ten is out of range.
     static func decimal(from number: JSONNumber) -> Decimal? {
         guard let exact = ExactDecimal(number), let value = Decimal(string: number.lexeme),
             let back = Self.number(from: value), ExactDecimal(back) == exact
@@ -146,17 +137,14 @@ enum DecimalNumber {
         return value
     }
 
-    /// The number a `Decimal` is written as, or `nil` for NaN.
     static func number(from value: Decimal) -> JSONNumber? {
         JSONNumber(lexeme: value.description)
     }
 
-    /// Text that spells a number, or why not.
     static func parse(_ text: String) -> Result<JSONNumber, FormatFailure> {
         if let number = JSONNumber(lexeme: text) { return .success(number) }
         func valid(_ candidate: String) -> [String] { JSONNumber(lexeme: candidate) == nil ? [] : [candidate] }
         if text.isEmpty { return .failure(FormatFailure("it is empty")) }
-        // Spelt as a number, refused only for its size (`1e400`).
         if text.wholeMatch(of: #/-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/#) != nil {
             return .failure(FormatFailure("it is too large or too small for any number to hold"))
         }

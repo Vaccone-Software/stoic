@@ -1,9 +1,7 @@
 #if STOIC_CRYPTO
 internal import StoicStore
 
-/// Path arithmetic on `/`-separated strings.
 enum Paths {
-    /// The directory part: everything before the last `/` (`"."` if none).
     static func directory(of path: String) -> String {
         guard let slash = path.lastIndex(of: "/") else { return "." }
         if slash == path.startIndex { return "/" }
@@ -21,9 +19,6 @@ enum Paths {
     }
 }
 
-/// The file operations a download makes, each throwing the downloader's own
-/// ``Stop`` instead of `StoreError`, so that every step of the transfer is
-/// typed by one error and a failing disk reads as ``DownloadError/store(_:)``.
 struct Disk: Sendable {
     let fileSystem: any FileSystem
 
@@ -59,12 +54,6 @@ struct Disk: Sendable {
         try run { () throws(StoreError) in try fileSystem.fullSync(file) }
     }
 
-    /// Feeds the first `count` bytes of `file` to `hasher`, a block at a time.
-    /// Returns `false` if the file turns out to be shorter than that.
-    ///
-    /// A 20 GB file is thousands of blocking reads: the task yields between
-    /// some of them so other work is not starved, and is cancelled between
-    /// them, `Stop.cancellation` being what a cancelled task stops with.
     func hash(
         _ file: OpenFile, count: Int, into hasher: inout ContentHasher, progress: (Int) -> Void
     ) async throws(Stop) -> Bool {
@@ -87,8 +76,6 @@ struct Disk: Sendable {
         try run { () throws(StoreError) in try fileSystem.close(file) }
     }
 
-    /// Closes `file` and throws `failure`, if there is one: what stopped the
-    /// work on the file is the error to report, not one from closing it.
     func close(_ file: OpenFile, after failure: Stop?) throws(Stop) {
         do throws(Stop) {
             try close(file)
@@ -98,7 +85,6 @@ struct Disk: Sendable {
         if let failure { throw failure }
     }
 
-    /// The size of the file at `path`, or `nil` if there is none.
     func size(ofFileAt path: String) throws(Stop) -> Int? {
         guard try exists(path) else { return nil }
         let file = try open(path, .read)
@@ -133,8 +119,6 @@ struct Disk: Sendable {
         try run { () throws(StoreError) in try fileSystem.syncDirectory(directory) }
     }
 
-    /// Bytes free on the volume holding `directory`, or `nil` if the volume
-    /// cannot say: not a reason to refuse a download.
     func freeSpace(at directory: String) -> UInt64? {
         do throws(StoreError) {
             return try fileSystem.freeSpace(at: directory)
@@ -143,15 +127,12 @@ struct Disk: Sendable {
         }
     }
 
-    /// Removes the file at `path` if there is one.
     func removeIfPresent(_ path: String) throws(Stop) {
         try run { () throws(StoreError) in
             if try fileSystem.exists(path) { try fileSystem.removeTree(path) }
         }
     }
 
-    /// The names in the directory at `path`, or `nil` if `path` is not a
-    /// directory (or is not there).
     func entries(of path: String) throws(Stop) -> [String]? {
         do throws(StoreError) {
             return try fileSystem.list(directory: path)
@@ -162,13 +143,9 @@ struct Disk: Sendable {
         }
     }
 
-    // MARK: Whole small files, atomically
-
-    /// What reading a record found.
     enum Record {
         case missing
         case found([UInt8])
-        /// A file was there and failed its checksum: `AtomicFile` has moved it aside.
         case corrupt
     }
 
@@ -187,10 +164,6 @@ struct Disk: Sendable {
         }
     }
 
-    /// Writes `bytes` to `path` durably and atomically. Returns `false` when
-    /// the file is in place but its directory sync failed
-    /// (`StoreError.Kind.durabilityUnknown`): for a record that is no loss
-    /// (the next run reads what is there), and the caller reports it.
     func writeRecord(_ bytes: [UInt8], to path: String) throws(Stop) -> Bool {
         do throws(StoreError) {
             try records.write(bytes, to: path)
@@ -202,9 +175,6 @@ struct Disk: Sendable {
         }
     }
 
-    /// Replaces the item at `destination` with the one at `staged`, as
-    /// `AtomicFile.replaceItem` does. Returns `false` when it was replaced but
-    /// the sync that makes the swap durable failed.
     func replaceItem(at destination: String, withItemAt staged: String) throws(Stop) -> Bool {
         do throws(StoreError) {
             try AtomicFile(fileSystem: fileSystem).replaceItem(at: destination, withItemAt: staged)

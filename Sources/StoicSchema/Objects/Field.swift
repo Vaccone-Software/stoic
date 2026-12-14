@@ -1,32 +1,14 @@
 internal import StoicJSON
 
-/// How one field of an object writes itself, for both object forms.
 struct FieldCodec<Root: Sendable>: Sendable {
     var key: String
     var isSecret: Bool
     var isDeprecated: Bool
-    /// The field's JSON in the object's current style, or `nil` to leave the
-    /// key out.
     var encode: @Sendable (Root, inout EncodeState) -> JSONValue?
-    /// The field's JSON in full style with secrets, for comparison with the
-    /// default.
     var encodeFull: @Sendable (Root) -> JSONValue?
-    /// The field's default in the same form: `nil` if the field has none,
-    /// `.some(nil)` if its default is to be absent.
     var baseline: @Sendable (Root?) -> JSONValue??
 }
 
-/// Writes an object's fields, honouring the style.
-///
-/// Sparse output leaves out each field whose value, encoded in full, equals
-/// its default encoded in full. (A deprecated field is held to the same rule
-/// in the full style too: it is written only when it carries a value other
-/// than its default, so a document written today does not trip the warning
-/// it would draw when read back.) Comparing encodings, rather than values,
-/// needs no `Equatable` on any field type and compares exactly what would be
-/// written. It is also what makes sparse a fixed point of decoding then
-/// encoding: a key is written exactly when reading it back changes the
-/// result.
 func encodeObject<Root: Sendable>(
     _ value: Root,
     codecs: [FieldCodec<Root>],
@@ -48,8 +30,6 @@ func encodeObject<Root: Sendable>(
         if let encoded = codec.encode(value, &state) { object[codec.key] = encoded }
         state.pop()
     }
-    // Keys the schema did not understand when it read the document come
-    // back as they were, unless a field now claims the key.
     if let preserved {
         for member in preserved(value) where object[member.key] == nil { object[member.key] = member.value }
     }
@@ -57,8 +37,6 @@ func encodeObject<Root: Sendable>(
     return .object(object)
 }
 
-/// Rejects a declaration that names a key twice, as a key or an alias.
-/// That is a mistake in the schema, found when the schema is first used.
 func checkDeclaredKeys(_ declared: [DeclaredKey], in name: String) {
     var seen: Set<ExactKey> = []
     for declaration in declared {
@@ -92,8 +70,6 @@ public struct Field<Root: Sendable>: Sendable {
     let aliases: [String]
     let makeNode: @Sendable (Root) -> FieldNode
     let codec: FieldCodec<Root>
-    /// Reads this field from `scan` into `result`; `defaults` is the object's
-    /// default instance. Returns whether it succeeded.
     let read: @Sendable (inout Root, Root, inout ObjectScan, inout DecodeState) -> Bool
 
     /// - Parameters:

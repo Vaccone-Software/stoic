@@ -31,8 +31,6 @@ public import StoicJSON
 /// again) comes out as it went in only if the case holds the whole of it;
 /// the three forms below differ in exactly that.
 public struct UnknownTag<Root: Sendable>: Sendable {
-    /// The unknown case's name: what the warning says the tag was read as, and
-    /// what a plain unknown case is written as.
     let name: String
     let read: @Sendable (_ tag: String, _ payload: JSONObject) -> Root
     let write: @Sendable (Root) -> (tag: String, payload: JSONObject)?

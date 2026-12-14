@@ -2,8 +2,6 @@ import Foundation
 import StoicStore
 import Synchronization
 
-/// A fresh directory under the system temporary directory, removed when the
-/// test is done with it.
 struct TempDirectory: ~Copyable {
     let path: String
 
@@ -22,7 +20,6 @@ struct TempDirectory: ~Copyable {
 func bytes(_ text: String) -> [UInt8] { Array(text.utf8) }
 func text(_ bytes: [UInt8]) -> String { String(decoding: bytes, as: UTF8.self) }
 
-/// Flips one bit of the byte at `offset` in a file, on disk.
 func flipBit(in path: String, at offset: Int, using fs: some FileSystem = PosixFileSystem()) throws {
     let file = try fs.open(path, mode: .readWrite)
     let byte = try fs.read(file, at: offset, count: 1)
@@ -31,7 +28,6 @@ func flipBit(in path: String, at offset: Int, using fs: some FileSystem = PosixF
     try fs.close(file)
 }
 
-/// A value shared between test closures behind a lock.
 final class SendableBox<Value: Sendable>: Sendable {
     private let storage: Mutex<Value>
 

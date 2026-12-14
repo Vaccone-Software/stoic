@@ -7,15 +7,10 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// Failure-mode rows of design/23 about what an earlier run left on disk: a
-/// partial file and the record that says what it holds, and how much of it a
-/// new run is willing to believe.
 @Suite("Resuming", .timeLimit(.minutes(1)))
 struct ResumeTests {
     static let route = HTTPRequest.get("/model.bin")
 
-    /// Runs a download that is answered `403` after `cut` bytes, so a partial
-    /// file and its record are left behind, as by a run that was interrupted.
     static func leavePartial(_ h: Harness, _ request: Download, server: Resource, cut: Int) async throws {
         h.transport.on(route, respond: [.serving(server, chunkSize: 500, fault: .cut(after: cut)), .status(403)])
         let first = h.start(request)
@@ -48,8 +43,6 @@ struct ResumeTests {
         }
     }
 
-    // MARK: The record
-
     @Test(.failureMode("design/23", "the partial file has no record"))
     func aPartialFileWithNoRecordIsStartedOver() async throws {
         try await withHarness { h in
@@ -68,7 +61,6 @@ struct ResumeTests {
         try await withHarness { h in
             let data = fileBytes(10_000)
             try await Self.leavePartial(h, try download(data), server: Resource(data, etag: "\"v1\""), cut: 3_000)
-            // One flipped bit in the middle of the record.
             let file = try h.disk.open(recordPath, mode: .readWrite)
             let byte = try h.disk.read(file, at: 30, count: 1)
             try h.disk.write(file, [byte[0] ^ 0x10], at: 30)
@@ -86,7 +78,6 @@ struct ResumeTests {
         try await withHarness { h in
             let data = fileBytes(10_000)
             try await Self.leavePartial(h, try download(data), server: Resource(data, etag: "\"v1\""), cut: 3_000)
-            // Written the way a record is, with a valid checksum: the content is what is wrong.
             try AtomicFile(fileSystem: h.disk, options: .init(envelope: true)).write(Array(content.utf8), to: recordPath)
             _ = try await h.downloader.download(try download(data))
             #expect(h.contents(modelPath) == data)
@@ -100,7 +91,6 @@ struct ResumeTests {
             let data = fileBytes(10_000, seed: 1)
             let next = fileBytes(10_000, seed: 2)
             try await Self.leavePartial(h, try download(data), server: Resource(data, etag: "\"v1\""), cut: 3_000)
-            // The same path, now pinned to the next revision of the file.
             h.transport.on(Self.route, respond: [.serving(Resource(next, etag: "\"v2\""))])
             _ = try await h.downloader.download(try download(next))
             #expect(h.contents(modelPath) == next)
@@ -126,7 +116,6 @@ struct ResumeTests {
         try await withHarness { h in
             let data = fileBytes(10_000)
             try await Self.leavePartial(h, try download(data), server: Resource(data, etag: "\"v1\""), cut: 3_000)
-            // What a power cut can leave: bytes after the last checkpoint, whatever they are.
             try appendJunk(h.disk, to: partialPath, count: 2_000)
             let result = try await h.downloader.download(try download(data))
             #expect(result.resumedFrom == 3_000)
@@ -141,7 +130,6 @@ struct ResumeTests {
         try await withHarness { h in
             let data = fileBytes(10_000)
             try await Self.leavePartial(h, try download(data), server: Resource(data, etag: "\"v1\""), cut: 4_000)
-            // Rot in the part that was synced and believed.
             let file = try h.disk.open(partialPath, mode: .readWrite)
             try h.disk.write(file, [0xAA, 0xBB], at: 100)
             try h.disk.close(file)
@@ -154,7 +142,6 @@ struct ResumeTests {
     }
 
     @Test func aPartialFileAlreadyWholeIsVerifiedAndPlacedWithoutARequest() async throws {
-        // The first run is stopped by the disk refusing the rename that places the file.
         let disk = SimulatedFileSystem()
         let data = fileBytes(6_000)
         try await withHarness(disk: disk, through: { FaultingFileSystem($0, renameTarget: modelPath) }) { h in
@@ -168,7 +155,6 @@ struct ResumeTests {
             #expect(h.contents(partialPath) == data, "the file is whole and kept")
             #expect(h.contents(modelPath) == nil)
         }
-        // The next run, on a disk that works.
         try await withHarness(disk: disk) { h in
             let result = try await h.downloader.download(try download(data))
             #expect(result.requests == 0, "nothing was left to fetch")
@@ -177,8 +163,6 @@ struct ResumeTests {
             #expect(h.contents(modelPath) == data)
         }
     }
-
-    // MARK: Validators
 
     @Test(.failureMode("design/23", "the server gives no validator and the download has a digest"))
     func withNoValidatorADigestIsWhatMakesResumingSafe() async throws {
@@ -236,7 +220,6 @@ struct ResumeTests {
     }
 }
 
-/// Appends `count` bytes that are not the file's to a file on the disk.
 func appendJunk(_ disk: SimulatedFileSystem, to path: String, count: Int) throws {
     let file = try disk.open(path, mode: .readWrite)
     let size = try disk.size(of: file)

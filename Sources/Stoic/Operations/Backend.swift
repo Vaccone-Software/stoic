@@ -123,14 +123,8 @@ public struct Backend: Sendable, Hashable, CustomStringConvertible {
         "\(kind)(\(name), capacity \(capacity))"
     }
 
-    // MARK: The declaration table
-
-    /// Every backend name declared in the process, with its kind and
-    /// capacity: independent of the ambient registry and of tests, so a
-    /// conflict is found wherever the two declarations are made.
     private static let declarations = Mutex<[String: (kind: Kind, capacity: Int)]>([:])
 
-    /// The backend `name`, as first declared in the process.
     private static func declare(_ name: String, kind: Kind, capacity: Int) -> Backend {
         precondition(capacity >= 1, "backend \(name): capacity must be at least one")
         let first = declarations.withLock { declarations -> (kind: Kind, capacity: Int) in
@@ -222,8 +216,6 @@ extension Backend {
         /// capacity kept for people.
         public let ceiling: Urgency
 
-        /// What every call needs and the declaration can build once: the
-        /// label, the policy at each urgency, and the backend's state.
         let cache: OperationCache
 
         init(backend: Backend, name: String, safety: RepeatSafety, length: Length, ceiling: Urgency) {
@@ -263,16 +255,11 @@ extension Backend {
     }
 }
 
-/// What a declaration builds once for all its calls.
 final class OperationCache: Sendable {
-    /// `<backend>.<operation>`: the label of every event a call reports.
     let label: String
 
-    /// The policy at each urgency, indexed by ``Urgency/rank``, ceiling
-    /// applied.
     let policies: [OperationPolicy]
 
-    /// The backend's state in the process registry, once a call found it.
     let state = AtomicLazyReference<BackendState>()
 
     init(backend: Backend, name: String, safety: RepeatSafety, length: Backend.Operation.Length, ceiling: Urgency) {
@@ -284,7 +271,6 @@ final class OperationCache: Sendable {
 }
 
 extension Urgency {
-    /// 0 for ``background`` up to 3 for ``interactive``.
     var rank: Int {
         switch self {
         case .background: 0
@@ -294,6 +280,5 @@ extension Urgency {
         }
     }
 
-    /// Every urgency, in rank order.
     static let allByRank: [Urgency] = [.background, .utility, .userInitiated, .interactive]
 }

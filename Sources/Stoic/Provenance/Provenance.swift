@@ -19,7 +19,6 @@
 /// are names, emails and dates of birth, and interpolation is how they reach
 /// logs. `debugDescription` shows the value, for a debugger.
 public struct Claimed<Value> {
-    /// Read only through ``unverified()`` and ``Minter/read(_:)``.
     fileprivate let value: Value
 
     public init(_ value: Value) {
@@ -97,8 +96,6 @@ public struct Verified<Value, Evidence: Stoic.Evidence> {
     /// What proved it, and the details of the proof.
     public let evidence: Evidence
 
-    /// The only initialiser: ``Minter/verified(_:_:)`` and ``deriving(_:)``
-    /// call it.
     fileprivate init(value: Value, evidence: Evidence) {
         self.value = value
         self.evidence = evidence

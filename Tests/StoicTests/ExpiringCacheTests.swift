@@ -9,7 +9,6 @@ struct ExpiringCacheTests {
 
     typealias Cache = ExpiringCache<String, String, any Error>
 
-    /// A loader that counts its calls and can be told to hold or to fail.
     final class Loader: Sendable {
         private struct State {
             var calls: [String: Int] = [:]
@@ -24,7 +23,6 @@ struct ExpiringCacheTests {
         var cancelled: Int { state.withLock { $0.cancelled } }
         func fail(_ failing: Bool) { state.withLock { $0.failing = failing } }
 
-        /// Holds every load from now on until the returned gate opens.
         func hold() -> TestGate {
             let gate = TestGate()
             state.withLock { $0.gate = gate }
@@ -54,7 +52,6 @@ struct ExpiringCacheTests {
                    clock: clock.erased) { key in try await loader.load(key) }
     }
 
-    /// Waits until no refresh is running.
     func idle(_ cache: Cache) async -> Bool {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(5))
@@ -65,7 +62,6 @@ struct ExpiringCacheTests {
         return true
     }
 
-    /// What `cache.value(for:)` came to, as a string: the value, or why not.
     func get(_ cache: Cache, _ key: String) async -> String {
         do throws(PolicyError<any Error>) {
             return try await cache.value(for: key)
@@ -98,13 +94,13 @@ struct ExpiringCacheTests {
             let cache = cache(loader, clock, scope: scope)
             #expect(await get(cache, "a") == "a1")
             await clock.advance(by: .seconds(12))
-            let gate = loader.hold()   // the refresh will not finish yet
+            let gate = loader.hold()
             for _ in 0..<5 { #expect(await get(cache, "a") == "a1") }
             #expect(await eventually { loader.calls("a") == 2 })
             #expect(loader.calls("a") == 2)
             gate.open()
             #expect(await idle(cache))
-            #expect(await get(cache, "a") == "a2")   // refreshed, and fresh again
+            #expect(await get(cache, "a") == "a2")
             #expect(loader.calls("a") == 2)
         }
     }
@@ -137,7 +133,6 @@ struct ExpiringCacheTests {
             #expect(await eventually { StoicTest.events.events(named: "cache.refresh_failed").count == 1 })
             let event = try #require(StoicTest.events.events(named: "cache.refresh_failed").first)
             #expect(event.label == "profiles")
-            // The value is still served, and the next read tries again.
             #expect(await idle(cache))
             #expect(await get(cache, "a") == "a1")
             #expect(await eventually { loader.calls("a") == 3 })
@@ -181,7 +176,7 @@ struct ExpiringCacheTests {
             #expect(await get(cache, "a") == "failed:boom")
             #expect(loader.calls("a") == 1)
             loader.fail(false)
-            await clock.advance(by: .seconds(4))   // 6s: forgotten
+            await clock.advance(by: .seconds(4))
             #expect(await get(cache, "a") == "a2")
         }
     }
@@ -201,7 +196,7 @@ struct ExpiringCacheTests {
             gate.open()
             #expect(await second.value == "a1")
             #expect(loader.cancelled == 0)
-            #expect(await get(cache, "a") == "a1")   // cached for the next caller
+            #expect(await get(cache, "a") == "a1")
             #expect(loader.calls("a") == 1)
         }
     }
@@ -219,7 +214,7 @@ struct ExpiringCacheTests {
             for caller in callers { #expect(await caller.value == "rejected:cancelled") }
             gate.open()
             #expect(await eventually { loader.cancelled == 1 })
-            #expect(await cache.count == 0)   // not even as a remembered failure
+            #expect(await cache.count == 0)
             #expect(await get(cache, "a") == "a2")
         }
     }
@@ -232,14 +227,13 @@ struct ExpiringCacheTests {
             let cache = cache(loader, clock, scope: scope, max: 2)
             _ = await get(cache, "a")
             _ = await get(cache, "b")
-            _ = await get(cache, "a")   // a is now the more recent
-            _ = await get(cache, "c")   // evicts b
+            _ = await get(cache, "a")
+            _ = await get(cache, "c")
             #expect(await cache.count == 2)
             #expect(await get(cache, "a") == "a1")
             #expect(await get(cache, "c") == "c1")
             #expect(loader.calls("b") == 1)
-            #expect(await get(cache, "b") == "b2")   // reloaded
-            // Hammering a small cache never grows it.
+            #expect(await get(cache, "b") == "b2")
             for round in 0..<500 { _ = await get(cache, "k\(round % 7)") }
             #expect(await cache.count == 2)
         }
@@ -258,8 +252,6 @@ struct ExpiringCacheTests {
             #expect(await eventually { loader.calls("a") == 2 })
             return held
         }
-        // The scope returned although the refresh was stuck: it was cancelled
-        // and awaited, and the load it shared was cancelled with it.
         gate.open()
         #expect(await eventually { loader.cancelled == 1 })
         #expect(StoicTest.events.events(named: "cache.refresh_failed").isEmpty)
@@ -274,7 +266,7 @@ struct ExpiringCacheTests {
             for key in ["a", "b", "c"] { _ = await get(cache, key) }
             return cache
         }
-        await clock.advance(by: .seconds(12))   // every entry is stale
+        await clock.advance(by: .seconds(12))
         for _ in 0..<3 {
             for key in ["a", "b", "c"] { #expect(await get(cache, key) == "\(key)1") }
         }
@@ -283,8 +275,6 @@ struct ExpiringCacheTests {
         #expect(StoicTest.events.events(named: "scope.fork_after_exit").isEmpty, "previously an error per stale key")
     }
 
-    /// A loader whose first load ignores cancellation and returns "old" once
-    /// its gate opens; every later load returns "new" at once.
     final class StubbornLoader: Sendable {
         private let state = Mutex((calls: 0, finished: 0))
         let gate = TestGate()
@@ -313,9 +303,9 @@ struct ExpiringCacheTests {
             let first = Task { await get(cache, "a") }
             #expect(await eventually { loader.calls == 1 })
             first.cancel()
-            #expect(await first.value == "rejected:cancelled")   // every caller left: the load is abandoned
-            #expect(await get(cache, "a") == "new")              // a newer load, cached
-            loader.gate.open()                                   // the abandoned load returns anyway
+            #expect(await first.value == "rejected:cancelled")
+            #expect(await get(cache, "a") == "new")
+            loader.gate.open()
             #expect(await eventually { loader.finished == 2 })
             #expect(await holdsThroughout { cache.waiterCount(for: "a") == 0 })
             #expect(await get(cache, "a") == "new", "previously the abandoned load's late result overwrote the newer one")

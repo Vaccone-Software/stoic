@@ -53,10 +53,6 @@ public final class EventRing: Instrumentation, Sendable {
         state.withLock { $0.total }
     }
 
-    /// The retained events and the running total, read under one lock, so
-    /// the pair always agrees: reading `events` and `totalRecorded` one
-    /// after the other can straddle a `record` and report a ring with more
-    /// events than were ever recorded.
     func consistentSnapshot() -> (events: [Event], total: Int) {
         state.withLock { state in
             let ordered = state.slots[state.next...] + state.slots[..<state.next]
@@ -64,7 +60,6 @@ public final class EventRing: Instrumentation, Sendable {
         }
     }
 
-    /// The process-wide ring, created by ``Diagnostics/install(capacity:)``.
     static let shared = Mutex<EventRing?>(nil)
 }
 

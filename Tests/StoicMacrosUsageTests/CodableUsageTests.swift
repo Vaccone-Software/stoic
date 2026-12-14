@@ -5,7 +5,6 @@ import StoicMacros
 import StoicSchema
 import Testing
 
-/// A payload some SDK already decodes.
 struct Payload: Codable, Sendable, Equatable {
     var kind: String
     var weight: Double

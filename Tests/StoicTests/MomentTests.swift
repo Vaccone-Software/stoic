@@ -9,8 +9,6 @@ struct MomentTests {
         try #require(Moment(rfc3339: text), "\(text) should read as a moment")
     }
 
-    // MARK: Arithmetic
-
     @Test func arithmeticMovesOnTheTimeline() throws {
         let start = try Self.moment("2026-11-09T18:34:12Z")
         let week = start + .seconds(7 * 86_400)
@@ -26,8 +24,6 @@ struct MomentTests {
         #expect(start < week)
         #expect(Moment.epoch.rfc3339 == "1970-01-01T00:00:00Z")
     }
-
-    // MARK: Text
 
     @Test(arguments: [
         ("2026-11-09T18:34:12.425Z", "2026-11-09T18:34:12.425Z"),
@@ -112,9 +108,6 @@ struct MomentTests {
         }
     }
 
-    /// Every moment the text can write, to the attosecond, reads back as
-    /// itself, and the order of moments is the order of their texts (in UTC,
-    /// with the fraction padded).
     @Test func textRoundTripsOverTheWholeRange() throws {
         var random = RandomSource.seeded(26).generator()
         let first = Int64(-62_135_596_800), last = Int64(253_402_300_799)
@@ -129,8 +122,6 @@ struct MomentTests {
             }
         }
     }
-
-    // MARK: The system clock
 
     @Test func theDefaultWallClockIsTheSystems() {
         let before = Date().timeIntervalSince1970

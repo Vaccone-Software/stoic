@@ -4,7 +4,6 @@ import StoicFoundation
 import StoicTesting
 import Testing
 
-/// `String(localized:)` and `Presenter.foundation` (design/31).
 @Suite("Presenting in Foundation", .stoic())
 struct FoundationPresentationTests {
     static let utc = TimeZone(identifier: "UTC")
@@ -85,7 +84,6 @@ struct FoundationPresentationTests {
         }
     }
 
-    /// On Apple platforms Foundation hands these over as their `NSError`.
     @Test func theRulesSeeAnErrorHeldAsItsNSError() throws {
         let bridged: [(any Error, String)] = [
             (NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet), "stoic.offline"),

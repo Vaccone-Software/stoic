@@ -6,7 +6,6 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// Materializing and replacing, when another process is writing at that moment.
 @Suite("Settings store: blocking materialize and replace")
 struct BlockingWholeFileTests {
     static let path = HandEditedTests.path
@@ -22,8 +21,6 @@ struct BlockingWholeFileTests {
         try #require(try tool.tryAcquire())
         return tool
     }
-
-    // MARK: Materializing
 
     @Test(.failureMode("design/18", "a first launch or a reset has to wait for the other writer's lock"))
     func materializingPollsAndWritesTheFileOnceTheOtherWriterLetsGo() throws {
@@ -100,8 +97,6 @@ struct BlockingWholeFileTests {
         #expect(disk.contents(of: Self.path) == nil, "it did not take a free lock and write")
     }
 
-    // MARK: Replacing
-
     @Test(.failureMode("design/18", "a first launch or a reset has to wait for the other writer's lock"))
     func replacingPollsAndThenDoesEveryStepOfTheReplacement() throws {
         let disk = try HandEditedTests.disk()
@@ -158,7 +153,7 @@ struct BlockingWholeFileTests {
         let settings = try Self.settings(disk, time: time)
         time.whenPausing { count in
             if count == 1 {
-                try? HandEditedTests.place(#"{"version": 2, "speed": 700}"#, on: disk)   // the person fixed it
+                try? HandEditedTests.place(#"{"version": 2, "speed": 700}"#, on: disk)
                 try? tool.release()
             }
         }

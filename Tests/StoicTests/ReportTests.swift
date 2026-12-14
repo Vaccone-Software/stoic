@@ -44,8 +44,6 @@ struct ReportTests {
         #expect(CancellationError().context("anything") is CancellationError)
     }
 
-    // MARK: Typed throws
-
     static func read() async throws(FileError) -> Int { throw .missing }
 
     static func load() async throws(Report) -> Int {
@@ -59,7 +57,6 @@ struct ReportTests {
             _ = try await Self.load()
             Issue.record("expected an error")
         } catch {
-            // `error` is a Report: the function's declared error type.
             #expect(error.frames.map(\.message) == ["loading"])
             #expect(error.first(FileError.self) == .missing)
         }
@@ -92,11 +89,9 @@ struct ReportTests {
         let cancelled = ConcurrentFailure<any Error>([CancellationError(), FileError.missing])
         #expect(Report(cancelled).isCancellation)
         #expect(PolicyError<ConcurrentFailure<any Error>>.failed(cancelled).isCancellation)
-        // A real failure whose siblings were then cancelled is a failure.
         let failed = ConcurrentFailure<any Error>([FileError.missing, CancellationError()])
         #expect(!Report(failed).isCancellation)
         #expect(!PolicyError<ConcurrentFailure<any Error>>.failed(failed).isCancellation)
-        // A defect is the other way round: any child's makes the whole one.
         #expect(Report(ConcurrentFailure<any Error>([FileError.missing, Bug()])).isDefect)
     }
 
@@ -146,7 +141,6 @@ struct ReportTests {
         #expect(!"\(report.frames[0])".contains("hunter2"))
         #expect(report.debugDescription.contains("token=hunter2"))
         #expect(report.frames[0].debugDescription.contains("token=hunter2"))
-        // A string field is private unless said otherwise.
         let defaulted = Report(FileError.missing).adding(.init("opening", metadata: [.init("path", .string("/Users/ada/secret"))]))
         #expect(!defaulted.description.contains("/Users/ada"))
         #expect(defaulted.debugDescription.contains("/Users/ada/secret"))
@@ -171,9 +165,6 @@ struct ReportTests {
 
     @Test(.failureMode("design/05", "an error is wrapped hundreds of layers deep"))
     func aChainFiveHundredLayersDeepIsClassifiedAndPresented() throws {
-        // Two wrappers a layer (a report does not wrap a report), as code that
-        // wraps an error in a loop builds them; a recursive walk overflowed
-        // the stack at about 200 layers.
         func chain(around root: any Error) -> any Error {
             var error = root
             for _ in 0..<500 { error = Report(PolicyError<any Error>.failed(error)) }
@@ -185,7 +176,6 @@ struct ReportTests {
         #expect(!containsDefect(chain(around: FileError.missing)))
         #expect(firstError(of: Rejection.self, in: chain(around: Rejection(.rateLimited))) == Rejection(.rateLimited))
         #expect(firstError(of: Rejection.self, in: chain(around: FileError.missing)) == nil)
-        // Kept out of the macro, which would describe the whole chain.
         let key = chain(around: FileError.missing).presented()?.message.key
         #expect(key == "stoic.failure")
         #expect(chain(around: CancellationError()).presented() == nil)

@@ -3,7 +3,6 @@ import StoicApple
 import StoicTesting
 import Testing
 
-/// Runs `body` in a task whose typed failure is kept as a value.
 func capture(
     _ body: @escaping @Sendable () async throws(ReachabilityError) -> NetworkPath
 ) -> Task<Result<NetworkPath, ReachabilityError>, Never> {
@@ -42,8 +41,7 @@ struct ReachabilityTests {
             monitor.send(.unsatisfied)
             await clock.waitForSleepers(count: 1)
             await clock.advance(by: .milliseconds(400))
-            monitor.send(.satisfied)   // back before the settle time: a glitch
-            // A real change follows. Were the glitch delivered, it would come first.
+            monitor.send(.satisfied)
             let mark = clock.totalSleeps
             monitor.send(Self.constrained)
             await clock.waitForSleepers(newerThan: mark)
@@ -62,7 +60,7 @@ struct ReachabilityTests {
             monitor.send(.unsatisfied)
             await clock.waitForSleepers(count: 1)
             await clock.advance(by: .milliseconds(999))
-            #expect(clock.sleeperCount == 1)   // still waiting: nothing has been delivered
+            #expect(clock.sleeperCount == 1)
             await clock.advance(by: .milliseconds(1))
             #expect(await paths.next() == .unsatisfied)
         }
@@ -80,7 +78,6 @@ struct ReachabilityTests {
             monitor.send(.unsatisfied)
             await clock.waitForSleepers(count: 1)
             await clock.advance(by: .seconds(1))
-            // Were the repeats delivered, they would come first.
             #expect(await paths.next() == .unsatisfied)
             #expect(clock.totalSleeps == 1, "a repeat of the delivered path waits for nothing")
         }
@@ -96,7 +93,7 @@ struct ReachabilityTests {
             monitor.send(.unsatisfied)
             await clock.waitForSleepers(count: 1)
             await clock.advance(by: .milliseconds(600))
-            monitor.send(.unsatisfied)   // the same change again: its wait goes on from where it was
+            monitor.send(.unsatisfied)
             await clock.advance(by: .milliseconds(400))
             #expect(await paths.next() == .unsatisfied)
             #expect(clock.totalSleeps == 1)
@@ -115,11 +112,10 @@ struct ReachabilityTests {
             let mark = clock.totalSleeps
             await clock.advance(by: .milliseconds(400))
             monitor.send(Self.constrained)
-            await clock.waitForSleepers(newerThan: mark)   // the newer change's wait has begun
-            await clock.advance(by: .milliseconds(600))    // the older change's second is up
+            await clock.waitForSleepers(newerThan: mark)
+            await clock.advance(by: .milliseconds(600))
             #expect(clock.sleeperCount == 1, "only the newer change is still waiting")
             await clock.advance(by: .milliseconds(400))
-            // Were the older change delivered, it would come first.
             #expect(await paths.next() == Self.constrained)
         }
     }
@@ -194,7 +190,6 @@ struct ReachabilityTests {
                 Issue.record("expected deadlineExceeded, got \(result)")
                 return
             }
-            // The path the waiter had seen when time ran out: it may not yet have read the first.
             #expect(last == .unsatisfied || last == nil)
         }
     }
@@ -211,8 +206,6 @@ struct ReachabilityTests {
                     try await monitor.waitUntilReachable(until: longer)
                 }
             }
-            // The outer deadline's timer only: the wait's own deadline is the
-            // same instant, so it narrows nothing and starts no timer.
             await clock.waitForSleepers(count: 1)
             await clock.advance(by: .seconds(10))
             let result = await task.value
@@ -247,11 +240,6 @@ struct ReachabilityTests {
         #expect(await task.value == .failure(.monitorEnded))
     }
 
-    /// A stream holds its own lock while it runs its termination handler, and
-    /// the handlers of the debounce and of the fake monitor take their own
-    /// locks: a path yielded while holding one deadlocked against a consumer
-    /// that stopped listening at that moment. A deadlock is not something a
-    /// time limit can end: the threads that would enforce it are the ones stuck.
     @Test(.failureMode("design/21", "the consumer stops listening"))
     func aConsumerThatStopsWhilePathsArriveBlocksNeitherSide() async {
         let monitor = FakePathMonitor(.satisfied)
@@ -287,7 +275,7 @@ struct ReachabilityTests {
             }
             await monitor.waitForSubscribers(1)
             monitor.send(.unsatisfied)
-            await clock.waitForSleepers(count: 1)   // a change is pending
+            await clock.waitForSleepers(count: 1)
             task.cancel()
             await task.value
             await monitor.waitUntilIdle()

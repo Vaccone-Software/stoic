@@ -128,7 +128,6 @@ public final class AppAttestStandIn: Sendable {
         let aaguid = (attesting.environment ?? environment).aaguid
         let credentialID = attesting.otherCredentialID ? Array(SHA256.hash(data: id)) : id
         var authData = rpIDHash + [0x40] + Self.bigEndian(attesting.counter) + aaguid + [0x00, 0x20] + credentialID
-        // The COSE key, as a device writes it; the verifier takes the key from the certificate.
         authData += CBORWriter.map([
             (.unsigned(1), .unsigned(2)), (.unsigned(3), .negative(7)), (.negative(1), .unsigned(1)),
             (.negative(2), .bytes(Array(point[1..<33]))), (.negative(3), .bytes(Array(point[33..<65]))),
@@ -189,10 +188,6 @@ public final class AppAttestStandIn: Sendable {
         case invalidKey
     }
 
-    /// A random 20-byte serial number, as RFC 5280 asks. Made from bytes
-    /// rather than with `Certificate.SerialNumber()`, whose generic random
-    /// initialiser faults inside Thread Sanitizer's own instrumentation on
-    /// this toolchain (a SEGV in TSan, not a race it reports).
     private static func serialNumber() -> Certificate.SerialNumber {
         var generator = SystemRandomNumberGenerator()
         let bytes = (0..<20).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
@@ -205,7 +200,6 @@ public final class AppAttestStandIn: Sendable {
         return serializer.serializedBytes
     }
 
-    /// `SEQUENCE { [1] EXPLICIT OCTET STRING nonce }`.
     static func nonceExtension(_ nonce: [UInt8]) throws -> [UInt8] {
         var serializer = DER.Serializer()
         try serializer.appendConstructedNode(identifier: .sequence) { sequence in
@@ -221,7 +215,6 @@ public final class AppAttestStandIn: Sendable {
     }
 }
 
-/// Writes CBOR in shortest form, for the stand-in and the tests' defects.
 enum CBORWriter {
     indirect enum Value: Sendable {
         case unsigned(UInt64)
@@ -245,7 +238,6 @@ enum CBORWriter {
         }
     }
 
-    /// The initial byte and argument, shortest form.
     static func head(_ major: UInt8, _ argument: UInt64) -> [UInt8] {
         let type = major << 5
         switch argument {

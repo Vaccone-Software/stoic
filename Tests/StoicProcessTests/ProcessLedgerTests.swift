@@ -5,8 +5,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// The ledger read as the next launch reads it: files written as a run that
-/// crashed would have left them, for children this test started.
 @Suite("ProcessLedger", .timeLimit(.minutes(1)))
 struct ProcessLedgerTests {
     let environment = ["PATH": "/usr/bin:/bin"]
@@ -17,9 +15,6 @@ struct ProcessLedgerTests {
         return unsafe String(cString: made!)
     }
 
-    /// A child left as a crashed run would leave it: running, in a group of
-    /// its own, no handle in this run (it is detached, so this test's
-    /// releasing it does not stop it).
     func orphan() throws -> ProcessIdentity {
         let process = try ChildProcess.start(Command("/bin/sleep", ["30"], environment: environment,
                                                      output: .discard, errors: .discard, lifetime: .detached))
@@ -42,8 +37,6 @@ struct ProcessLedgerTests {
         return condition()
     }
 
-    /// No process has this identity: pid 1 is launchd, which started long
-    /// before the epoch's first microsecond.
     let deadOwner = ProcessIdentity(pid: 1, started: 1)
 
     @Test(.stoic(seed: 1), .failureMode("design/33", "this program crashed while its children ran"))
@@ -73,7 +66,6 @@ struct ProcessLedgerTests {
     func aReusedPidIsNeverSignalled() async throws {
         let directory = temporaryDirectory()
         let stranger = try orphan()
-        // The pid as a process that has since ended would have recorded it.
         write([ProcessIdentity(pid: stranger.pid, started: stranger.started - 1)], owner: deadOwner, in: directory)
         #expect(await ProcessLedger(directory: directory).reapOrphans(grace: .milliseconds(200)) == 0)
         #expect(stranger.isAlive)

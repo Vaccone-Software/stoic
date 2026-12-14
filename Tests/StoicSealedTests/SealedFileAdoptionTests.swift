@@ -6,15 +6,10 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// A simulated disk that damages what is written under one name: the bytes of
-/// a sealed copy that a cipher, a disk or a bug got wrong.
 final class DamagingDisk: FileSystem {
     enum Damage: Sendable {
-        /// One bit of the ciphertext flipped.
         case flipBit
-        /// Only the first `count` bytes reach the file.
         case keep(count: Int)
-        /// Other bytes entirely (a valid sealed value of something else, say).
         case replace([UInt8])
     }
 
@@ -22,7 +17,6 @@ final class DamagingDisk: FileSystem {
     private let suffix: String
     private let damage: Damage?
     private let names = SendableBox<[Int32: String]>([:])
-    /// The permission bits each file had at the moment of each write to it.
     let modesAtWrite = SendableBox<[WriteMode]>([])
 
     struct WriteMode: Sendable {
@@ -75,7 +69,6 @@ final class DamagingDisk: FileSystem {
     func readLink(_ path: String) throws(StoreError) -> String? { try base.readLink(path) }
 }
 
-/// `SealedFile.adopt` proves its sealed copy before the plaintext goes.
 @Suite("SealedFile adoption is verified")
 struct SealedFileAdoptionTests {
     static let path = SealedFileTests.path
@@ -90,7 +83,7 @@ struct SealedFileAdoptionTests {
         ("a bit flipped", DamagingDisk.Damage.flipBit),
         ("cut short", .keep(count: 30)),
         ("cut inside the magic", .keep(count: 2)),
-        ("another sealed value", .replace([])),    // replaced below with a valid seal of other bytes
+        ("another sealed value", .replace([])),
     ])
     func aCopyThatDoesNotOpenToThePlaintextReplacesNothing(label: String, damage: DamagingDisk.Damage) throws {
         let (ring, _) = try makeRing()
@@ -137,8 +130,6 @@ struct SealedFileAdoptionTests {
     }
 
     @Test func aStagedCopyIsNeverMoreOpenThanTheFileItReplaces() throws {
-        // The staged file's bits are set before its first byte, so a 0o600
-        // plaintext is never beside a world-readable sealed copy, even for an instant.
         let base = try SealedFileTests.disk()
         let (ring, _) = try makeRing()
         try Self.plantPlaintext(on: base, mode: 0o600)
@@ -153,7 +144,6 @@ struct SealedFileAdoptionTests {
         let (ring, _) = try makeRing()
         let sealed = try Sealing.seal(Self.plain, context: Self.context, key: ring.current)
         for leftover in [sealed, Array(sealed.prefix(2)), Array(sealed.prefix(20)), []] {
-            // Plaintext still there: the next call replaces the leftover and finishes.
             let disk = try SealedFileTests.disk()
             try Self.plantPlaintext(on: disk)
             try SealedFileTests.plant(leftover, at: Self.path + ".sealing", on: disk)
@@ -162,7 +152,6 @@ struct SealedFileAdoptionTests {
             #expect(disk.files.keys.sorted() == [Self.path])
             #expect(try file.read(Self.path, context: Self.context) == Self.plain)
 
-            // Already sealed (the rename happened, the cleanup did not): the cleanup finishes.
             let done = try SealedFileTests.disk()
             try SealedFileTests.plant(sealed, at: Self.path, on: done)
             try SealedFileTests.plant(leftover, at: Self.path + ".sealing", on: done)
@@ -185,7 +174,6 @@ struct SealedFileAdoptionTests {
             if case .store(let store) = error { #expect(store.kind == .alreadyExists) } else { Issue.record("\(error)") }
         }
         #expect(disk.files == before)
-        // And finishing an adoption that had already happened leaves it alone too.
         let done = try SealedFileTests.disk()
         try SealedFileTests.plant(try Sealing.seal(Self.plain, context: Self.context, key: ring.current), at: Self.path, on: done)
         try SealedFileTests.plant(bytes("NOT-OURS: another program's notes"), at: Self.path + ".sealing", on: done)
@@ -238,7 +226,6 @@ struct SealedFileAdoptionTests {
         } catch {
             if case .store(let store) = error { #expect(store.kind == .durabilityUnknown) } else { Issue.record("\(error)") }
         }
-        // The sealed file is in place; the plaintext copy stays until a call can make it durable.
         #expect(Sealing.isSealed(try disk.readAll(Self.path)))
         #expect(try disk.exists(Self.path + ".previous"))
         #expect(try file.adopt(path: Self.path, context: Self.context) == .alreadySealed)

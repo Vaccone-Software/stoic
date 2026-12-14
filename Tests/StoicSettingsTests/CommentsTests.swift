@@ -6,7 +6,6 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// A file whose owner would rather be told of a comment than lose it at the next save.
 @Suite("Settings store: comments refused")
 struct CommentsTests {
     static let refusing = SettingsStore<LodePrefs>.Options(handEdited: HandEditedOptions(comments: .refused))

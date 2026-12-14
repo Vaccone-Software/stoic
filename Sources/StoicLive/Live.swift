@@ -48,26 +48,16 @@ public final class Live<Value: Sendable>: Observable {
 
     let source: LiveSource<Value>
     private let registrar = ObservationRegistrar()
-    // Built once: a key path into a generic class is otherwise rebuilt, and
-    // its generic arguments demangled, every time its literal is evaluated.
     private let phaseKeyPath: KeyPath<Live, Phase> = \.phase
     private let clock: AnyClock
     private let wallClock: WallClock
 
-    // What the phase is made of. Mutated only through `change`, so every
-    // change is observed.
     private var held: Held?
     private var failure: Presented?
-    /// A load is out, as the phase shows it: set from the main actor's turn
-    /// after the read that started it.
     private var loading = false
 
-    // Bookkeeping no view observes.
     private var activity = Activity.notStarted
-    /// Bumped on every value delivered: what a combination's snapshot compares.
     private(set) var version = 0
-    /// Callers of ``refreshed()`` waiting for the load in flight. Behind a
-    /// lock so a caller's cancellation can leave without the main actor.
     private let waiters = Mutex(LoadWaiters())
     private var subscriptionBegan: AnyClock.Instant?
 
@@ -138,27 +128,18 @@ public final class Live<Value: Sendable>: Observable {
         var isStale: Bool
     }
 
-    /// What is out. `invalidated`: an invalidation came after it started, so
-    /// what it brings predates it and arrives stale.
     private enum Activity {
-        /// Nothing has been asked for: the next read starts.
         case notStarted
         case idle
         case loading(invalidated: Bool)
         case subscribing(invalidated: Bool)
-        /// A subscription is out that has brought a value; once invalidated,
-        /// the next read subscribes again.
         case subscribed(invalidated: Bool)
-        /// The subscription ended or failed: the next read of a value that is
-        /// not failed subscribes again.
         case subscriptionEnded
     }
 
     private static func name(of operation: Backend.Operation) -> String {
         "\(operation.backend.name).\(operation.name)"
     }
-
-    // MARK: Reading
 
     /// The phase: observable, and the first read starts the first load.
     public var phase: Phase {
@@ -176,8 +157,6 @@ public final class Live<Value: Sendable>: Observable {
         return held?.loaded
     }
 
-    /// The phase from what is held, without starting anything; observed, as
-    /// ``phase`` is.
     var current: Phase {
         registrar.access(self, keyPath: phaseKeyPath)
         if let failure { return .failed(failure, last: held?.value) }
@@ -185,8 +164,6 @@ public final class Live<Value: Sendable>: Observable {
         return held.isStale || loading ? .stale(held.value, refreshing: loading) : .fresh(held.value)
     }
 
-    /// What a combination needs of an input: its phase (read, so it loads and
-    /// is observed), its version and when its value was loaded.
     var asInput: CombinationInput {
         let phase = self.phase
         let kind: CombinationInput.Kind = switch phase {
@@ -199,7 +176,6 @@ public final class Live<Value: Sendable>: Observable {
         return CombinationInput(kind: kind, version: combinationVersion, loadedAt: loadedAt)
     }
 
-    /// A combination's own value: the value the input holds now, if any.
     var heldValue: Value? {
         switch phase {
         case .pending: nil
@@ -212,8 +188,6 @@ public final class Live<Value: Sendable>: Observable {
         if case .combination(let combination) = source { return combination.version }
         return version
     }
-
-    // MARK: Loading
 
     /// Loads now; a load in flight is superseded, and its result is never
     /// delivered. At `.interactive` while nothing has loaded (a person is
@@ -233,7 +207,6 @@ public final class Live<Value: Sendable>: Observable {
         return phase
     }
 
-    /// `urgency`, or the one who is waiting implies.
     func refresh(urgency: Urgency?) {
         if case .combination(let combination) = source { return combination.refreshAll(urgency: urgency) }
         change {
@@ -259,7 +232,6 @@ public final class Live<Value: Sendable>: Observable {
             held?.isStale = true
             if failure != nil {
                 failure = nil
-                // Nothing held and nothing out: the next read starts again.
                 if held == nil { activity = .notStarted }
             }
         }
@@ -314,7 +286,6 @@ public final class Live<Value: Sendable>: Observable {
         }
     }
 
-    // A slot cancels superseded work here, before it starts the next.
     private func markLoading() {
         guard !loading, !Task.isCancelled else { return }
         change { loading = true }
@@ -348,8 +319,6 @@ public final class Live<Value: Sendable>: Observable {
         change {
             held = Held(value: value, loaded: wallClock.now, isStale: stale)
             failure = nil
-            // A value is what a load, or a subscription that is live, ends
-            // waiting with.
             loading = false
             version += 1
         }
@@ -357,7 +326,6 @@ public final class Live<Value: Sendable>: Observable {
     }
 
     private func fail(_ error: any Error) {
-        // A load that ends in cancellation changes nothing.
         guard let presented = error.presented() else {
             change { loading = false }
             return
@@ -386,8 +354,6 @@ public final class Live<Value: Sendable>: Observable {
         resumeWaiters()
     }
 
-    /// Goes stale `freshFor` after the value now held was loaded, on the
-    /// clock: the instant is fixed now.
     private func armFreshness() {
         guard case .load(let load) = source, let freshFor = load.freshFor else { return }
         let until = clock.now.advanced(by: freshFor)
@@ -407,9 +373,6 @@ public final class Live<Value: Sendable>: Observable {
         }
     }
 
-    /// Returns when the load in flight ends, or the subscription starting
-    /// brings its first value or ends (at once if neither is out), or when the
-    /// caller is cancelled.
     func waitForLoad() async {
         if case .combination(let combination) = source { return await combination.loadedAll() }
         switch activity {
@@ -430,12 +393,9 @@ public final class Live<Value: Sendable>: Observable {
         for waiter in waiters.withLock({ $0.takeAll() }) { waiter.resume() }
     }
 
-    /// Applies `mutation` as one observed change of the phase.
     func change(_ mutation: () -> Void) {
         registrar.withMutation(of: self, keyPath: phaseKeyPath, mutation)
     }
-
-    // MARK: Permissions
 
     /// A live permission check as the check itself (design/28): loading is
     /// `.unknown(.loading)`, and a failed refresh is `.unknown(.unavailable)`,
@@ -466,7 +426,6 @@ public final class Live<Value: Sendable>: Observable {
 
 extension Live: Refreshable {}
 
-/// The callers of ``Live/refreshed()`` waiting for a load, by arrival.
 struct LoadWaiters {
     private var counter = 0
     private var parked: [Int: CheckedContinuation<Void, Never>] = [:]
@@ -477,7 +436,6 @@ struct LoadWaiters {
         return counter
     }
 
-    /// Parks `id`'s continuation; false when it was cancelled first.
     mutating func park(_ id: Int, _ continuation: CheckedContinuation<Void, Never>) -> Bool {
         guard cancelled.remove(id) == nil else { return false }
         parked[id] = continuation
@@ -518,8 +476,6 @@ extension Live.Phase {
         }
     }
 }
-
-// MARK: Combinations
 
 extension Live {
     /// One snapshot of two lives, computed only from values that belong

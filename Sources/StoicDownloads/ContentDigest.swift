@@ -53,7 +53,6 @@ public struct ContentDigest: Sendable, Hashable, CustomStringConvertible {
             }
         }
 
-        /// Whether the algorithm needs the file's size before the first byte.
         var needsSize: Bool { self == .gitBlobSHA1 }
 
         public var description: String { rawValue }
@@ -112,10 +111,6 @@ public struct ContentDigest: Sendable, Hashable, CustomStringConvertible {
     public var description: String { "\(algorithm):\(hex)" }
 }
 
-/// A digest being computed over bytes as they arrive.
-///
-/// A struct with a case for each algorithm, not an existential: it is updated
-/// for every chunk of a download that may be 20 GB.
 struct ContentHasher: Sendable {
     private enum State: Sendable {
         case sha256(SHA256)
@@ -124,8 +119,6 @@ struct ContentHasher: Sendable {
 
     private var state: State
 
-    /// - Parameter size: The number of bytes that will be hashed. Only the
-    ///   algorithms that put it in front of the bytes (git's) use it.
     init(_ algorithm: ContentDigest.Algorithm, size: Int?) {
         switch algorithm {
         case .gitBlobSHA1:
@@ -149,8 +142,6 @@ struct ContentHasher: Sendable {
         }
     }
 
-    /// The digest of what has been hashed so far, in lowercase hexadecimal;
-    /// hashing can go on.
     var hex: String {
         switch state {
         case .sha256(let hasher): Self.hexadecimal(hasher.finalize())

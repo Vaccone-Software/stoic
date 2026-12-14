@@ -5,8 +5,6 @@ import Testing
 enum Boom: Error, Equatable { case failed, notFound }
 struct Bug: Defect {}
 
-/// A breaker configuration for tests: no jitter, a fixed starting point,
-/// everything else as the test says.
 func testConfiguration(
     window: CircuitBreaker.Window = .calls(100),
     minimumCalls: Int = 5,
@@ -25,7 +23,6 @@ func testConfiguration(
     )
 }
 
-/// Runs `body` on a fresh virtual clock with recorded events.
 func withBreakerWorld(
     seed: UInt64 = 0,
     _ body: nonisolated(nonsending) (TestClock, RecordingInstrumentation) async -> Void
@@ -38,19 +35,16 @@ func withBreakerWorld(
 }
 
 extension CircuitBreaker {
-    /// A call that succeeds.
     @discardableResult
     func succeed() async -> Result<Int, PolicyError<Never>> {
         await outcome(of: self) { 1 }
     }
 
-    /// A call that fails.
     @discardableResult
     func fail(_ error: Boom = .failed) async -> Result<Int, PolicyError<Boom>> {
         await outcome(of: self) { () throws(Boom) -> Int in throw error }
     }
 
-    /// Fails until the breaker opens (or `calls` is exhausted).
     func failUntilOpen(calls: Int = 100) async {
         for _ in 0..<calls where state == .closed { await fail() }
     }
@@ -58,13 +52,11 @@ extension CircuitBreaker {
 
 @Suite("CircuitBreaker")
 struct CircuitBreakerTests {
-    // MARK: - Judging
-
     @Test(.failureMode("design/10", "a breaker has fewer than minimumCalls calls in its window")) func staysClosedUntilItHasSeenMinimumCalls() async {
         await withBreakerWorld { clock, _ in
             let breaker = CircuitBreaker(label: "min", testConfiguration(minimumCalls: 5), clock: clock.erased)
             for _ in 0..<4 { await breaker.fail() }
-            #expect(breaker.state == .closed)   // 100% failed, but only four calls
+            #expect(breaker.state == .closed)
             await breaker.fail()
             #expect(breaker.state == .open)
         }
@@ -72,16 +64,15 @@ struct CircuitBreakerTests {
 
     @Test(.failureMode("design/10", "the failure rate reaches the threshold with enough calls")) func opensAtTheFailureRateExactlyAndNotBelow() async {
         await withBreakerWorld { clock, _ in
-            // 4 of 10 is 40%: below. The tenth call makes 5 of 10 = 50%: at.
             let breaker = CircuitBreaker(label: "rate", testConfiguration(minimumCalls: 10), clock: clock.erased)
             for _ in 0..<4 { await breaker.fail() }
             for _ in 0..<5 { await breaker.succeed() }
             #expect(breaker.state == .closed)
-            await breaker.succeed()   // 4/10
+            await breaker.succeed()
             #expect(breaker.state == .closed)
-            await breaker.fail()      // 5/11: 45%
+            await breaker.fail()
             #expect(breaker.state == .closed)
-            await breaker.fail()      // 6/12: 50%
+            await breaker.fail()
             #expect(breaker.state == .open)
         }
     }
@@ -92,11 +83,11 @@ struct CircuitBreakerTests {
             let breaker = CircuitBreaker(label: "tenth", config, clock: clock.erased)
             await breaker.fail()
             for _ in 0..<9 { await breaker.succeed() }
-            #expect(breaker.state == .open)   // 1 of 10 is exactly 10%
+            #expect(breaker.state == .open)
 
             let other = CircuitBreaker(label: "eleventh", config, clock: clock.erased)
             for _ in 0..<10 { await other.succeed() }
-            await other.fail()   // 1 of 11
+            await other.fail()
             #expect(other.state == .closed)
         }
     }
@@ -106,7 +97,6 @@ struct CircuitBreakerTests {
             let config = testConfiguration(minimumCalls: 4, slowAfter: .seconds(1), slowRate: 0.5)
             let breaker = CircuitBreaker(label: "slow", config, clock: clock.erased)
             for _ in 0..<2 { await breaker.succeed() }
-            // Two slow calls of four is half: at the threshold.
             _ = await outcome(of: breaker) { await clock.advance(by: .seconds(2)) }
             #expect(breaker.state == .closed)
             _ = await outcome(of: breaker) { await clock.advance(by: .seconds(2)) }
@@ -129,8 +119,6 @@ struct CircuitBreakerTests {
             #expect(breaker.state == .open)
         }
     }
-
-    // MARK: - Open
 
     @Test(.failureMode("design/10", "a call arrives while open")) func anOpenBreakerRejectsWithTheTimeLeftAndDoesNotRunTheOperation() async {
         await withBreakerWorld { clock, events in
@@ -166,8 +154,6 @@ struct CircuitBreakerTests {
             #expect(opened[0].number("trips") == 1)
         }
     }
-
-    // MARK: - Half-open
 
     @Test(.failureMode("design/10", "the open duration has elapsed")) func theBreakerMovesToHalfOpenWhenTheOpenPeriodEnds() async {
         await withBreakerWorld { clock, events in
@@ -218,8 +204,6 @@ struct CircuitBreakerTests {
 
     @Test func probePermitsAreTotalForTheEpisodeNotPerConcurrency() async {
         await withBreakerWorld { clock, _ in
-            // Two probes, run one after the other: after the first succeeds
-            // there is still exactly one permit left, not two.
             let breaker = CircuitBreaker(label: "total", testConfiguration(probes: 2), clock: clock.erased)
             await breaker.failUntilOpen()
             await clock.advance(by: .seconds(30))
@@ -245,7 +229,6 @@ struct CircuitBreakerTests {
             await breaker.succeed()
             #expect(breaker.state == .closed)
             #expect(breaker.snapshot.calls == 0)
-            // A closed breaker needs its minimum again before it judges.
             await breaker.fail()
             await breaker.fail()
             #expect(breaker.state == .closed)
@@ -286,15 +269,13 @@ struct CircuitBreakerTests {
         }
     }
 
-    /// The probes' successes belong to one half-open episode: neither a
-    /// failed probe nor a close carries them into the next.
     @Test func eachHalfOpenEpisodeStartsWithNoSuccessesAtAll() async {
         await withBreakerWorld { clock, _ in
             let breaker = CircuitBreaker(label: "episodes", testConfiguration(probes: 2), clock: clock.erased)
             await breaker.failUntilOpen()
             await clock.advance(by: .seconds(30))
-            await breaker.succeed()   // one of two
-            await breaker.fail()      // the other fails: open again
+            await breaker.succeed()
+            await breaker.fail()
             #expect(breaker.state == .open)
             await clock.advance(by: breaker.snapshot.retryAfter!)
             #expect(breaker.state == .halfOpen)
@@ -313,8 +294,6 @@ struct CircuitBreakerTests {
         }
     }
 
-    /// A probe still running when the episode ends by hand is no longer
-    /// anyone's: it must not be found overdue in the next one.
     @Test func aProbeLeftRunningWhenTheBreakerIsClosedByHandDoesNotHauntTheNextEpisode() async {
         await withBreakerWorld { clock, _ in
             let breaker = CircuitBreaker(label: "closed-by-hand", testConfiguration(probeTimeout: .seconds(60)), clock: clock.erased)
@@ -328,9 +307,9 @@ struct CircuitBreakerTests {
             await breaker.failUntilOpen()
             await clock.advance(by: breaker.snapshot.retryAfter!)
             #expect(breaker.state == .halfOpen)
-            await clock.advance(by: .seconds(60))   // longer than the first probe has been out
+            await clock.advance(by: .seconds(60))
             #expect(breaker.state == .halfOpen, "no probe of this episode is out, so none is overdue")
-            await breaker.succeed()                 // and its permit is free
+            await breaker.succeed()
             #expect(breaker.state == .closed)
             gate.open()
             _ = await probe.value
@@ -338,8 +317,6 @@ struct CircuitBreakerTests {
         }
     }
 
-    /// The same when the episode ends by the breaker giving up on its probe:
-    /// the abandoned probe is not carried into the half-open that follows.
     @Test func aProbeGivenUpOnDoesNotHauntTheNextEpisode() async {
         await withBreakerWorld { clock, events in
             let breaker = CircuitBreaker(label: "given-up", testConfiguration(probeTimeout: .seconds(60)), clock: clock.erased)
@@ -371,15 +348,15 @@ struct CircuitBreakerTests {
                 initial: .seconds(30), factor: 2, maximum: .seconds(300), jitter: 0, resetAfter: .seconds(100)
             )
             let breaker = CircuitBreaker(label: "reset-after", testConfiguration(open: open), clock: clock.erased)
-            await breaker.failUntilOpen()                       // trip 0: 30 s
-            await clock.advance(by: .seconds(30))
-            await breaker.succeed()                             // closes
-            await clock.advance(by: .seconds(99))               // closed for 99 s: not yet healthy enough
             await breaker.failUntilOpen()
-            #expect(breaker.snapshot.retryAfter == .seconds(60))   // trip 1
+            await clock.advance(by: .seconds(30))
+            await breaker.succeed()
+            await clock.advance(by: .seconds(99))
+            await breaker.failUntilOpen()
+            #expect(breaker.snapshot.retryAfter == .seconds(60))
             await clock.advance(by: .seconds(60))
             await breaker.succeed()
-            await clock.advance(by: .seconds(100))              // closed for 100 s: a fresh start
+            await clock.advance(by: .seconds(100))
             await breaker.failUntilOpen()
             #expect(breaker.snapshot.retryAfter == .seconds(30))
             #expect(breaker.snapshot.trips == 1)
@@ -417,13 +394,11 @@ struct CircuitBreakerTests {
             #expect(breaker.state == .open)
             #expect(events.events(named: "breaker.opened").last?.text("trigger") == "probe_timeout")
             gate.open()
-            _ = await probe.value   // the late probe ends as a stale call
+            _ = await probe.value
             #expect(breaker.state == .open)
             #expect(events.events(named: "breaker.ignored").last?.text("reason") == "stale")
         }
     }
-
-    // MARK: - What counts
 
     @Test(.failureMode("design/10", "the caller is cancelled while the operation runs")) func aCancelledCallerIsNeverRecordedWhatEverTheOperationThrew() async {
         await withBreakerWorld { clock, events in
@@ -454,8 +429,8 @@ struct CircuitBreakerTests {
             task.cancel()
             gate.open()
             _ = await task.value
-            #expect(breaker.state == .halfOpen)   // not re-opened: the cancellation said nothing
-            await breaker.succeed()               // the permit is back
+            #expect(breaker.state == .halfOpen)
+            await breaker.succeed()
             #expect(breaker.state == .closed)
         }
     }
@@ -499,8 +474,6 @@ struct CircuitBreakerTests {
             await clock.waitForSleepers(count: 2)
             await clock.advance(by: .seconds(2))
             _ = await task.value
-            // Re-opened at once, not after halfOpenTimeout: no next caller
-            // is handed the permit to hang on.
             #expect(breaker.state == .open)
             #expect(events.events(named: "breaker.opened").last?.text("trigger") == "probe_failed")
         }
@@ -636,7 +609,6 @@ struct CircuitBreakerTests {
             #expect(breaker.state == .closed)
             #expect(breaker.snapshot.calls == 10)
             #expect(breaker.snapshot.failures == 0)
-            // And a probe that is answered with one closes the breaker.
             let strict = CircuitBreaker(label: "excused-probe", config, clock: clock.erased)
             await strict.failUntilOpen()
             await clock.advance(by: .seconds(30))
@@ -652,11 +624,11 @@ struct CircuitBreakerTests {
             let gate = AsyncGate()
             let slow = Task { await outcome(of: breaker) { () async throws(Boom) -> Void in await gate.wait(); throw .failed } }
             await waitUntil { gate.waiterCount == 1 }
-            await breaker.failUntilOpen()             // trips while the slow call is in flight
+            await breaker.failUntilOpen()
             await clock.advance(by: .seconds(30))
-            await breaker.succeed()                   // closes: a new generation
+            await breaker.succeed()
             gate.open()
-            _ = await slow.value                      // fails, but belongs to the old one
+            _ = await slow.value
             #expect(breaker.state == .closed)
             #expect(breaker.snapshot.calls == 0)
             #expect(events.events(named: "breaker.ignored").last?.text("reason") == "stale")
@@ -682,25 +654,22 @@ struct CircuitBreakerTests {
             await Deadline.$stored.withValue(late) {
                 #expect(await rejection(from: breaker) { unexpected() }?.reason == .deadlineExceeded)
             }
-            // Neither used the probe permit.
             #expect(breaker.state == .halfOpen)
             await breaker.succeed()
             #expect(breaker.state == .closed)
         }
     }
 
-    // MARK: - Windows
-
     @Test func aTimeWindowForgetsOldFailuresAndACountWindowDoesNot() async {
         await withBreakerWorld { clock, _ in
             let timed = CircuitBreaker(label: "timed", testConfiguration(window: .time(.seconds(60)), minimumCalls: 10), clock: clock.erased)
             let counted = CircuitBreaker(label: "counted", testConfiguration(window: .calls(50), minimumCalls: 10), clock: clock.erased)
             for _ in 0..<9 { await timed.fail(); await counted.fail() }
-            await clock.advance(by: .seconds(3600))   // an hour of quiet
+            await clock.advance(by: .seconds(3600))
             await timed.fail()
             await counted.fail()
-            #expect(timed.state == .closed)    // the nine are long forgotten
-            #expect(counted.state == .open)    // they are still the last calls
+            #expect(timed.state == .closed)
+            #expect(counted.state == .open)
         }
     }
 
@@ -711,7 +680,7 @@ struct CircuitBreakerTests {
             await clock.advance(by: .seconds(5))
             await breaker.succeed()
             #expect(breaker.snapshot.calls == 2)
-            await clock.advance(by: .seconds(5))      // the first bucket is now out
+            await clock.advance(by: .seconds(5))
             #expect(breaker.snapshot.calls == 1)
             await clock.advance(by: .seconds(5))
             #expect(breaker.snapshot.calls == 0)
@@ -721,18 +690,16 @@ struct CircuitBreakerTests {
     @Test func aCountWindowKeepsExactlyTheLastNCalls() async {
         await withBreakerWorld { clock, _ in
             let breaker = CircuitBreaker(label: "count", testConfiguration(window: .calls(4), minimumCalls: 4, failureRate: 0.75), clock: clock.erased)
-            for _ in 0..<3 { await breaker.fail() }     // 3 of 3
-            await breaker.succeed()                     // 3 of 4: opens
+            for _ in 0..<3 { await breaker.fail() }
+            await breaker.succeed()
             #expect(breaker.state == .open)
             breaker.reset()
             await breaker.succeed(); await breaker.succeed()
-            await breaker.fail(); await breaker.fail()  // 2 of 4
-            await breaker.fail()                        // evicts a success: 3 of 4
+            await breaker.fail(); await breaker.fail()
+            await breaker.fail()
             #expect(breaker.state == .open)
         }
     }
-
-    // MARK: - Manual control
 
     @Test(.failureMode("design/10", "forceOpen()")) func forcedOpenRejectsWithoutAnEndAndNeverProbes() async {
         await withBreakerWorld { clock, events in
@@ -745,7 +712,7 @@ struct CircuitBreakerTests {
             #expect(refusal?.reason == .circuitOpen)
             #expect(refusal?.retryAfter == nil)
             #expect(events.events(named: "breaker.opened").last?.text("trigger") == "forced")
-            breaker.forceOpen()   // again: no second event
+            breaker.forceOpen()
             #expect(events.events(named: "breaker.opened").count == 1)
         }
     }
@@ -758,7 +725,7 @@ struct CircuitBreakerTests {
             #expect(breaker.state == .closed)
             #expect(events.events(named: "breaker.closed").last?.text("reason") == "forced")
             #expect(breaker.snapshot.calls == 0)
-            await breaker.failUntilOpen()   // not a latch
+            await breaker.failUntilOpen()
             #expect(breaker.state == .open)
         }
     }
@@ -768,7 +735,7 @@ struct CircuitBreakerTests {
             let breaker = CircuitBreaker(label: "reset", testConfiguration(), clock: clock.erased)
             await breaker.failUntilOpen()
             await clock.advance(by: .seconds(30))
-            await breaker.fail()   // second trip: 60 s
+            await breaker.fail()
             #expect(breaker.snapshot.retryAfter == .seconds(60))
             breaker.reset()
             #expect(breaker.state == .closed)
@@ -793,15 +760,13 @@ struct CircuitBreakerTests {
         }
     }
 
-    // MARK: - stateChanges
-
     @Test func stateChangesReportsEveryTransitionInOrder() async {
         await withBreakerWorld { clock, _ in
             let breaker = CircuitBreaker(label: "stream", testConfiguration(), clock: clock.erased)
             var iterator = breaker.stateChanges.makeAsyncIterator()
             await breaker.failUntilOpen()
             await clock.advance(by: .seconds(30))
-            await breaker.succeed()   // half-open, then closed
+            await breaker.succeed()
             breaker.forceOpen()
             var seen: [CircuitBreaker.State] = []
             for _ in 0..<4 { if let state = await iterator.next() { seen.append(state) } }
@@ -823,7 +788,6 @@ struct CircuitBreakerTests {
                 _ = round
             }
             #expect(fastSeen.count == 80)
-            // The slow reader asks only now: it has the newest sixteen, ending where the breaker is.
             var slowSeen: [CircuitBreaker.State] = []
             for _ in 0..<16 { if let state = await slow.next() { slowSeen.append(state) } }
             #expect(slowSeen.count == 16)
@@ -865,8 +829,6 @@ struct CircuitBreakerTests {
         }
     }
 
-    // MARK: - Concurrency
-
     @Test func manyConcurrentCallersAreAllRecordedExactlyOnce() async {
         await withBreakerWorld { clock, _ in
             let config = testConfiguration(window: .calls(1000), minimumCalls: 1000, failureRate: 1)
@@ -898,7 +860,7 @@ struct CircuitBreakerTests {
                             gauge.mutate { $0.current += 1; $0.peak = max($0.peak, $0.current); $0.ran += 1 }
                             await Task.yield()
                             gauge.mutate { $0.current -= 1 }
-                            throw .failed   // the first failure re-opens it
+                            throw .failed
                         }
                     }
                 }
@@ -908,8 +870,6 @@ struct CircuitBreakerTests {
             #expect(breaker.state == .open)
         }
     }
-
-    // MARK: - Configuration
 
     @Test func theDefaultsAreTheDocumentedOnes() {
         let config = CircuitBreaker.Configuration()
@@ -935,7 +895,6 @@ struct CircuitBreakerTests {
     }
 }
 
-/// The window against a reference that keeps every call and counts directly.
 @Suite("OutcomeWindow")
 struct OutcomeWindowTests {
     @Test func aCountWindowMatchesTheLastNCallsOfAReference() {

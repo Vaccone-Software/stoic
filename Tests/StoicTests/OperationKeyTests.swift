@@ -3,17 +3,10 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// The idempotency key a `perform` sends: given, derived inside an enclosing
-/// attempt, or drawn (design/22, Keys).
 @Suite("Operation keys")
 struct OperationKeyTests {
-    // MARK: Relaunch
-
     @Test(.failureMode("design/22", "a keyed perform's derived key after an app update and relaunch"))
     func theDerivedKeyIsTheSameAfterARelaunch() async throws {
-        // Two launches with nothing in common but the enclosing key (an
-        // outbox entry's, a checkout's): the key a keyed perform inside sends
-        // is the frozen derivation's (see DerivedKeyTests).
         let parent = IdempotencyKey(rawValue: "order-42")
         let checkout = Backend.remote("keys.relaunch-checkout").idempotent("checkout")
         let subscribe = Backend.remote("payments").keyed("subscribe")
@@ -32,8 +25,6 @@ struct OperationKeyTests {
         #expect(relaunched == first)
     }
 
-    // MARK: Keys in enclosing attempts
-
     @Test(.failureMode("design/22", "two keyed performs run at one site in a loop inside one enclosing attempt"))
     func eachPerformInALoopHasItsOwnKeyOnEveryEnclosingAttempt() async throws {
         let charge = Backend.remote("keys.loop").keyed("charge")
@@ -47,7 +38,7 @@ struct OperationKeyTests {
                     keys += script.keys
                 }
                 perAttempt.mutate { $0.append(keys) }
-                throw Transient()   // the enclosing attempt fails after both
+                throw Transient()
             }
         }
         let attempts = perAttempt.value
@@ -97,8 +88,6 @@ struct OperationKeyTests {
     }
 
     @Test func aPerformInsideAnAttemptTimeoutIsInTheAttemptsTask() async throws {
-        // The deadline's single child does the attempt's work: not a child
-        // task in the sense that makes a key ambiguous.
         let charge = Backend.remote("keys.timed-attempt").keyed("charge")
         let run = try await simulated { context in
             _ = await withUrgency(.userInitiated) {

@@ -39,8 +39,6 @@ public struct AnyClock: Clock, CustomStringConvertible {
         public var description: String { "+\(offset)" }
     }
 
-    // The erased clock. A class so that identity is cheap to compare: two
-    // `AnyClock` values are the same clock exactly when they share a box.
     private final class Box: Sendable {
         let name: String
         let now: @Sendable () -> Swift.Duration
@@ -57,11 +55,6 @@ public struct AnyClock: Clock, CustomStringConvertible {
             self.now = { origin.duration(to: clock.now) }
             self.minimumResolution = clock.minimumResolution
             self.sleep = { offset, tolerance in
-                // Clamp to now and the horizon: underlying clocks trap on
-                // instants they cannot represent, in either direction. "Wait
-                // a very long time" should mean "wait for cancellation", and
-                // "wait until long ago" should mean "do not wait", never a
-                // crash.
                 let now = origin.duration(to: clock.now)
                 let target = min(max(offset, now), now.saturatingAdding(.horizon))
                 try await clock.sleep(until: origin.advanced(by: target), tolerance: tolerance)
@@ -112,11 +105,6 @@ public struct AnyClock: Clock, CustomStringConvertible {
         try await box.sleep(deadline.offset, tolerance)
     }
 
-    /// `instant` on the continuous clock itself, when this erases one, clamped
-    /// as `sleep(until:tolerance:)` clamps it.
-    ///
-    /// For a caller that sleeps on the result directly, with no erasure's
-    /// frames between its task and the sleep: see the deadline's timer.
     func continuousInstant(for instant: Instant) -> ContinuousClock.Instant? {
         guard let origin = box.continuousOrigin else { return nil }
         let now = box.now()

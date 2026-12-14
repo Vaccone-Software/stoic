@@ -7,8 +7,6 @@ import Testing
 struct RevocableLockTests {
     enum Failure: Error, Equatable { case boom }
 
-    /// Holds a waiter between deciding to wait and queueing, for a second of
-    /// the ambient clock.
     struct StallArrival: FaultPolicy {
         func action(at site: String) -> FaultAction {
             site == "lease.arriving" ? .delay(.seconds(1)) : .proceed
@@ -77,7 +75,7 @@ struct RevocableLockTests {
             #expect(revoked.count == 1)
             #expect(revoked.first?.fields.contains { $0.description == "next=ear" } == true)
 
-            lock.release(stuck)   // the stuck holder, finally
+            lock.release(stuck)
             #expect(lock.holds(ears), "a late release never frees the lock from its new holder")
             let stale = events.events(named: "lease.stale_release")
             #expect(stale.count == 1)
@@ -100,8 +98,8 @@ struct RevocableLockTests {
             }
             #expect(lock.revocationsRemembered == 64)
 
-            lock.release(stuck[0])      // the first of them, finally
-            lock.release(stuck[999])    // and the latest
+            lock.release(stuck[0])
+            lock.release(stuck[999])
             let stale = events.events(named: "lease.stale_release")
             #expect(stale.count == 2)
             #expect(stale.allSatisfy { $0.fields.contains { $0.description == "revoked=true" } })
@@ -187,7 +185,7 @@ struct RevocableLockTests {
                 try await lock.withLease(as: "first") { _ in order.append("first") }
             }
         }
-        await clock.waitForSleepers(count: 1)   // found the lock held, not queued yet
+        await clock.waitForSleepers(count: 1)
         #expect(lock.waiterCount == 1, "on its way counts as waiting")
         lock.release(holder)
         #expect(lock.holding == nil, "kept for the waiter on its way")
@@ -290,8 +288,6 @@ struct RevocableLockTests {
         lock.release(lease)
     }
 
-    /// The wait is counted from arrival, so a waiter slow to reach the queue
-    /// has not been given longer, and lets those behind it through.
     @Test(.stoic(seed: 352), .timeLimit(.minutes(1)))
     func aTimeoutThatPassesOnTheWayToTheQueueLetsTheOthersThrough() async throws {
         let lock = RevocableLock(label: "late")
@@ -314,7 +310,6 @@ struct RevocableLockTests {
         await #expect(throws: Rejection(.deadlineExceeded, label: "late")) { try await first.value }
     }
 
-    /// A waiter cancelled by an enclosing deadline reports the deadline.
     @Test(.timeLimit(.minutes(1)))
     func anEnclosingDeadlinesCancellationIsADeadline() async throws {
         let lock = RevocableLock(label: "enclosing")
@@ -329,9 +324,6 @@ struct RevocableLockTests {
         await #expect(throws: Rejection(.deadlineExceeded, label: "enclosing")) { try await waiter.value }
     }
 
-    /// The incident this exists for, scoped: abandoned work keeps running
-    /// inside `withLease`, its supervisor takes the lock back, and the late
-    /// end of the body frees nothing.
     @Test(.timeLimit(.minutes(1)))
     func aBodyThatOutlivesItsLeaseFreesNothing() async throws {
         let events = RecordingInstrumentation()
@@ -341,7 +333,7 @@ struct RevocableLockTests {
         let generation = Task {
             try await withAmbient({ $0.instrumentation = events }) { () async throws(PolicyError<Never>) in
                 try await lock.withLease(as: "editor") { lease in
-                    await stuck.wait()   // ignores cancellation
+                    await stuck.wait()
                     saw.mutate { $0 = lock.holds(lease) }
                 }
             }
@@ -372,9 +364,6 @@ struct RevocableLockTests {
     #endif
 }
 
-/// `RevocableLock` against a reference model: async and blocking waiters in
-/// one line, random cancellations, timeouts, releases, revocations and stale
-/// releases, compared at every step.
 @Suite("RevocableLock: reference model")
 struct RevocableLockModelTests {
     struct Model {
@@ -385,7 +374,6 @@ struct RevocableLockModelTests {
             if holder == nil { holder = id } else { queue.append(id) }
         }
 
-        /// A release and a revocation do the same to the line.
         mutating func free() {
             holder = queue.isEmpty ? nil : queue.removeFirst()
         }
@@ -405,8 +393,6 @@ struct RevocableLockModelTests {
         var generator = Ambient.current.random.generator(discriminator: UInt64(round))
         let lock = RevocableLock(label: "model-\(round)")
         let clock = TestClock()
-        // The blocked threads' time, moved with the clock; a pause costs a
-        // real half millisecond, so the thread looks again soon.
         let threadTime = TestBlockingClock()
         let blockingClock = BlockingClock(now: { threadTime.elapsed }, pause: { _ in usleep(500) })
         var model = Model()
@@ -456,8 +442,6 @@ struct RevocableLockModelTests {
                 }
                 clients.append(Client(task: task, outcome: outcome, blocking: blocking, expires: timeout.map { now + $0 }))
                 model.arrive(id)
-                // An async waiter counts as waiting from arrival: its timer
-                // must be asleep before the clock moves.
                 if !blocking, timeout != nil, model.queue.contains(id) {
                     let timers = model.queue.filter { !clients[$0].blocking && clients[$0].expires != nil }.count
                     await clock.waitForSleepers(count: timers)
@@ -495,7 +479,6 @@ struct RevocableLockModelTests {
             }
             guard await settle() else { break }
         }
-        // Whoever is left is served in turn; nothing is left behind.
         while let id = model.holder, let lease = lease(of: id) {
             lock.release(lease)
             model.free()
@@ -507,8 +490,6 @@ struct RevocableLockModelTests {
         #expect(lock.holding == nil)
     }
 
-    /// No settling: tasks and threads, cancellations and revocations race.
-    /// At most one lease holds at any moment, and no wake-up is lost.
     @Test(.timeLimit(.minutes(1)), arguments: Array(0..<4))
     func tasksAndThreadsRacingNeverLoseAWakeUp(round: Int) async {
         let lock = RevocableLock(label: "chaos-\(round)")

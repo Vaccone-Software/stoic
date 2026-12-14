@@ -6,7 +6,6 @@ import Testing
 
 @Suite("Content digests")
 struct ContentDigestTests {
-    // Published test vectors, so the code under test is not checked against itself.
     static let abc = Array("abc".utf8)
 
     @Test func sha256MatchesThePublishedVectors() {
@@ -15,7 +14,6 @@ struct ContentDigestTests {
     }
 
     @Test func gitBlobSHA1MatchesGitsObjectIds() {
-        // `git hash-object` of an empty file, and of "hello\n".
         #expect(ContentDigest(algorithm: .gitBlobSHA1, of: []).hex == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
         #expect(ContentDigest(algorithm: .gitBlobSHA1, of: Array("hello\n".utf8)).hex == "ce013625030ba8dba906f756967f9e9ca394464a")
     }

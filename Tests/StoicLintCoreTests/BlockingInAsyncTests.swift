@@ -60,12 +60,10 @@ struct BlockingInAsyncTests {
                 group.addTask { Thread.sleep(forTimeInterval: 1) }
             }
             """
-        // Task.detached is another rule's business: only the blocking calls count here.
         #expect(rules(in: source).filter { $0 == blocking }.count == 4)
     }
 
     @Test func aSynchronousClosureInsideAnAsyncFunctionIsTreatedAsSynchronous() {
-        // The sanctioned bridge: blocking work handed to a Dispatch thread.
         let source = """
             func f() async {
                 DispatchQueue.global().async { semaphore.wait() }
@@ -157,7 +155,6 @@ struct BlockingInAsyncTests {
                 sleep(1, 2)
             }
             """
-        // `Task.sleep` is `bare-task-sleep`'s business, not this rule's.
         #expect(rules(in: source) == ["bare-task-sleep"])
     }
 
@@ -214,7 +211,6 @@ struct BlockingInAsyncTests {
         #expect(rules(in: source) == Array(repeating: blocking, count: 4))
     }
 
-    /// Where they belong, and what only shares their name.
     @Test func blockingWaitsOutsideAsyncCodeAndOtherFunctionsOfTheirNameAreNot() {
         let source = """
             func f() throws {

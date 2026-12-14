@@ -131,15 +131,9 @@ public final class Keyring: Sendable {
     private let custody: any KeyCustody
 
     private enum State {
-        /// The key that seals now, and the older ones still needed to open
-        /// what was sealed before: a ring always has a current key.
         case holding(current: SealingKey, older: [SealingKey])
         case destroyed
 
-        /// The state of a keyring holding `keys`, the current one first.
-        ///
-        /// - Throws: ``KeyringError/corrupt`` for no keys. A ring has none,
-        ///   and `RingFormat.decode` refuses one before it gets here.
         init(keys: [SealingKey]) throws(KeyringError) {
             guard let current = keys.first else { throw .corrupt }
             self = .holding(current: current, older: Array(keys.dropFirst()))
@@ -147,7 +141,6 @@ public final class Keyring: Sendable {
     }
 
     private let state: Mutex<State>
-    /// Held for every change, and across the custody calls it makes.
     private let changes = Mutex<Void>(())
 
     private init(name: String, custody: any KeyCustody, state: State) {
@@ -155,8 +148,6 @@ public final class Keyring: Sendable {
         self.custody = custody
         self.state = Mutex(state)
     }
-
-    // MARK: Opening
 
     /// The keyring stored under `name` in `custody`.
     ///
@@ -178,8 +169,6 @@ public final class Keyring: Sendable {
         SealedEvents.record(Event("sealed.keyring_created", level: .notice, fields: [.init("name", .string(name))]))
         return Opening(keyring: Keyring(name: name, custody: custody, state: .holding(current: first, older: [])), created: true)
     }
-
-    // MARK: Reading
 
     /// The key that seals now.
     ///
@@ -212,8 +201,6 @@ public final class Keyring: Sendable {
             return ids
         }
     }
-
-    // MARK: Changing
 
     /// Makes a new key current, persists the ring, and returns the key.
     ///
@@ -320,9 +307,6 @@ public final class Keyring: Sendable {
         }
     }
 
-    // MARK: Internals
-
-    /// The current key and the older ones, or `.destroyed`.
     private func live() throws(KeyringError) -> (current: SealingKey, older: [SealingKey]) {
         try state.withLock { (state) throws(KeyringError) -> (current: SealingKey, older: [SealingKey]) in
             guard case .holding(let current, let older) = state else { throw .destroyed }
@@ -338,8 +322,6 @@ public final class Keyring: Sendable {
         }
     }
 
-    /// Stores `ring` and reads it back: the ring is used only once the custody
-    /// has been seen to hold it.
     private static func persist(_ ring: [SealingKey], name: String, custody: any KeyCustody) throws(KeyringError) {
         let bytes = RingFormat.encode(ring)
         do throws(CustodyError) {
@@ -362,20 +344,6 @@ extension Keyring: CustomStringConvertible, CustomReflectable {
     }
 }
 
-/// The serialised form of a ring, which is what the custody holds.
-///
-///     offset  size  field
-///          0     4  magic "SKR1"
-///          4     1  format version (1)
-///          5     2  number of keys n, at least 1, little-endian
-///          7  48*n  the keys, the current one first: identifier (16), key (32)
-///     7+48*n    16  checksum: the first 16 bytes of SHA-256 of everything before it
-///
-/// The checksum tells accidental damage from a ring; it is not a defence
-/// against an attacker, who can write a ring of their own: the custody is the
-/// trust boundary. Decoding refuses a ring with no keys, a key listed twice,
-/// or any length but the one the count implies, and a version it does not
-/// know is reported as such before the checksum is looked at.
 enum RingFormat {
     static let magic: [UInt8] = Array("SKR1".utf8)
     static let version: UInt8 = 1

@@ -1,12 +1,8 @@
 @testable import Stoic
 import Testing
 
-/// The frozen derivation of a declared operation's key inside an enclosing
-/// one (design/22, Keys), and the SHA-256 under it.
 @Suite("Derived keys")
 struct DerivedKeyTests {
-    // MARK: SHA-256
-
     static func hex(_ bytes: [UInt8]) -> String {
         bytes.map { String($0, radix: 16).count == 1 ? "0" + String($0, radix: 16) : String($0, radix: 16) }.joined()
     }
@@ -29,7 +25,6 @@ struct DerivedKeyTests {
     }
 
     @Test func sha256IsTheSameFedInPieces() {
-        // Lengths around the 55-, 56- and 64-byte padding boundaries.
         for length in [0, 1, 55, 56, 57, 63, 64, 65, 119, 120, 128, 1000] {
             let bytes = (0..<length).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) }
             var pieces = SHA256()
@@ -43,12 +38,7 @@ struct DerivedKeyTests {
         }
     }
 
-    // MARK: The derivation
-
     @Test func theDerivedKeyIsFrozen() {
-        // Version 1 of the derivation, computed independently (Python's
-        // hashlib over the same name): a changed value here is a double
-        // charge for every outbox entry in flight.
         let parent = IdempotencyKey(rawValue: "order-42")
         #expect(IdempotencyKey.derived(fromEnclosing: parent, backend: "payments", operation: "subscribe", occurrence: 0).rawValue
             == "f1538199-d383-8107-ad6a-096410d47137")

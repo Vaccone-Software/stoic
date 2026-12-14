@@ -1,9 +1,6 @@
 import Stoic
 import StoicTesting
 
-// Kindora's three lifecycles, as design/27's ideal scenario declares them.
-
-/// Who acts. Recorded in every history entry, and never in an event.
 enum Someone: Hashable, Sendable, Codable {
     case volunteer(String), parent(String), staff(String), service(String)
 }
@@ -11,10 +8,8 @@ enum Someone: Hashable, Sendable, Codable {
 let hour = Duration.seconds(3_600)
 let day = Duration.seconds(86_400)
 
-/// The test clock's wall clock at its start: 2026-01-01T00:00:00Z.
 let wallStart = Moment(sinceEpoch: .seconds(1_767_225_600))
 
-/// One volunteer at one event.
 enum Attendance: Lifecycle {
     static let name = "kindora.attendance"
     typealias Principal = Someone
@@ -59,7 +54,6 @@ enum Attendance: Lifecycle {
     }
 }
 
-/// A parent's consent for a minor at one event, asked by email.
 enum ParentWaiver: Lifecycle {
     static let name = "kindora.parent-waiver"
     typealias Principal = Someone
@@ -87,7 +81,6 @@ enum ParentWaiver: Lifecycle {
     static let events: [Event] = [.send(to: "parent@example.com"), .sign, .expire, .revoke]
 }
 
-/// A charity's approval to publish events.
 enum CharityApproval: Lifecycle {
     static let name = "kindora.charity-approval"
     typealias Principal = Someone
@@ -110,9 +103,6 @@ enum CharityApproval: Lifecycle {
     static func timeout(in state: State) -> Self.Timeout? { state == .submitted ? .after(day * 14, send: .lapse) : nil }
 }
 
-// Small definitions for the rows the scenario does not reach.
-
-/// A reminder that a person may extend (re-entering) or nudge (a stay).
 enum Reminder: Lifecycle {
     static let name = "test.reminder"
     enum State: String, Hashable, Sendable, Codable, CaseIterable { case waiting, done }
@@ -132,7 +122,6 @@ enum Reminder: Lifecycle {
     static func isFinal(_ state: State) -> Bool { state == .done }
 }
 
-/// Three steps, each an hour after the last.
 enum Relay: Lifecycle {
     static let name = "test.relay"
     enum State: String, Hashable, Sendable, Codable, CaseIterable { case first, second, third }
@@ -150,7 +139,6 @@ enum Relay: Lifecycle {
     static func isFinal(_ state: State) -> Bool { state == .third }
 }
 
-/// A defective definition: `stuck`'s own timeout does not move it.
 enum Stuck: Lifecycle {
     static let name = "test.stuck"
     enum State: String, Hashable, Sendable, Codable, CaseIterable { case stuck, moved }
@@ -168,7 +156,6 @@ enum Stuck: Lifecycle {
     static func isFinal(_ state: State) -> Bool { state == .moved }
 }
 
-/// A defective definition: its timeouts form a cycle.
 enum Blinker: Lifecycle {
     static let name = "test.blinker"
     enum State: String, Hashable, Sendable, Codable, CaseIterable { case on, off }
@@ -185,8 +172,6 @@ enum Blinker: Lifecycle {
     static func timeout(in state: State) -> Self.Timeout? { .after(hour, send: .flip) }
 }
 
-/// A definition that retired a state and an event: `pending` was replaced by
-/// `queued`, and `hurry` is no longer sent.
 enum Ticket: Lifecycle {
     static let name = "test.ticket"
     enum State: String, Hashable, Sendable, Codable, CaseIterable { case pending, queued, closed }
@@ -206,8 +191,6 @@ enum Ticket: Lifecycle {
     static func isRetired(_ state: State) -> Bool { state == .pending }
 }
 
-/// ``ParentWaiver`` as a newer build declares it: version 2, and a three-day
-/// expiry.
 enum ParentWaiverV2: Lifecycle {
     static let name = ParentWaiver.name
     static let version = 2
@@ -232,13 +215,11 @@ enum ParentWaiverV2: Lifecycle {
 }
 
 extension LifecycleRecord {
-    /// A record with a key the test names.
     static func make(_ state: L.State, by: L.Principal, at moment: Moment = wallStart, key: String = "record-key-0123456789abcdef") -> Self {
         .new(in: state, by: by, because: "made by a test", at: moment, key: IdempotencyKey(rawValue: key))
     }
 }
 
-/// `change`'s record, for a test that applies changes by hand.
 func committed<L: Lifecycle>(_ change: LifecycleChange<L>) -> LifecycleRecord<L> {
     change.record
 }

@@ -3,16 +3,6 @@ internal import Foundation
 internal import Stoic
 internal import Synchronization
 
-/// What an attester keeps in its `SecretStore`, under `stoic.app-attest.<account>`:
-/// how far the key's enrolment got (design/29, The key, on the device).
-///
-/// JSON, version 1:
-/// `{"v":1,"phase":"attesting","key":"…","challenge":"<base64>","lifetime":600,"challengeAt":"<RFC 3339>"}`.
-/// Each phase holds what the next step needs and nothing more: `generated`
-/// the key; `attesting` the key and the enrolment challenge with its
-/// lifetime in seconds and when it arrived by the wall clock; `attested` the
-/// key, the challenge and the attestation object; `enrolled` the key; and
-/// `refused` the code and the moment until which nothing is enrolled.
 struct AppAttestRecord: Codable, Equatable, Sendable {
     enum Phase: String, Codable, Sendable {
         case generated, attesting, attested, enrolled, refused
@@ -43,8 +33,6 @@ struct AppAttestRecord: Codable, Equatable, Sendable {
     var until: Moment?
     var code: String?
 
-    /// The record's stage, or `nil` if it lacks what its phase needs: such a
-    /// record is treated as absent (its key, if any, cannot be used without it).
     var stage: Stage? {
         guard v == 1 else { return nil }
         switch phase {
@@ -73,8 +61,6 @@ struct AppAttestRecord: Codable, Equatable, Sendable {
         attestation.flatMap { Data(base64Encoded: $0) }.map(Array.init)
     }
 
-    /// The record's JSON. A moment outside RFC 3339's years (a wall clock
-    /// set absurdly) does not encode, and is the store's `invalidValue`.
     func encoded() throws(AppAttestError) -> Data {
         do {
             return try JSONEncoder().encode(self)
@@ -103,9 +89,6 @@ extension AppAttestRecord {
     }
 }
 
-/// Where the callers of `enrolledKey()` wait for the enrolment in flight:
-/// each until the enrolment ends or it is itself cancelled, whichever comes
-/// first. The enrolment does not wait for them.
 final class EnrolmentFlight: Sendable {
     typealias Outcome = Result<AppAttestKeyID, AppAttestError>
     private typealias Waiter = CheckedContinuation<Outcome?, Never>
@@ -122,14 +105,12 @@ final class EnrolmentFlight: Sendable {
 
     private let state = Mutex(State())
 
-    /// The callers waiting now: a test's way to know every caller joined.
     var waiterCount: Int {
         state.withLock { state in
             if case .flying(let waiters, _) = state.progress { waiters.count } else { 0 }
         }
     }
 
-    /// Ends the flight: every waiter gets `outcome`.
     func finish(_ outcome: Outcome) {
         let waiters = state.withLock { state -> [Waiter] in
             guard case .flying(let waiters, _) = state.progress else { return [] }
@@ -139,7 +120,6 @@ final class EnrolmentFlight: Sendable {
         for waiter in waiters { waiter.resume(returning: outcome) }
     }
 
-    /// The flight's outcome, or `nil` if the caller was cancelled first.
     func wait() async -> Outcome? {
         let id = state.withLock { state -> Int in
             defer { state.next += 1 }

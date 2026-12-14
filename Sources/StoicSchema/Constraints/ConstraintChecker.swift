@@ -1,45 +1,25 @@
 public import StoicJSON
 
-/// One way a value failed a constraint, before it is given a path and a
-/// severity and becomes an ``Issue``.
 struct Violation {
     var code: IssueCode
-    /// Where, relative to the value that was checked: empty for the value
-    /// itself, `[index]` for the duplicate element a `unique` found.
     var relativePath: JSONPath = JSONPath()
     var parameters: JSONObject = JSONObject()
     var expected: String
-    /// The offending value as JSON text, or `nil` when it adds nothing.
     var actual: String?
-    /// For a string that names none of a closed set of strings: the string and
-    /// the set, so that a did-you-mean can be computed if the issue is
-    /// recorded (it is the expensive part of an explanation).
     var nearTo: String?
     var among: [String] = []
 
-    /// The spellings the value was probably meant to be, nearest first.
     var suggestions: [String] {
         guard let nearTo else { return [] }
         return Suggestions.nearest(to: nearTo, among: among)
     }
 }
 
-/// Runs constraints against JSON values: the single interpreter that the
-/// decoder, the refined types and the public ``Constraint/check(_:at:)``
-/// all share, so the rule that admits a value is the rule that is exported.
-///
-/// A checker owns a cache of compiled regular expressions, because a
-/// `Regex` is not `Sendable` and so cannot live in the (sendable) schema;
-/// each decode makes one checker and compiles each pattern once however many
-/// strings it checks.
 struct ConstraintChecker {
     private var regexes: [String: Regex<AnyRegexOutput>?] = [:]
 
     init() {}
 
-    /// Every violation of `constraints` by `value`, in constraint order.
-    /// A pattern is not run on a string whose length already failed: the
-    /// length check is cheap and the match may not be.
     mutating func violations(of constraints: [Constraint], in value: JSONValue) -> [Violation] {
         var found: [Violation] = []
         var lengthFailed = false
@@ -148,7 +128,6 @@ struct ConstraintChecker {
             ]
 
         default:
-            // A rule about another kind of value says nothing here.
             return []
         }
     }
@@ -193,9 +172,6 @@ struct ConstraintChecker {
 }
 
 extension JSONValue {
-    /// The value as short JSON text for a message: scalars in full (strings
-    /// cut at 48 scalars), containers by size, so describing a hostile
-    /// megabyte value costs next to nothing.
     var briefDescription: String {
         switch self {
         case .null, .bool, .number:
@@ -214,8 +190,6 @@ extension JSONValue {
         }
     }
 }
-
-// MARK: - Public interpretation
 
 extension Constraint {
     /// The issues `value` raises against this constraint, with `path` as

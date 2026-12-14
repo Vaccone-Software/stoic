@@ -92,8 +92,6 @@ public struct Issue: Sendable, Hashable, CustomStringConvertible {
         self.source = source
     }
 
-    // MARK: Message
-
     /// One sentence, derived from the code and the facts. It names the
     /// value only when ``actual`` is present.
     public var message: String {
@@ -230,8 +228,6 @@ public struct Issue: Sendable, Hashable, CustomStringConvertible {
         return "?"
     }
 
-    // MARK: Description
-
     /// `line:col $.path: message (did you mean `x`?)`: the shape compilers
     /// print, so editors and terminals that link `file:line:col` work with
     /// it. The position is left out when the input was not text, and issues
@@ -257,7 +253,6 @@ public struct Issue: Sendable, Hashable, CustomStringConvertible {
 }
 
 extension Issue {
-    /// The warning for a repeat the parser resolved.
     init(repeating repeated: JSONRepeatedKey) {
         self.init(
             severity: .warning, path: repeated.path, code: .repeatedKey,
@@ -272,7 +267,6 @@ extension Issue {
 }
 
 extension JSONObject {
-    /// Builds parameters from ordered pairs, for issue construction.
     init(pairs: [(String, JSONValue)]) {
         self.init(pairs.map { JSONObject.Member(key: $0.0, value: $0.1) })
     }

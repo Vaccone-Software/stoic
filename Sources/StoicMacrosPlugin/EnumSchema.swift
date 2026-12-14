@@ -2,13 +2,9 @@
 import SwiftDiagnostics
 import SwiftSyntax
 
-/// What a case carries.
 private enum Payload {
     case none
-    /// One value: its schema is the value's, and it is written flat if it is
-    /// an object, under the value key if it is not.
     case single(ValueType, text: String)
-    /// Several labelled values: an object of their own, keyed by the labels.
     case labelled([(label: String, type: ValueType, text: String)])
 }
 
@@ -20,8 +16,6 @@ private struct CaseModel {
     var payload: Payload
 }
 
-/// `@Schema` on an enumeration: a string or integer enumeration if it has a
-/// raw type, a tagged union if its cases carry values.
 func expandEnum(
     _ declaration: EnumDeclSyntax, attribute: AttributeSyntax, access: String, reporter: Reporter
 ) -> String? {
@@ -35,7 +29,6 @@ func expandEnum(
                 message: "@Schema cannot describe a generic type: a static property of a generic type belongs to each specialization, and a schema needs one"))
     }
 
-    // The cases, as written.
     struct Written {
         var element: EnumCaseElementSyntax
         var declaration: EnumCaseDeclSyntax
@@ -85,7 +78,6 @@ func expandEnum(
             name: name, cases: cases, arguments: arguments, doc: documentation(of: declaration), access: access)
     }
 
-    // An enumeration of raw values.
     arguments.check(allowed: [], kind: "an enumeration of raw values", reporter: reporter)
     for item in written {
         for marker in markers(in: item.declaration.attributes) {
@@ -118,8 +110,6 @@ func expandEnum(
     return "\(access)static let schema: \(library)Schema<\(name)> = \(library)Schema.enumeration(\(name).self)"
 }
 
-/// `@Schema` on an enumeration with an `@UnknownCase`: a string or integer
-/// enumeration that reads a value it does not know as that case.
 private func expandOpenEnum(
     _ declaration: EnumDeclSyntax, written: [EnumCaseElementSyntax], unknown: EnumCaseElementSyntax, count: Int,
     marker: Marker, rawType: String?, arguments: SchemaArguments, access: String,
@@ -176,10 +166,6 @@ private func expandOpenEnum(
         """
 }
 
-/// `@Schema` on a tagged union with an `@UnknownCase`: a union that reads a
-/// tag it does not know as that case. The case is plain (nothing is kept),
-/// carries the tag (`case other(String)`), or carries the tag and every other
-/// member the server sent (`case other(tag: String, payload: JSONObject)`).
 private func expandUnionWithUnknown(
     _ declaration: EnumDeclSyntax, written: [(element: EnumCaseElementSyntax, declaration: EnumCaseDeclSyntax)],
     unknown: EnumCaseElementSyntax, count: Int, marker: Marker, arguments: SchemaArguments, access: String,
@@ -240,8 +226,6 @@ private func expandUnionWithUnknown(
         unknown: fallback)
 }
 
-/// `String` or `Int` if the enumeration says so; otherwise `nil`, with a
-/// diagnostic if it names a raw type the schema cannot use.
 private func rawType(of declaration: EnumDeclSyntax, reporter: Reporter) -> String? {
     guard let clause = declaration.inheritanceClause else { return nil }
     let unusable: Set<String> = [
@@ -401,9 +385,6 @@ private func unionDeclaration(
 
 #if STOIC_MACROS
 extension EnumDeclSyntax {
-    /// Whether any case carries a value, which makes the enumeration a union
-    /// rather than a list of raw values. (The unknown case may carry the
-    /// value it did not understand, and that does not make a union.)
     var isUnion: Bool {
         memberBlock.members.contains { member in
             guard let caseDeclaration = member.decl.as(EnumCaseDeclSyntax.self) else { return false }
@@ -412,7 +393,6 @@ extension EnumDeclSyntax {
         }
     }
 
-    /// Whether the enumeration has a `String` or `Int` raw type.
     var hasRawType: Bool {
         inheritanceClause?.inheritedTypes.contains { ["String", "Int"].contains($0.type.trimmedDescription) } ?? false
     }

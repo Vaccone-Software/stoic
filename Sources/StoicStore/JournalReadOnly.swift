@@ -47,12 +47,10 @@ extension Journal {
         fileSystem: any FileSystem = PosixFileSystem(),
         options: Options = Options()
     ) throws(StoreError) -> Observation {
-        // The log before the snapshot: see above.
         var log: [UInt8] = []
         do throws(StoreError) {
             log = try fileSystem.readAll(path)
         } catch where error.kind == .notFound {
-            // Not created yet: an empty log.
         }
         return try observe(log: log, at: path, fileSystem: fileSystem, options: options)
     }
@@ -74,9 +72,6 @@ extension Journal {
                 lost = true
             }
         } catch where error.kind == .notFound {
-            // No snapshot. A writer opening a corrupt one moves it aside only
-            // after the tombstone is durable, so the tombstone, checked last,
-            // tells that case from a journal that never had one.
         }
         if !lost, try fileSystem.exists(path + lostSnapshotSuffix) { lost = true }
         if lost {

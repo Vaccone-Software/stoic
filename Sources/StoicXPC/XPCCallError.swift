@@ -101,7 +101,6 @@ extension XPCCallError: Retryable {
 extension XPCCallError: Equatable where Failure: Equatable {}
 
 extension XPCCallError: CallerDecidedFailure {
-    /// An end the app decided is not the service failing.
     package var isCallerDecided: Bool {
         if case .ended = self { return true }
         return false

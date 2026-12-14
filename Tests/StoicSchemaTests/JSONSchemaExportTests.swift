@@ -146,8 +146,6 @@ struct ExportMappingTests {
     }
 
     @Test func anIntegerSpeltWithAFractionIsADifferenceTheExportStates() {
-        // JSON Schema's `integer` admits 5.0; the strict decoder does not.
-        // The export may not hide that: it annotates the field and lists it.
         let schema = Schema.int()
         #expect(JSONSchemaValidator(schema.jsonSchema()).accepts(json("5.0")))
         #expect(schema.decode(json("5.0")).issues.map(\.code) == [.typeMismatch])
@@ -156,7 +154,6 @@ struct ExportMappingTests {
         #expect(export.unenforced.map(\.id) == ["integer-spelling"])
         guard case .integerEnumeration = Schema<Priority>.enumeration(Priority.self).node else { return fail("node") }
         #expect(Schema<Priority>.enumeration(Priority.self).jsonSchemaExport().unenforced.map(\.id) == ["integer-spelling"])
-        // The mutator offers 5.0 and the suite's agreement check skips it by name.
         let mutations = Schema.int(.range(0...9)).generator.mutations(of: json("5")).filter { $0.kind == .integralFraction }
         #expect(mutations.map(\.document) == [json("5.0")])
         #expect(mutations.first?.expected.map(\.code) == [.typeMismatch])
@@ -169,7 +166,6 @@ struct ExportMappingTests {
         #expect(export(Schema.uint64()) == json(#"{"type":"integer","minimum":0,"maximum":18446744073709551615,"x-stoic-integer-spelling":"no fraction or exponent"}"#))
         #expect(
             export(Schema<UInt8>.integer(UInt8.self)) == json(#"{"type":"integer","minimum":0,"maximum":255,"x-stoic-integer-spelling":"no fraction or exponent"}"#))
-        // A constraint on one side leaves the other to the type.
         #expect(
             export(Schema.int(.range(1...)))
                 == json(#"{"type":"integer","minimum":1,"maximum":9223372036854775807,"x-stoic-integer-spelling":"no fraction or exponent"}"#))
@@ -286,7 +282,6 @@ struct ExportMappingTests {
         let exported = Menu.schema.jsonSchema()
         #expect(exported.value(at: JSONPath([.key("properties"), .key("items"), .key("items"), .key("$ref")])) == "#/$defs/Menu")
         #expect(exported.value(at: JSONPath([.key("$defs"), .key("Menu"), .key("title")])) == "Menu")
-        // The definition refers to itself, not to a copy.
         #expect(
             exported.value(
                 at: JSONPath([.key("$defs"), .key("Menu"), .key("properties"), .key("items"), .key("items"), .key("$ref")]))
@@ -294,7 +289,7 @@ struct ExportMappingTests {
         let validator = JSONSchemaValidator(exported)
         #expect(validator.accepts(json(#"{"title":"a","items":[{"title":"b","items":[{"title":"c"}]}]}"#)))
         #expect(!validator.accepts(json(#"{"title":"a","items":[{"title":""}]}"#)))
-        #expect(!validator.accepts(json(#"{"title":"a","items":[{"itmes":[]}]}"#)))  // rejected key
+        #expect(!validator.accepts(json(#"{"title":"a","items":[{"itmes":[]}]}"#)))
     }
 
     @Test func aRootThatIsRecursiveIsARef() {

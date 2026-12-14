@@ -46,12 +46,6 @@ public struct IdempotencyKey: Sendable, Hashable, CustomStringConvertible, Codab
         return IdempotencyKey(rawValue: hex(high) + hex(low))
     }
 
-    /// The key of a sub-operation: a function of the enclosing operation's
-    /// key, the sub-operation's call site and its ordinal there, so it is the
-    /// same on every attempt of the enclosing operation (see
-    /// `OperationIdentity`). It inherits its unpredictability from the
-    /// parent's random key: each half is a stable hash of one half of the
-    /// parent and the site, so the parent's 128 bits all count.
     static func derived(from parent: IdempotencyKey, fileID: String, line: UInt, ordinal: Int) -> IdempotencyKey {
         func half(_ part: Substring, _ which: UInt64) -> UInt64 {
             var hash = StableHash()
@@ -60,7 +54,6 @@ public struct IdempotencyKey: Sendable, Hashable, CustomStringConvertible, Codab
             hash.combine(fileID)
             hash.combine(UInt64(line))
             hash.combine(UInt64(truncatingIfNeeded: ordinal))
-            // A SplitMix64 finalizer: FNV's low bits mix poorly on their own.
             var z = hash.value &+ 0x9E37_79B9_7F4A_7C15
             z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
             z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
@@ -71,22 +64,6 @@ public struct IdempotencyKey: Sendable, Hashable, CustomStringConvertible, Codab
         return IdempotencyKey(rawValue: hex(half(raw[..<middle], 0)) + hex(half(raw[middle...], 1)))
     }
 
-    /// The key of a declared operation performed inside another operation's
-    /// attempt (design/22, Keys): a name-based UUID of the enclosing key,
-    /// the operation's declared names and its occurrence among performs of
-    /// it in that attempt.
-    ///
-    /// **Frozen, version 1.** An outbox entry's key outlives the process and
-    /// the app version that made it, and a server deduplicates by what this
-    /// returns, so the function never changes; a different derivation would
-    /// be a new version with a new namespace. The name is the enclosing key,
-    /// the backend's name and the operation's name, each as UTF-8 preceded
-    /// by its length (4 bytes, big-endian), then the occurrence (8 bytes,
-    /// big-endian). It is hashed with SHA-256 after the 16 bytes of
-    /// ``operationKeyNamespace``, and the first 16 bytes of the digest
-    /// become a UUID with RFC 9562's version 8 (the version for a name hashed
-    /// with SHA-256, as version 5 is for SHA-1) and variant bits set,
-    /// written as 36 lowercase characters.
     static func derived(fromEnclosing parent: IdempotencyKey, backend: String, operation: String, occurrence: Int) -> IdempotencyKey {
         var name: [UInt8] = operationKeyNamespace
         func field(_ text: String) {
@@ -99,8 +76,8 @@ public struct IdempotencyKey: Sendable, Hashable, CustomStringConvertible, Codab
         field(operation)
         name += bigEndian(UInt64(max(0, occurrence)), bytes: 8)
         var uuid = Array(SHA256.hash(name).prefix(16))
-        uuid[6] = (uuid[6] & 0x0F) | 0x80   // version 8
-        uuid[8] = (uuid[8] & 0x3F) | 0x80   // the RFC 9562 variant
+        uuid[6] = (uuid[6] & 0x0F) | 0x80
+        uuid[8] = (uuid[8] & 0x3F) | 0x80
         let digits = uuid.map { byte -> String in
             let text = String(byte, radix: 16)
             return byte < 16 ? "0" + text : text
@@ -109,8 +86,6 @@ public struct IdempotencyKey: Sendable, Hashable, CustomStringConvertible, Codab
         return IdempotencyKey(rawValue: groups.map { $0.joined() }.joined(separator: "-"))
     }
 
-    /// The namespace of derived operation keys, version 1:
-    /// `5e1f0c3a-7b2d-4c8e-9a61-3f4d2b8c0e17`. Never change it.
     static let operationKeyNamespace: [UInt8] = [
         0x5e, 0x1f, 0x0c, 0x3a, 0x7b, 0x2d, 0x4c, 0x8e, 0x9a, 0x61, 0x3f, 0x4d, 0x2b, 0x8c, 0x0e, 0x17,
     ]

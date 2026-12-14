@@ -74,9 +74,6 @@ public struct OperationError<Failure: Error>: Error, CustomStringConvertible {
     /// no attempt read (which is a bug: `operation.key_unread`).
     public let idempotencyKey: IdempotencyKey?
 
-    /// Whether the call made one attempt inside a `perform` on the same
-    /// backend, which retries for it: the enclosing call classifies the
-    /// failure itself, as if this layer were not there.
     let defersToEnclosing: Bool
 
     init(
@@ -105,8 +102,6 @@ public struct OperationError<Failure: Error>: Error, CustomStringConvertible {
         return !mayHaveActedUnsafely
     }
 
-    /// Whether the backend may have acted on an operation that is not safe
-    /// to repeat by itself.
     var mayHaveActedUnsafely: Bool {
         outcome == .unknown && (safety == .keyed || safety == .notRepeatable)
     }
@@ -146,7 +141,6 @@ extension OperationError: Retryable {
     }
 }
 
-/// Lets classification see inside an ``OperationError`` of any failure type.
 protocol OperationErrorCarrying {
     var carriedLast: (any Error)? { get }
     var carriedRejection: Rejection? { get }

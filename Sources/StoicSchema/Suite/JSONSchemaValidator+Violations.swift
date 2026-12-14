@@ -39,7 +39,6 @@ extension JSONSchemaValidator {
         "minProperties", "maxProperties", "required", "properties", "additionalProperties",
     ]
 
-    /// Keywords that assert nothing: annotations, and where definitions live.
     static let annotations: Set<String> = [
         "$schema", "$id", "$defs", "definitions", "$comment", "title", "description", "default", "examples",
         "deprecated", "readOnly", "writeOnly", "format",
@@ -174,8 +173,6 @@ extension JSONSchemaValidator {
             for key in schema["required"]?.array?.compactMap(\.string) ?? [] where !object.contains(key: key) {
                 violate("required", "missing, and required here", at: path.appending(key: key))
             }
-            // An object that preserves unknown keys reads a newer version
-            // best effort: its version key's `const` is not a refusal.
             let preserves = schema["x-stoic-preserves-unknown"]?.bool == true
             let versionKey = schema["x-stoic-version"]?.object?["key"]?.string
             let properties = schema["properties"]?.object

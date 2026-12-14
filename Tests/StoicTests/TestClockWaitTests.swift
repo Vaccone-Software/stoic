@@ -3,7 +3,6 @@
 import Synchronization
 import Testing
 
-/// A task that sleeps twice, in order, on a clock: a retrying loop's shape.
 func sleepTwice(on clock: TestClock, _ first: Duration, then second: Duration) -> Task<Void, any Error> {
     Task {
         try await clock.sleep(until: clock.now.advanced(by: first))
@@ -11,8 +10,6 @@ func sleepTwice(on clock: TestClock, _ first: Duration, then second: Duration) -
     }
 }
 
-/// `waitForSleepers` must never hang silently: a wait that cannot be met
-/// ends with an issue that prints the clock's state (design/12).
 @Suite("waitForSleepers")
 struct TestClockWaitTests {
     static func recordedIssues(_ body: () async throws -> Void) async rethrows -> [String] {
@@ -50,13 +47,10 @@ struct TestClockWaitTests {
         #expect(message.contains("TestClock now +0"))
         #expect(message.contains("1 asleep"))
         #expect(message.contains("wakes at +10.0 seconds"))
-        #expect(message.contains("totalSleeps"))   // names the way out
+        #expect(message.contains("totalSleeps"))
         sleeper.cancel()
     }
 
-    /// A test that fails its wait and then awaits work parked on the clock
-    /// would hang the whole run: a time limit cannot end a test that awaits an
-    /// unstructured task. The failed wait ends every sleep instead.
     @Test(.failureMode("design/01", "the clock is a test clock that never advances"), .timeLimit(.minutes(1)))
     func aWaitThatTimesOutReleasesTheWorkParkedOnTheClock() async throws {
         let clock = TestClock()
@@ -100,16 +94,12 @@ struct TestClockWaitTests {
         sleeper.cancel()
     }
 
-    // MARK: "At least, now" and the way to wait for a new sleep
-
     @Test func theCountIsAtLeastNowSoItCanBeSatisfiedByTheWrongSleeper() async throws {
         let clock = TestClock()
         let looping = sleepTwice(on: clock, .seconds(1), then: .seconds(100))
         let bystander = Task { try await clock.sleep(for: .seconds(1000)) }
         await clock.waitForSleepers(count: 2)
-        await clock.advance(by: .seconds(1))   // wakes `looping`; it will sleep again
-        // Already true because of the bystander, whether or not `looping`
-        // has gone back to sleep: documented, and the reason for newerThan.
+        await clock.advance(by: .seconds(1))
         await clock.waitForSleepers(count: 1, timeout: .seconds(1))
         looping.cancel()
         bystander.cancel()
@@ -123,7 +113,6 @@ struct TestClockWaitTests {
         let mark = clock.totalSleeps
         await clock.advance(by: .seconds(1))
         await clock.waitForSleepers(newerThan: mark)
-        // The second sleep has begun: the loop's next deadline is registered.
         #expect(clock.pendingDeadlines.contains(TestClock.Instant(offset: .seconds(101))))
         #expect(clock.totalSleeps == mark + 1)
         looping.cancel()

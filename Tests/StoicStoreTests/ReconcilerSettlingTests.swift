@@ -3,7 +3,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// `Reconciler.settling(_:)` over a device's store (design/27, design/30).
 @Suite("Reconciler settling a device's store")
 struct JournaledSettlingTests {
     @Test(.failureMode("design/30", "settleDue settles several records"))
@@ -53,7 +52,6 @@ struct JournaledSettlingTests {
         let disk = try lifecycleDisk()
         let clock = TestClock()
         try await withTestAmbient(clock: clock) {
-            // A record written by a newer definition: this build cannot settle it.
             let newer = try await JournaledLifecycleStore<NoticeV2, String>.openTest(disk)
             _ = try await newer.insert(.make(.draft, by: "ana", key: "notice-new"), as: "new")
             try await newer.apply(.send, to: "new", by: "ana", because: "sent by the newer build")
@@ -69,8 +67,6 @@ struct JournaledSettlingTests {
         }
     }
 
-    /// design/30's ideal scenario, the device's half: Lodestar's release
-    /// records, kept by `Reconciler.settling` while the app runs.
     @Test func aStalledDownloadIsOfferedAgainWhenItsTimeoutFallsDue() async throws {
         let disk = try lifecycleDisk()
         _ = try await simulate(seed: 0, faults: .none, schedule: .uniform) { context in
@@ -85,7 +81,6 @@ struct JournaledSettlingTests {
             }
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask { try await upkeep.run() }
-                // The written state, not a reading, which projects a due timeout by itself.
                 while try await releases.load("0.56")?.written.state != .offered { try await Ambient.sleep(for: .seconds(30)) }
                 #expect(context.clock.now.offset <= .seconds(30 * 60 + 30), "at the stall's due moment, not a schedule later")
                 let history = try await releases.history(of: "0.56")

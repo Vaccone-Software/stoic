@@ -66,7 +66,6 @@ public enum AppAttestEnvironment: String, Sendable, Hashable, Codable {
     /// `appattest` and seven zero bytes: TestFlight and the App Store.
     case production
 
-    /// The 16-byte AAGUID of this environment.
     var aaguid: [UInt8] {
         switch self {
         case .development: Array("appattestdevelop".utf8)

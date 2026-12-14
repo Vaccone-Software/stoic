@@ -35,7 +35,7 @@ struct JournalTests {
         #expect(try journal.append(bytes("c")) == 3)
     }
 
-    @Test(.failureMode("design/15", "a crash tears the last record or leaves a hole"), arguments: [1, 7, 8, 15, 16, 17, 20])   // cut inside the header, the sequence, the payload
+    @Test(.failureMode("design/15", "a crash tears the last record or leaves a hole"), arguments: [1, 7, 8, 15, 16, 17, 20])
     func aTornTailIsCutAtOpenAndReported(cutAt: Int) async throws {
         let dir = try TempDirectory()
         let events = RecordingInstrumentation()
@@ -55,7 +55,6 @@ struct JournalTests {
             #expect(payloads(try journal.replay()) == ["first"])
             #expect(events.events(named: "store.journal_truncated").first?["droppedBytes"].map(\.description) == "\(cutAt)")
 
-            // The tail is gone from the file, so the next record is not hidden behind garbage.
             try journal.append(bytes("third"))
             try journal.close()
             journal = try Journal.open(at: dir.file("j"))
@@ -64,13 +63,6 @@ struct JournalTests {
         }
     }
 
-    // MARK: Damage in the middle of the log
-
-    /// A journal of `count` records, "record-0" and on, closed; and where each starts.
-    /// A log of `count` records appended one at a time, laid down with one
-    /// write and one sync rather than a hundred. (Not one `append(batch:)`: a
-    /// batch's records stand or fall together when the damage is in the last
-    /// batch, which is a different test.)
     func makeJournal(_ path: String, count: Int) throws -> [Int] {
         var starts: [Int] = []
         var log: [UInt8] = []
@@ -95,7 +87,7 @@ struct JournalTests {
         try await withAmbient({ $0.instrumentation = events }) {
             let starts = try makeJournal(dir.file("j"), count: 100)
             let size = try fs.readAll(dir.file("j")).count
-            try flipBit(in: dir.file("j"), at: starts[50] + 17)   // inside record 50's payload
+            try flipBit(in: dir.file("j"), at: starts[50] + 17)
 
             let journal = try Journal.open(at: dir.file("j"))
             let replay = try journal.replay()
@@ -115,7 +107,7 @@ struct JournalTests {
         }
     }
 
-    @Test(arguments: Array(0..<25))   // every byte of a 25-byte record: length, checksum, sequence, payload
+    @Test(arguments: Array(0..<25))
     func damageToAnyByteOfARecordCostsThatRecordAlone(byte: Int) throws {
         let dir = try TempDirectory()
         let starts = try makeJournal(dir.file("j"), count: 100)
@@ -170,7 +162,7 @@ struct JournalTests {
             try journal.append(bytes("post-\(index)"))
         }
         try journal.close()
-        try flipBit(in: dir.file("j"), at: starts[0] + 18)   // the first record after the snapshot
+        try flipBit(in: dir.file("j"), at: starts[0] + 18)
         journal = try Journal.open(at: dir.file("j"))
         #expect(payloads(try journal.replay()) == ["post-1", "post-2", "post-3", "post-4"])
         #expect(journal.openReport.corruption.first?.firstLostSequence == 4)
@@ -197,7 +189,6 @@ struct JournalTests {
         let end = journal.byteCount
         try journal.append(batch: [bytes("one"), bytes("two"), bytes("three")])
         try journal.close()
-        // The middle record of the batch: a crash that lost its page looks the same.
         try flipBit(in: "/d/j", at: end + Journal.headerSize + 3 + 12, using: disk)
         let reopened = try Journal.open(at: "/d/j", fileSystem: disk)
         #expect(payloads(try reopened.replay()) == ["alone"])
@@ -205,9 +196,6 @@ struct JournalTests {
         #expect(reopened.byteCount == end)
     }
 
-    /// A crash during a batch that kept a later page of it and not an earlier
-    /// one: the batch is dropped whole, not replayed with a gap and reported
-    /// as damage in the middle.
     @Test(.failureMode("design/15", "a crash keeps some pages of a batch and not others"))
     func aBatchWhoseFirstPageWasLostIsATornTail() throws {
         let disk = SimulatedFileSystem()
@@ -228,8 +216,6 @@ struct JournalTests {
         #expect(reopened.byteCount == committedEnd)
     }
 
-    /// Damage inside a batch that a later append follows is damage in the
-    /// middle: the batch was acknowledged, so what of it verifies is kept.
     @Test(.failureMode("design/15", "a byte flips in the middle of the log"))
     func damageInsideAnEarlierBatchCostsOnlyTheDamagedRecord() throws {
         let disk = SimulatedFileSystem()
@@ -238,7 +224,7 @@ struct JournalTests {
         try journal.append(batch: [bytes("one"), bytes("two"), bytes("three")])
         try journal.append(bytes("after"))
         try journal.close()
-        try flipBit(in: "/d/j", at: Journal.headerSize + 3 + 12, using: disk)   // inside "two"
+        try flipBit(in: "/d/j", at: Journal.headerSize + 3 + 12, using: disk)
         let reopened = try Journal.open(at: "/d/j", fileSystem: disk)
         #expect(payloads(try reopened.replay()) == ["one", "three", "after"])
         #expect(reopened.openReport.corruption.map(\.lostRecords) == [1])
@@ -246,9 +232,6 @@ struct JournalTests {
         #expect(reopened.openReport.droppedBytes == 0)
     }
 
-    /// The bytes an earlier release wrote for `append("alpha")`,
-    /// `append(batch: ["bravo", "charlie", "delta"])`, `append("echo")`:
-    /// records with no batch bits, which must read exactly as they did.
     static let logWrittenByAnEarlierRelease: [UInt8] = [
         0x0D, 0x00, 0x00, 0x00, 0xF0, 0x16, 0xF1, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x61, 0x6C, 0x70, 0x68,
         0x61, 0x0D, 0x00, 0x00, 0x00, 0xDA, 0x1D, 0x54, 0x76, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x62, 0x72, 0x61,
@@ -271,7 +254,6 @@ struct JournalTests {
         #expect(payloads(try journal.replay()) == ["alpha", "bravo", "charlie", "delta", "echo"])
         #expect(try journal.replay().records.map(\.sequence) == [1, 2, 3, 4, 5])
         #expect(journal.openReport == .init(droppedBytes: 0, staleRecords: 0, records: 5))
-        // A single record is still written exactly as an earlier release wrote it.
         #expect(Journal.frame(bytes("echo"), sequence: 5) == Array(Self.logWrittenByAnEarlierRelease.suffix(Journal.headerSize + 4)))
         #expect(try journal.append(bytes("foxtrot")) == 6)
     }
@@ -281,7 +263,6 @@ struct JournalTests {
         #expect(field(Journal.frame(bytes("x"), sequence: 1)) & ~Journal.lengthMask == 0)
         #expect(field(Journal.frame(bytes("x"), sequence: 1, more: true)) & ~Journal.lengthMask == Journal.moreFlag)
         #expect(field(Journal.frame(bytes("x"), sequence: 2, more: true, joined: true)) & ~Journal.lengthMask == Journal.moreFlag | Journal.joinedFlag)
-        // A batch read whole; the same records without their last are a torn tail.
         let batch = Journal.frame(bytes("a"), sequence: 1, more: true) + Journal.frame(bytes("b"), sequence: 2, more: true, joined: true)
             + Journal.frame(bytes("c"), sequence: 3, joined: true)
         #expect(Journal.scan(batch, maxRecordSize: 1 << 20).records.map(\.sequence) == [1, 2, 3])
@@ -295,7 +276,7 @@ struct JournalTests {
         let starts = try makeJournal(dir.file("j"), count: 10)
         try flipBit(in: dir.file("j"), at: starts[4] + 20)
         let file = try fs.open(dir.file("j"), mode: .readWrite)
-        try fs.truncate(file, to: starts[9] + 11)   // record 9 torn
+        try fs.truncate(file, to: starts[9] + 11)
         try fs.close(file)
         let journal = try Journal.open(at: dir.file("j"))
         #expect(payloads(try journal.replay()) == names(except: [4, 9], count: 10))
@@ -321,7 +302,7 @@ struct JournalTests {
         let starts = try makeJournal(dir.file("j"), count: 10)
         try flipBit(in: dir.file("j"), at: starts[4] + 20)
         let file = try fs.open(dir.file("j"), mode: .readWrite)
-        try fs.write(file, [1, 2, 3], at: try fs.size(of: file))   // and a torn tail besides
+        try fs.write(file, [1, 2, 3], at: try fs.size(of: file))
         try fs.close(file)
         let before = try fs.readAll(dir.file("j"))
         let error = #expect(throws: StoreError.self) {
@@ -365,8 +346,6 @@ struct JournalTests {
     }
 
     @Test func aFrameInsideADamagedPayloadIsNotMistakenForARecord() throws {
-        // A record whose payload is itself a framed record, with a sequence
-        // number far above what could fit in the damaged stretch.
         let dir = try TempDirectory()
         var journal = try Journal.open(at: dir.file("j"))
         try journal.append(bytes("one"))
@@ -374,7 +353,7 @@ struct JournalTests {
         try journal.append(Journal.frame(bytes("inner"), sequence: 1000))
         try journal.append(bytes("three"))
         try journal.close()
-        try flipBit(in: dir.file("j"), at: start + 5)   // the outer record's checksum
+        try flipBit(in: dir.file("j"), at: start + 5)
         journal = try Journal.open(at: dir.file("j"))
         #expect(payloads(try journal.replay()) == ["one", "three"])
         #expect(journal.openReport.corruptRecords == 1)
@@ -434,7 +413,6 @@ struct JournalTests {
         try journal.append(bytes("a"))
         try journal.append(bytes("b"))
         try journal.close()
-        // The snapshot reached the disk; the truncation did not.
         try AtomicFile().write(littleEndian(UInt64(2)) + bytes("a|b"), to: dir.file("j.snapshot"))
         journal = try Journal.open(at: dir.file("j"))
         #expect(journal.openReport == .init(droppedBytes: 0, staleRecords: 2, records: 0))
@@ -456,18 +434,14 @@ struct JournalTests {
         let error = #expect(throws: StoreError.self) { try Journal.open(at: dir.file("j")) }
         #expect(error?.kind == .corrupt)
         #expect(try fs.list(directory: dir.path).contains("j.snapshot.corrupt-1"))
-        // The snapshot is gone from its place, but the loss is not forgotten:
-        // a retried open, or the next launch, refuses too.
         let again = #expect(throws: StoreError.self) { try Journal.open(at: dir.file("j")) }
         #expect(again?.kind == .corrupt)
-        // Until the app accepts the loss, and sees it reported.
         journal = try Journal.open(at: dir.file("j"), options: .init(lostSnapshot: .acceptLoss))
         #expect(journal.openReport.lostSnapshot)
         #expect(payloads(try journal.replay()) == ["b"])
         #expect(try journal.replay().snapshot == nil)
         #expect(try journal.append(bytes("c")) == 3)
         try journal.close()
-        // Accepted once is accepted.
         journal = try Journal.open(at: dir.file("j"))
         #expect(!journal.openReport.lostSnapshot)
         #expect(payloads(try journal.replay()) == ["b", "c"])
@@ -510,7 +484,7 @@ struct JournalTests {
         }
         let replay = try journal.replay()
         #expect(replay.records.map(\.sequence) == Array(1...200))
-        for task in 0..<8 {   // each task's own records stay in its order
+        for task in 0..<8 {
             let mine = payloads(replay).filter { $0.hasPrefix("\(task):") }
             #expect(mine == (0..<25).map { "\(task):\($0)" })
         }
@@ -529,7 +503,7 @@ struct JournalFailureTests {
         let disk = try disk()
         let journal = try Journal.open(at: "/d/j", fileSystem: disk)
         try journal.append(bytes("a"))
-        disk.inject(28, on: .write)   // ENOSPC
+        disk.inject(28, on: .write)
         let error = #expect(throws: StoreError.self) { try journal.append(bytes("b")) }
         #expect(error?.kind == .diskFull)
         try journal.append(bytes("c"))
@@ -541,27 +515,24 @@ struct JournalFailureTests {
         let disk = try disk()
         var journal = try Journal.open(at: "/d/j", fileSystem: disk)
         try journal.append(bytes("a"))
-        disk.inject(5, on: .fullSync)   // EIO
+        disk.inject(5, on: .fullSync)
         let error = #expect(throws: StoreError.self) { try journal.append(bytes("b")) }
         #expect(error?.kind == .ioFailure)
         let poisoned = #expect(throws: StoreError.self) { try journal.append(bytes("c")) }
         #expect(poisoned?.kind == .poisoned)
         #expect(throws: StoreError.self) { try journal.replay() }
         try journal.close()
-        journal = try Journal.open(at: "/d/j", fileSystem: disk)   // settles what is really there
+        journal = try Journal.open(at: "/d/j", fileSystem: disk)
         #expect(try journal.replay().records.map { text($0.bytes) } == ["a"])
         try journal.append(bytes("d"))
     }
 
-    /// The record whose sync failed must not come back as committed. Reopen,
-    /// append a later record, and crash: replay is a prefix of what was synced,
-    /// with no zero-filled hole and without the failed record.
     @Test(.failureMode("design/15", "append's fullSync fails"))
     func aFailedFullSyncNeverComesBackAndALaterAppendLeavesAPrefix() throws {
         let disk = try disk()
         var journal = try Journal.open(at: "/d/j", fileSystem: disk)
         try journal.append(bytes("a"))
-        disk.inject(5, on: .fullSync)   // EIO
+        disk.inject(5, on: .fullSync)
         let error = #expect(throws: StoreError.self) { try journal.append(bytes("b")) }
         #expect(error?.kind == .ioFailure)
         let poisoned = #expect(throws: StoreError.self) { try journal.replay() }
@@ -574,7 +545,6 @@ struct JournalFailureTests {
         #expect(journal.openReport.corruption.isEmpty)
         #expect(journal.openReport.droppedBytes == 0)
 
-        // Power loss with nothing further appended keeps the prefix reopen reported.
         let lost = disk.fork()
         lost.crash()
         let afterLoss = try Journal.open(at: "/d/j", fileSystem: lost)

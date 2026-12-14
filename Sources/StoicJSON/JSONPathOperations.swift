@@ -24,8 +24,6 @@ public enum JSONPathError: Error, Sendable, Hashable, CustomStringConvertible {
 }
 
 extension JSONValue {
-    // `value(at:)` is in JSONValue.swift.
-
     /// This value with `value` put at `path`.
     ///
     /// - A member that exists keeps its place, and a new one is appended.
@@ -87,8 +85,6 @@ extension JSONValue {
         }
     }
 
-    /// `value` with the member at `rest` removed. The caller has checked that
-    /// the path exists and does not end at an array element.
     private static func remove(from value: JSONValue, from rest: ArraySlice<JSONPath.Component>, pruning: Bool) -> JSONValue {
         guard let component = rest.first else { return value }
         switch (component, value) {

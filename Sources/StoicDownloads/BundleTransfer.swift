@@ -3,12 +3,6 @@ internal import Stoic
 internal import StoicHTTP
 internal import StoicStore
 
-/// A bundle, from the first file to the directory in place.
-///
-/// The staging directory is the whole of the state that outlives the process:
-/// every file in it is either complete (at its own name), part-way (at
-/// `<name>.partial`, with its record), or absent, and a run starts by
-/// finding out which. Placing is one `replaceItem`.
 struct BundleTransfer {
     let bundle: DownloadBundle
     let client: HTTPClient
@@ -35,8 +29,6 @@ struct BundleTransfer {
                     file.request, to: target, expectedSize: file.expectedSize, digest: file.digest, byteLimit: file.byteLimit,
                     keepsPartialOnCancel: bundle.keepsPartialOnCancel, fileMode: bundle.fileMode)
                 if file.adoptsUnrecordedPartial, try disk.size(ofFileAt: target) != file.expectedSize {
-                    // Before `reuse`, which removes what is at the file's own name and is not whole;
-                    // a file that is the expected size is `reuse`'s to verify.
                     try Adoption.adopt(
                         download.adoptingUnrecordedPartial(at: target, validator: file.adoptedValidator), disk: disk, label: label)
                 }
@@ -51,7 +43,6 @@ struct BundleTransfer {
                 results.append(result)
                 bytesBefore += result.bytes
             }
-            // Everything is in; what is left is the swap, which is the whole of the bundle's progress.
             progress.beginFile(index: bundle.files.count - 1, of: bundle.files.count, bytesBefore: bytesBefore, totalBytes: total)
             let durable = try place()
             record(Event("download.placed", level: .info, label: label, fields: [
@@ -77,11 +68,6 @@ struct BundleTransfer {
         Ambient.current.instrumentation.record(event)
     }
 
-    // MARK: Staging
-
-    /// Everything the staging directory may hold: each file at its own name,
-    /// its partial and that partial's record, and the directories that lead
-    /// to them.
     private var expected: (names: Set<String>, directories: Set<String>) {
         var names: Set<String> = []
         var directories: Set<String> = []
@@ -98,8 +84,6 @@ struct BundleTransfer {
         return (names, directories)
     }
 
-    /// Removes what is in the staging directory and is not the bundle's: the
-    /// files of an earlier version of it, or of one that has changed since.
     private func removeStrays() throws(Stop) {
         let (names, directories) = expected
         var removed = 0
@@ -126,10 +110,6 @@ struct BundleTransfer {
         }
     }
 
-    /// A file that is already whole in the staging directory, at its expected
-    /// size and with a digest that checks, is verified and not fetched again.
-    /// Anything else at its name is not what this download left there (it
-    /// could not be told from a file of an older version) and is removed.
     private func reuse(_ file: DownloadBundle.File, at target: String) async throws(Stop) -> DownloadResult? {
         guard try disk.exists(target) else { return nil }
         guard let size = file.expectedSize, let digest = file.digest else {
@@ -179,7 +159,6 @@ struct BundleTransfer {
             var remaining = 0
             for file in bundle.files {
                 guard let size = file.expectedSize else { continue }
-                // What is already on disk for a file (whole, or part-way) is already allocated.
                 let held = try heldBytes(of: file)
                 remaining += max(0, size - held)
             }
@@ -190,22 +169,12 @@ struct BundleTransfer {
         guard available >= required else { throw Stop(.insufficientSpace(required: required, available: available)) }
     }
 
-    /// The size of what the staging directory holds for `file`: the file, or
-    /// its partial.
     private func heldBytes(of file: DownloadBundle.File) throws(Stop) -> Int {
         let target = Paths.join(bundle.stagingPath, file.path)
         if let size = try disk.size(ofFileAt: target) { return size }
         return try disk.size(ofFileAt: target + ".partial") ?? 0
     }
 
-    // MARK: Placing
-
-    /// Swaps the staging directory over the destination (`AtomicFile.replaceItem`):
-    /// the old directory, if there is one, is the staging path's afterwards and
-    /// is removed. A failure of the sync after the swap leaves the new
-    /// directory in place; it is reported, not thrown, as for a single file,
-    /// and the old directory, which `AtomicFile` leaves at the staging path
-    /// when it cannot say the swap is durable, is removed.
     private func place() throws(Stop) -> Bool {
         progress.report(.placing, fileBytes: 0, fileTotal: nil)
         let durable = try disk.replaceItem(at: bundle.destination, withItemAt: bundle.stagingPath)
@@ -213,10 +182,6 @@ struct BundleTransfer {
             record(Event("download.durability_unknown", level: .warning, label: label, fields: [
                 .init("what", .string("bundle"), privacy: .public),
             ]))
-            // The swap happened, so what the staging path holds now is the old directory (nothing, if
-            // there was none): it is not this download's to keep, and the next run would only sweep
-            // it as strays. `AtomicFile` leaves it for us exactly because it did not finish its own
-            // cleanup.
             removeStagingQuietly()
         }
         return durable

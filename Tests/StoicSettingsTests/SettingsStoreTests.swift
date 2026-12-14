@@ -18,7 +18,6 @@ struct Prefs: Sendable, Equatable {
     var speed = 600
     var name = "default"
 
-    /// Version 2: `scroll_speed` became `speed`.
     static let schema = Schema.object(
         Prefs.self, default: Prefs(), version: 2, migrations: [.from(1, to: 2, .rename("scroll_speed", to: "speed"))]
     ) {
@@ -28,11 +27,9 @@ struct Prefs: Sendable, Equatable {
 }
 
 extension JSONValue {
-    /// The member of an object, for reading a settings file back in a test.
     subscript(key: String) -> JSONValue? { object?[key] }
 }
 
-/// Settings with a nested object, for keys an older build does not know.
 struct NestedPrefs: Sendable, Equatable {
     struct Editor: Sendable, Equatable {
         var font = 12
@@ -51,7 +48,6 @@ struct NestedPrefs: Sendable, Equatable {
     }
 }
 
-/// Settings that hold a credential.
 struct AccountPrefs: Sendable, Equatable {
     var user = "anon"
     var token = ""
@@ -76,7 +72,6 @@ struct SettingsStoreTests {
         try SettingsStore.open(at: path, schema: Prefs.schema, format: format, fileSystem: disk)
     }
 
-    /// Writes `text` as the settings file, as the given format stores it.
     static func place(_ text: String, on disk: SimulatedFileSystem, format: SettingsStore<Prefs>.Format = .handEdited) throws {
         try AtomicFile(fileSystem: disk, options: .init(envelope: format == .appOwned)).write(Array(text.utf8), to: path)
     }
@@ -124,8 +119,6 @@ struct SettingsStoreTests {
         #expect(try Self.open(disk).value.speed == 901)
     }
 
-    /// The directory sync after the rename failing is not "nothing changed":
-    /// the file holds the new value, so memory must too.
     @Test(.failureMode("design/18", "the write lands but cannot be made durable")) func aWriteOfUnknownDurabilityIsPublished() throws {
         let disk = try Self.disk()
         let settings = try Self.open(disk)
@@ -150,15 +143,11 @@ struct SettingsStoreTests {
         let settings = try Self.open(disk)
         #expect(settings.value == Prefs(speed: 600, name: "kept"))
         #expect(settings.issues.contains { $0.severity == .repaired })
-        // Not written back: the value may be a newer build's.
         let reopened = try Self.open(disk)
         #expect(reopened.issues.contains { $0.severity == .repaired })
         #expect(reopened.value == Prefs(speed: 600, name: "kept"))
     }
 
-    /// A newer build widened `speed` without a new version and saved 6000.
-    /// Opening it with this schema, and saving another field, leaves 6000 in
-    /// the file; only changing `speed` itself replaces it.
     @Test(.failureMode("design/18", "one field is invalid")) func aRepairedValueStaysInTheFileUntilTheAppChangesThatField() throws {
         let disk = try Self.disk()
         try Self.place(#"{"version": 2, "speed": 6000, "name": "n"}"#, on: disk, format: .appOwned)
@@ -184,7 +173,7 @@ struct SettingsStoreTests {
         let disk = try Self.disk()
         let settings = try Self.open(disk)
         try settings.update { $0.speed = 700 }
-        try settings.update { $0.speed = 800 }   // 700 is now the previous generation
+        try settings.update { $0.speed = 800 }
         try Self.place("this is not json", on: disk, format: .appOwned)
         let next = try Self.open(disk)
         #expect(next.value.speed == 700)
@@ -212,20 +201,16 @@ struct SettingsStoreTests {
         #expect(String(decoding: previous.bytes, as: UTF8.self).contains("scroll_speed"), "the old file survives for a downgrade")
     }
 
-    /// An app adopting the store over the plain JSON its earlier releases
-    /// wrote (no envelope) keeps its settings: read through the schema,
-    /// rewritten enveloped, the plain file kept beside it.
     @Test(.failureMode("design/18", "the file is plain JSON from before the store")) func plainJSONFromBeforeTheStoreIsAdopted() async throws {
         let disk = try Self.disk()
         let legacy = #"{"version": 1, "scroll_speed": 900, "name": "me"}"#
-        try Self.place(legacy, on: disk, format: .handEdited)   // what `Data.write` left
+        try Self.place(legacy, on: disk, format: .handEdited)
         let events = RecordingInstrumentation()
         let settings = try await withAmbient({ $0.instrumentation = events }) { try Self.open(disk) }
         #expect(settings.value == Prefs(speed: 900, name: "me"))
         #expect(settings.source == .file)
         #expect(events.events(named: "settings.migrated").first?["from"].map(\.description) == "plain_json")
         #expect(events.events(named: "store.corrupt_quarantined").isEmpty, "not treated as corrupt")
-        // Rewritten in the store's own format, and the plain file kept.
         let reopened = try Self.open(disk)
         #expect(reopened.value == Prefs(speed: 900, name: "me"))
         #expect(try AtomicFile(fileSystem: disk).read(Self.path) != nil, "enveloped now")
@@ -234,8 +219,6 @@ struct SettingsStoreTests {
         #expect(try !disk.list(directory: "/d").contains { $0.contains(".corrupt-") })
     }
 
-    /// Plain JSON the schema cannot read is not adopted: it is as unusable as
-    /// any other unreadable file, and quarantined.
     @Test(.failureMode("design/18", "the file is plain JSON from before the store")) func plainJSONTheSchemaCannotReadIsQuarantined() throws {
         let disk = try Self.disk()
         try Self.place(#"["not", "settings"]"#, on: disk, format: .handEdited)
@@ -286,15 +269,12 @@ struct SettingsStoreTests {
         } onChange: {
             changed.withLock { $0 = true }
         }
-        try settings.update { $0.speed = 600 }   // no change: no notification
+        try settings.update { $0.speed = 600 }
         #expect(!changed.withLock { $0 })
         try settings.update { $0.speed = 650 }
         #expect(changed.withLock { $0 })
     }
 
-    /// Observers are told after the update lock is released: one that keeps
-    /// another setting in step by updating, or rereads the file, does not
-    /// re-enter the lock (which traps), and reads the committed value.
     @Test(.failureMode("design/18", "an observer reacts by updating or reloading")) func anObserverMayUpdateAndReloadTheStore() throws {
         let disk = try Self.disk()
         let settings = try Self.open(disk)
@@ -343,9 +323,6 @@ struct SettingsStoreTests {
         #expect(images > 10)
     }
 
-    // MARK: Keys an older build does not know
-
-    /// The text of the settings file as the store left it, whichever format.
     static func onDisk(_ disk: SimulatedFileSystem, format: SettingsStore<Prefs>.Format = .appOwned) throws -> JSONValue {
         let stored = try #require(try AtomicFile(fileSystem: disk, options: .init(envelope: format == .appOwned, keepPrevious: true)).read(path))
         return try JSONParser(options: .jsonc).parseValue(stored.bytes)
@@ -360,7 +337,6 @@ struct SettingsStoreTests {
         try settings.update { $0.speed = 700 }
         let document = try Self.onDisk(disk, format: format)
         #expect(document == (try JSONParser().parseValue(#"{"version": 2, "speed": 700, "addedByNewerBuild": {"deep": [1, 2, {"x": null}]}, "flag": true}"#)))
-        // And they survive any number of further updates and a relaunch.
         try settings.update { $0.name = "later" }
         let reopened = try Self.open(disk, format: format)
         #expect(reopened.value == Prefs(speed: 700, name: "later"))
@@ -372,7 +348,7 @@ struct SettingsStoreTests {
     @Test func theKeysAreKeptAlongsideARepairedValue() throws {
         let disk = try Self.disk()
         try Self.place(#"{"version": 2, "speed": 99999, "addedByNewerBuild": 1}"#, on: disk, format: .appOwned)
-        try Self.open(disk).update { $0.name = "changed" }   // speed was repaired at load
+        try Self.open(disk).update { $0.name = "changed" }
         let document = try Self.onDisk(disk)
         #expect(document["addedByNewerBuild"] == .number(JSONNumber(1)))
         #expect(document["speed"] == .number(JSONNumber(99999)), "the repaired field's value is the file's until the app sets it")
@@ -419,13 +395,11 @@ struct SettingsStoreTests {
         try AtomicFile(fileSystem: disk).write(
             Array(#"{"version": 2, "editor": {"font": 20, "ligatures": "on"}}"#.utf8), to: path)
         let settings = try SettingsStore.open(at: path, schema: NestedPrefs.schema, fileSystem: disk)
-        try settings.update { $0.editor.font = 12 }   // sparse output would omit the whole object
+        try settings.update { $0.editor.font = 12 }
         let document = try JSONParser().parseValue(try #require(try AtomicFile(fileSystem: disk).read(path)).bytes)
         #expect(document["editor"]?["ligatures"] == .string("on"))
         #expect(document["editor"]?["font"] == nil)
     }
-
-    // MARK: Permissions
 
     @Test(.failureMode("design/18", "the file is created or replaced"))
     func theFileIsCreatedReadableByItsOwnerAlone() throws {
@@ -433,8 +407,6 @@ struct SettingsStoreTests {
         let settings = try SettingsStore.open(at: "/d/account.json", schema: AccountPrefs.schema, fileSystem: disk)
         try settings.update { $0.token = "hunter2" }
         #expect(try disk.permissions(of: "/d/account.json") == 0o600)
-        // The secret is in the file, in plain text: the mode and the app's
-        // sandbox are what protect it (design/18).
         #expect(String(decoding: disk.contents(of: "/d/account.json") ?? [], as: UTF8.self).contains("hunter2"))
         try settings.update { $0.user = "someone" }
         #expect(try disk.permissions(of: "/d/account.json") == 0o600)
@@ -471,15 +443,9 @@ struct SettingsStoreTests {
         #expect(try Self.open(disk, format: format).value.speed == 900)
         let stored = try #require(try AtomicFile(fileSystem: disk, options: .init(envelope: format == .appOwned)).read(target))
         #expect(String(decoding: stored.bytes, as: UTF8.self).contains("900"), "the target holds the new value")
-        // The lock an update of a hand-edited file takes lives beside the link.
         #expect(try disk.list(directory: "/d") == (format == .handEdited ? ["prefs.json", "prefs.json.lock"] : ["prefs.json"]))
     }
 
-    // MARK: Reload and update
-
-    /// Runs `body` on another thread and waits for it, but only briefly: a
-    /// body that cannot finish because it is waiting for a lock the caller
-    /// holds is the *correct* outcome for the code under test.
     static func runConcurrently(_ body: @escaping @Sendable () throws -> Void, waitingUpTo seconds: Double = 0.25) -> Thread {
         let thread = Thread { try? body() }
         thread.start()
@@ -494,8 +460,6 @@ struct SettingsStoreTests {
         let settings = try Self.open(disk)
         try settings.update { $0.speed = 650 }
 
-        // Hold the reload exactly between reading the file (speed 650) and
-        // publishing what it read, and let an update run there.
         let updater = Mutex<Thread?>(nil)
         settings.betweenReloadAndPublish.withLock {
             $0 = { updater.withLock { $0 = Self.runConcurrently { try settings.update { $0.speed = 700 } } } }
@@ -503,8 +467,6 @@ struct SettingsStoreTests {
         try settings.reload()
         settings.betweenReloadAndPublish.withLock { $0 = nil }
 
-        // However the two were ordered, the update was not lost: what is
-        // published is what is on disk, and it is the update's.
         while updater.withLock({ $0 })?.isFinished == false { Thread.sleep(forTimeInterval: 0.002) }
         #expect(settings.value.speed == 700)
         #expect(try Self.open(disk).value.speed == 700)

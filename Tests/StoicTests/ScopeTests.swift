@@ -40,8 +40,6 @@ struct ScopeTests {
         let task = Task {
             try await withScope { scope in
                 scope.onExit { exit in
-                    // Cleanup that respects cancellation would skip this
-                    // sleep if it were not shielded.
                     try await Task.sleep(for: .milliseconds(5))
                     exitSeen.mutate { $0 = "\(exit)" }
                     released.open()
@@ -61,7 +59,6 @@ struct ScopeTests {
         let exitSeen = SendableBox<String?>(nil)
         let cancelled = AsyncGate()
         let task = Task {
-            // The task is cancelled, but the body fails for its own reason.
             await cancelled.wait()
             await #expect(throws: Failure.boom) {
                 try await withScope { (scope: borrowing Scope) throws(Failure) in
@@ -76,9 +73,6 @@ struct ScopeTests {
         #expect(exitSeen.value == "failure(boom)")
     }
 
-    /// Policies cannot throw `CancellationError` (their error type is
-    /// `PolicyError`), so a cancelled wait is `.rejected(.cancelled)`: the
-    /// library's spelling of cancellation. A scope must read it as one.
     @Test func aCancelledPolicyWaitEndsAScopeAsCancelledNotFailed() async throws {
         let exitSeen = SendableBox<String?>(nil)
         let rejected = SendableBox<Rejection.Reason?>(nil)
@@ -112,9 +106,6 @@ struct ScopeTests {
         let release = AsyncGate()
         let holder = Task { try await semaphore.withPermit { held.open(); await release.wait() } }
         await held.wait()
-        // The body ends while the fork waits for the permit: the scope cancels
-        // the fork, whose wait ends `.rejected(.cancelled)`. That is the scope
-        // stopping it, not the fork failing.
         try await withTaskScope { scope in
             scope.fork(label: "waiter") { try await semaphore.withPermit {} }
             await waitUntil { semaphore.waiterCount != 0 }
@@ -191,7 +182,6 @@ struct ScopeTests {
                 }
             }
         }
-        // First finalizer gets the whole 3 s budget; the others the 250 ms floor.
         await clock.waitForSleepers(count: 1)
         #expect(clock.pendingDeadlines.first?.offset == .seconds(3))
         await clock.advance(by: .seconds(3))
@@ -214,8 +204,6 @@ struct ScopeTests {
         }
         await clock.waitForSleepers(count: 1)
         #expect(clock.pendingDeadlines.first?.offset == .milliseconds(10))
-        // Past the floor too, so a regression fails the expectation above
-        // rather than hanging the test.
         await clock.advance(by: ScopeState.exitDeadlineFloor)
         await task.value
     }
@@ -258,8 +246,6 @@ struct ScopeTests {
         #expect(log.values == ["open", "open", "close", "close"])
     }
 
-    // MARK: Saga
-
     @Test func aSuccessfulSagaCompensatesNothing() async throws {
         let log = OrderLog()
         try await withSaga { (saga: borrowing Saga) throws(Failure) in
@@ -297,8 +283,6 @@ struct ScopeTests {
         #expect(events.names.contains("saga.compensation_failed"))
         #expect(!events.names.contains("scope.finalizer_failed"))
     }
-
-    // MARK: TaskScope
 
     @Test func forksStopBeforeResourcesAreReleased() async throws {
         let log = OrderLog()
@@ -349,15 +333,13 @@ struct ScopeTests {
                 try await withTaskScope(forkTimeout: .seconds(2), label: "forks") { scope in
                     _ = await scope.acquire(label: "quarantined", { 1 }, release: { _, _ in log.append("released") })
                     scope.onExit(label: "unsafe to release", ifWorkAbandoned: .quarantine) { _ in log.append("quarantine ran") }
-                    scope.fork(label: label) { await hung.wait() }   // never looks at cancellation
+                    scope.fork(label: label) { await hung.wait() }
                 }
             }
         }
         await clock.waitForSleepers(count: 1)
         #expect(!events.names.contains("scope.fork_abandoned"), "the fork gets its time first")
         await clock.advance(by: .seconds(2))
-        // The scope ends (it did not wait forever) and its finalizers run,
-        // except the one that must not run under work that may still be using it.
         try await task.value
         #expect(log.values == ["released"])
         let abandoned = events.events(named: "scope.fork_abandoned")
@@ -381,9 +363,6 @@ struct ScopeTests {
         #expect(counter.value == 1)
     }
 
-    /// A task scope cancelled by an enclosing deadline passes the deadline
-    /// on as the cause, to its body and its forks: the scope's cancellation
-    /// handler must not record "the user cancelled" over it.
     @Test func aTaskScopeUnderAnExpiringDeadlineGivesTheDeadlineAsTheCause() async {
         let clock = TestClock()
         let bodyCause = SendableBox<CancellationCause?>(nil)
@@ -413,8 +392,6 @@ struct ScopeTests {
         #expect(forkCause.value == .deadline)
     }
 
-    /// Cancelled by someone no Stoic scope speaks for, a task scope's body
-    /// and forks still read `.userRequested`.
     @Test func aCancelledTaskScopeGivesUserRequestedAsTheCause() async {
         let bodyCause = SendableBox<CancellationCause?>(nil)
         let forkCause = SendableBox<CancellationCause?>(nil)

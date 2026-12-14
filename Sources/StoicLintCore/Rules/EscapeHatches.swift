@@ -1,8 +1,6 @@
 #if STOIC_LINT
 import SwiftSyntax
 
-/// `@unchecked Sendable`: the compiler's data-race check, switched off by
-/// assertion. Sometimes right (a lock-protected box); never right silently.
 final class UncheckedSendableRule: RuleVisitor {
     override func visit(_ node: AttributedTypeSyntax) -> SyntaxVisitorContinueKind {
         guard node.baseType.as(IdentifierTypeSyntax.self)?.name.text == "Sendable"
@@ -25,8 +23,6 @@ final class UncheckedSendableRule: RuleVisitor {
     }
 }
 
-/// `nonisolated(unsafe)`: a global or stored property the compiler is told to
-/// stop checking.
 final class NonisolatedUnsafeRule: RuleVisitor {
     override func visit(_ node: DeclModifierSyntax) -> SyntaxVisitorContinueKind {
         if node.name.tokenKind == .keyword(.nonisolated), node.detail?.detail.text == "unsafe" {
@@ -42,9 +38,6 @@ final class NonisolatedUnsafeRule: RuleVisitor {
     }
 }
 
-/// `Task.detached`: a task that inherits nothing. Task-locals (the ambient
-/// context: clock, deadline, budgets, the cancellation cause) do not reach
-/// it, so it quietly runs on the wall clock with no deadline.
 final class TaskDetachedRule: RuleVisitor {
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
         if node.declName.baseName.text == "detached", node.base?.referencedName == "Task" {
@@ -60,8 +53,6 @@ final class TaskDetachedRule: RuleVisitor {
     }
 }
 
-/// `DispatchQueue…asyncAfter(`: a timer that nothing can cancel as part of a
-/// scope, that ignores the deadline and cannot run on the test clock.
 final class SleepForTimeoutRule: RuleVisitor {
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         if let call = node.memberCall, call.name == "asyncAfter",
@@ -79,10 +70,6 @@ final class SleepForTimeoutRule: RuleVisitor {
     }
 }
 
-/// `@preconcurrency`: on an import, a conformance or a declaration, it
-/// downgrades the Sendable and isolation errors the compiler would report
-/// there to warnings, or to nothing. Sometimes it is the only way to use a
-/// framework that predates strict concurrency; it is never right silently.
 final class PreconcurrencyRule: RuleVisitor {
     override func visit(_ node: AttributeSyntax) -> SyntaxVisitorContinueKind {
         if node.attributeName.as(IdentifierTypeSyntax.self)?.name.text == "preconcurrency" {
@@ -99,13 +86,6 @@ final class PreconcurrencyRule: RuleVisitor {
     }
 }
 
-/// `Task.sleep` with no clock: a wait on the wall clock that a test cannot
-/// advance, so a thirty-second backoff takes thirty seconds in CI.
-///
-/// Passing `clock:` is fine: the caller chose the clock, and a test can hand
-/// it a test clock. Test code is exempt, since a test that needs real time
-/// (an abandoned operation, a hang the runtime must notice) has to wait for
-/// it.
 final class BareTaskSleepRule: RuleVisitor {
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         guard !reporter.isTestFile, let call = node.memberCall, call.name == "sleep",
@@ -122,11 +102,6 @@ final class BareTaskSleepRule: RuleVisitor {
     }
 }
 
-/// `withUnsafeContinuation` and `withUnsafeThrowingContinuation`: the
-/// checked forms with the checks removed. Resuming twice is undefined
-/// behaviour instead of a trap, and a continuation that is never resumed
-/// hangs its task forever with no message, where the checked form logs the
-/// leak. The saving is a few nanoseconds per call.
 final class UnsafeContinuationRule: RuleVisitor {
     private static let unsafe: Set<String> = ["withUnsafeContinuation", "withUnsafeThrowingContinuation"]
 
@@ -143,15 +118,11 @@ final class UnsafeContinuationRule: RuleVisitor {
     }
 }
 
-/// `AsyncStream` and `AsyncThrowingStream` with no buffer bound. The default
-/// policy is `.unbounded`: a producer faster than its consumer grows memory
-/// until the app is killed.
 final class UnboundedStreamRule: RuleVisitor {
     private static let streams: Set<String> = ["AsyncStream", "AsyncThrowingStream"]
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         guard isStreamCreation(node.calledExpression) else { return .visitChildren }
-        // `unfolding:` streams are pull-based: nothing is buffered.
         guard node.argument(labeled: "unfolding") == nil else { return .visitChildren }
 
         let fixIt =
@@ -172,8 +143,6 @@ final class UnboundedStreamRule: RuleVisitor {
         return .visitChildren
     }
 
-    /// `AsyncStream(…)`, `AsyncStream<T>(…)`, `AsyncStream<T>.init(…)` and
-    /// `AsyncStream<T>.makeStream(…)`.
     private func isStreamCreation(_ callee: ExprSyntax) -> Bool {
         if let name = callee.referencedName { return Self.streams.contains(name) }
         if let member = callee.as(MemberAccessExprSyntax.self), let base = member.base,

@@ -20,8 +20,6 @@ struct Watch: Sendable, Equatable {
     .normalizing(.rename("enabled", to: "isEnabled"))
 }
 
-/// A file whose reader has always forgiven its past: renamed keys, a renamed value,
-/// a registry that changed shape, and keys nobody reads any more.
 struct Remapped: Sendable, Equatable {
     var searcher = "none"
     var mode = KeyMode.caps
@@ -59,7 +57,6 @@ struct NormalizationTests {
         #expect(decoded.value?.mode == .hyper)
         #expect(decoded.value?.observations.isEnabled == true)
         #expect(decoded.value?.profiles == ["a": true, "b": true])
-        // "observations.legacy" is a top-level key spelt with a dot, not the path: it is unknown.
         #expect(decoded.issues.map { "\($0.severity) \($0.path) \($0.code)" } == [
             "warning $[\"observations.legacy\"] unknown_key"
         ])
@@ -138,7 +135,6 @@ struct NormalizationTests {
         #expect(decoded.value == nil)
         #expect(decoded.issues.map { "\($0.path) \($0.code)" } == ["$ normalization_failed"])
         #expect(decoded.issues.first?.message == "normalizing the document failed: no way")
-        // Not an object: the schema reports that, not the normalization.
         #expect(schema.decode(3).errors.map(\.code) == [.typeMismatch])
     }
 
@@ -151,7 +147,6 @@ struct NormalizationTests {
         """
         let decoded = Remapped.schema.decodeReporting(text, options: .strict)
         #expect(decoded.errors.map { "\($0.path) \($0.code)" } == ["$.searcher type_mismatch"])
-        // The value is on line 2, under the key the file spelt.
         #expect(decoded.errors.first?.source?.start.line == 2)
         #expect(decoded.errors.first?.source?.start.column == 12)
     }

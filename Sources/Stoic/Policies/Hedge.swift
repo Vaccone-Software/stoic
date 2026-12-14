@@ -77,8 +77,6 @@ public nonisolated(nonsending) func hedge<R: Sendable, Failure: Error>(
     storage?.deposit()
     let start = clock.now
     let cause = CancellationCauseBox()
-    // Every hedged copy is the same operation, so they share one key; inside
-    // another operation's attempt, the key is derived from that operation's.
     let identity = OperationIdentity.starting(fileID: fileID, line: line)
 
     func report(_ name: EventName, _ fields: [Event.Field], level: Event.Level = .info) {
@@ -90,8 +88,6 @@ public nonisolated(nonsending) func hedge<R: Sendable, Failure: Error>(
         var running = 0
         var winner: (attempt: Int, value: R)?
         var failures: [Failure] = []
-        // A declared operation inside an attempt gave up and settled it: no
-        // copy of the operation starts after that (design/22).
         var settled = false
 
         func startAttempt() {
@@ -99,7 +95,6 @@ public nonisolated(nonsending) func hedge<R: Sendable, Failure: Error>(
             running += 1
             let attempt = Attempt(number: started, elapsed: start.duration(to: clock.now), operation: identity)
             group.addTask {
-                // A live attempt: a retry inside it is nested and collapses.
                 await identity.running(attempt: attempt.number) {
                     await CancellationCauseBox.$current.withValue(cause) {
                         do throws(Failure) {
@@ -131,7 +126,7 @@ public nonisolated(nonsending) func hedge<R: Sendable, Failure: Error>(
             switch child {
             case .attempt(let number, let result):
                 running -= 1
-                guard winner == nil else { break }   // a cancelled loser's fallout is not a failure
+                guard winner == nil else { break }
                 switch result {
                 case .success(let value):
                     winner = (number, value)
@@ -154,17 +149,12 @@ public nonisolated(nonsending) func hedge<R: Sendable, Failure: Error>(
                         .init("error", .error(failure)),
                     ], level: .debug)
                     if running == 0 {
-                        // Nothing is left to wait for: failure is retry's
-                        // business, not a reason to hedge.
                         group.cancelAll()
                     }
                 }
 
             case .tick:
                 guard winner == nil, !settled, running > 0, started < maxAttempts else { break }
-                // Retry's rule: no attempt that could not finish in time. No
-                // attempt has finished yet, so one takes at least as long as
-                // the first has been running.
                 if let deadline = Deadline.current, start.duration(to: clock.now) >= deadline.remaining {
                     report("hedge.deadline_skip", [
                         .init("attempt", .int(started + 1)),
@@ -176,8 +166,6 @@ public nonisolated(nonsending) func hedge<R: Sendable, Failure: Error>(
                     report("hedge.budget_exhausted", [.init("attempts", .int(started))], level: .warning)
                     break
                 }
-                // Read before the attempt starts: it runs on its own task, and
-                // by the time this one reports, the clock may have moved on.
                 let elapsed = start.duration(to: clock.now)
                 startAttempt()
                 report("hedge.started", [

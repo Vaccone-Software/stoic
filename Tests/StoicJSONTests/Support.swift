@@ -1,8 +1,6 @@
 import StoicJSON
 import Testing
 
-/// A small deterministic generator (SplitMix64), so a failing property test
-/// names a seed that reproduces it on any machine.
 struct SeededGenerator: RandomNumberGenerator {
     private var state: UInt64
 
@@ -19,7 +17,6 @@ struct SeededGenerator: RandomNumberGenerator {
     }
 }
 
-/// The outcome of a parse, without typed-throws ceremony at every call site.
 enum Outcome {
     case value(JSONValue)
     case failure(JSONParseError)
@@ -56,7 +53,6 @@ func parseDocument(_ text: String, _ options: JSONParseOptions = .strict) -> JSO
     }
 }
 
-/// A named input, so a table of hundreds of cases reports which one failed.
 struct InputCase: Sendable, CustomTestStringConvertible {
     var name: String
     var bytes: [UInt8]

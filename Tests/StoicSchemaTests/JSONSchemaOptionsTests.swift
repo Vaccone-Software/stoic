@@ -4,7 +4,6 @@ import Testing
 
 @testable import StoicSchema
 
-/// A chain whose links are described by a reference, with a description beside it.
 struct Chain: Sendable, Equatable {
     var name = "link"
     var next: [Chain] = []
@@ -30,7 +29,7 @@ struct JSONSchemaOptionsTests {
     @Test(.failureMode("design/06", "a JSON Schema is exported for an editor"))
     func closedObjectsSayAdditionalPropertiesFalseWhateverThePolicy() throws {
         let plain = Sections.schema.jsonSchema()
-        #expect(plain.object?["additionalProperties"] == nil)  // `.warn`, the policy of configuration
+        #expect(plain.object?["additionalProperties"] == nil)
         let closed = Sections.schema.jsonSchema(options: JSONSchemaOptions(closesObjects: true))
         #expect(closed.object?["additionalProperties"] == false)
         let scroll = try #require(closed.object?["properties"]?.object?["scroll"]?.object)
@@ -56,9 +55,7 @@ struct JSONSchemaOptionsTests {
         let properties = try #require(document.object?["properties"]?.object)
         #expect(properties["$schema"] == ["type": "string"])
         #expect(properties["version"] == ["type": "integer"])
-        // A key the schema declares keeps the schema's own description.
         #expect(properties["scroll"]?.object?["type"] == ["object", "null"])
-        // Nested objects are closed and get no header keys.
         #expect(properties["scroll"]?.object?["properties"]?.object?["$schema"] == nil)
 
         let validator = JSONSchemaValidator(document)
@@ -90,7 +87,6 @@ struct JSONSchemaOptionsTests {
         #expect(link["$ref"] == nil)
         #expect(link["description"] == "A link.")
         #expect(link["allOf"] == [["$ref": "#/definitions/Chain"]])
-        // 2020-12 says it directly.
         let twenty = try #require(Chain.schema.jsonSchema().object?["$defs"]?.object?["Chain"]?.object)
         #expect(twenty["properties"]?.object?["next"]?.object?["items"]?.object?["$ref"] == "#/$defs/Chain")
     }
@@ -137,7 +133,6 @@ struct JSONSchemaOptionsTests {
     }
 }
 
-/// A field whose shape is another tool's, with the fragment an editor reads.
 struct Graphed: Sendable, Equatable {
     var graph = JSONValue.object(JSONObject())
     var note = JSONValue.null

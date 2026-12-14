@@ -1,4 +1,3 @@
-// Thermal state, Low Power Mode and memory-pressure sources are Darwin's.
 #if canImport(Darwin)
 import Stoic
 import StoicApple

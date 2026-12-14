@@ -42,8 +42,6 @@ public struct HTTPAppAttestServer: AppAttestServer {
             "attestation": .string(Data(attestation).base64EncodedString()),
             "challenge": .string(Data(challenge.bytes).base64EncodedString()),
         ]
-        // Keyed by the key: the same enrolment, sent again after a lost
-        // response, is retried by the client and recognised by the server.
         let response = try await send(.post(keysPath, json: body), key: IdempotencyKey(rawValue: "app-attest:\(key.base64)"))
         return Self.challenge(in: response.body)
     }
@@ -57,20 +55,16 @@ public struct HTTPAppAttestServer: AppAttestServer {
             }
             throw .unreachable(error.retryDecision, neverReachedBackend: error.neverReachedBackend)
         } catch {
-            // Cancellation: the enrolment's own timeout. Whether it was sent is unknown.
             throw .unreachable(error is CancellationError ? .stop : .retry, neverReachedBackend: false)
         }
     }
 
-    /// `{"challenge": "<base64>", "lifetime": <seconds>}`, or `nil`.
     static func challenge(in body: [UInt8]) -> AppAttestChallenge? {
         guard let object = object(in: body), let text = object["challenge"]?.string, let bytes = Data(base64Encoded: text), !bytes.isEmpty,
               let seconds = object["lifetime"]?.number?.integralInt64, seconds > 0 else { return nil }
         return AppAttestChallenge(bytes: Array(bytes), lifetime: .seconds(seconds))
     }
 
-    /// The code of a `422 {"error": "<code>"}`, as the start of the body the
-    /// client kept; one that is not a known code is `invalid`.
     static func refusalCode(in excerpt: String) -> String {
         guard let object = object(in: Array(excerpt.utf8)), let code = object["error"]?.string, AppAttestHeaders.knownCodes.contains(code) else { return "invalid" }
         return code
@@ -78,8 +72,6 @@ public struct HTTPAppAttestServer: AppAttestServer {
 }
 
 extension HTTPAppAttestServer {
-    /// The JSON object `bytes` hold, or `nil`: a body that is not one is no
-    /// answer of this protocol.
     static func object(in bytes: [UInt8]) -> JSONObject? {
         do {
             return try JSONValue(parsing: bytes).object

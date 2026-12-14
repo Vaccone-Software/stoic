@@ -3,12 +3,8 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// A backend's capacity, partitioned by urgency, and a local backend's
-/// writer lane (design/22, Admission and Writers).
 @Suite("Operation admission")
 struct OperationAdmissionTests {
-    /// Starts `perform` of `operation` at `urgency` in `group`, recording the
-    /// stop of a call that ends in failure.
     static func start(
         _ group: inout TaskGroup<String>, _ operation: Backend.Operation, at urgency: Urgency, _ script: Script
     ) {
@@ -22,7 +18,6 @@ struct OperationAdmissionTests {
         }
     }
 
-    /// The backend's state in the running test's registry.
     static func state(_ backend: Backend) -> BackendState? {
         Ambient.current.backends.existing(backend)
     }
@@ -46,8 +41,6 @@ struct OperationAdmissionTests {
                 return (filled, after)
             }
         }
-        // Background holds its half; background and userInitiated together
-        // hold three of four; the fourth was the tap's, at once.
         #expect(run.value.0 == [2, 0, 1, 0])
         #expect(run.value.1 == [2, 0, 1, 1])
         #expect(tap.count == 1)
@@ -73,7 +66,7 @@ struct OperationAdmissionTests {
 
     @Test(.failureMode("design/22", "more than 4 × capacity calls of one urgency wait"))
     func theNextWaiterPastTheLimitIsRefusedAtOnce() async throws {
-        let backend = Backend.compute("admission.waiter-limit")   // capacity 1: four waiters
+        let backend = Backend.compute("admission.waiter-limit")
         let infer = backend.readOnly("infer")
         let run = try await simulated { _ in
             await withTaskGroup(of: String.self) { group in
@@ -81,7 +74,6 @@ struct OperationAdmissionTests {
                 try? await Ambient.sleep(for: .seconds(1))
                 let waiting = Self.state(backend)!.slots.waiting
                 let late = await withUrgency(.utility) { await performing(infer, Script([.succeed])) }
-                // Another urgency has its own four places.
                 let other = Self.state(backend)!.slots.waiting
                 group.cancelAll()
                 return (waiting, late.error?.stopName, other)
@@ -94,7 +86,7 @@ struct OperationAdmissionTests {
 
     @Test(.failureMode("design/22", "a slot frees while an interactive and a background call wait"))
     func theInteractiveWaiterGetsTheFreedSlot() async throws {
-        let backend = Backend.compute("admission.most-urgent-first")   // one slot
+        let backend = Backend.compute("admission.most-urgent-first")
         let infer = backend.readOnly("infer")
         let interactive = Script([.after(.seconds(1), .succeed)])
         let background = Script([.after(.seconds(1), .succeed)])
@@ -102,7 +94,7 @@ struct OperationAdmissionTests {
             await withTaskGroup(of: String.self) { group in
                 Self.start(&group, infer, at: .utility, Script([.after(.seconds(5), .succeed)]))
                 try? await Ambient.sleep(for: .seconds(1))
-                Self.start(&group, infer, at: .background, background)   // the first to wait
+                Self.start(&group, infer, at: .background, background)
                 try? await Ambient.sleep(for: .seconds(1))
                 Self.start(&group, infer, at: .interactive, interactive)
                 var results: [String] = []
@@ -115,15 +107,12 @@ struct OperationAdmissionTests {
         #expect(background.calls.map(\.at) == [.seconds(6)])
     }
 
-    /// Holds a waiter in the gap between deciding to wait and queueing.
     private struct StallArrival: FaultPolicy {
         func action(at site: String) -> FaultAction {
             site == "admission.arriving" ? .delay(.seconds(1)) : .proceed
         }
     }
 
-    /// Acquires `rank` on `gate` while stalled in ``StallArrival``, then runs
-    /// `mark` and releases. Returns the rejection when the wait ends without a slot.
     private func stalled(
         _ gate: AdmissionGate, rank: Int, clock: TestClock, _ mark: @escaping @Sendable () -> Void
     ) -> Task<Rejection?, Never> {
@@ -139,7 +128,6 @@ struct OperationAdmissionTests {
         }
     }
 
-    /// One slot, held until `open` opens.
     private func holding(_ gate: AdmissionGate, rank: Int, until open: TestGate) -> Task<Void, Never> {
         Task {
             if await gate.acquire(rank: rank) == nil {
@@ -157,8 +145,6 @@ struct OperationAdmissionTests {
         let open = TestGate()
         let holder = holding(gate, rank: Urgency.utility.rank, until: open)
         #expect(await eventually { gate.held == [0, 1, 0, 0] })
-        // Already queued, so a release that only looks at the queues would
-        // hand it the slot while the interactive waiter is still arriving.
         let background = Task {
             if await gate.acquire(rank: Urgency.background.rank) == nil {
                 order.append("background")
@@ -180,8 +166,6 @@ struct OperationAdmissionTests {
         #expect(gate.queued == [1, 0, 0, 0])
         #expect(order.values.isEmpty)
 
-        // A later background call finds the slot free. Queueing it must not
-        // hand that slot to either background waiter.
         let late = Task {
             if await gate.acquire(rank: Urgency.background.rank) == nil {
                 order.append("late")
@@ -258,8 +242,6 @@ struct OperationAdmissionTests {
         await clock.waitForSleepers(count: 1)
         open.open()
         await holder.value
-        // The slot is free, and kept for the interactive waiter. Cancelling
-        // them there must hand it to the background waiter at once.
         #expect(gate.held == [0, 0, 0, 0])
         #expect(order.values.isEmpty)
         interactive.cancel()
@@ -270,8 +252,6 @@ struct OperationAdmissionTests {
         #expect(gate.isIdle)
     }
 
-    /// A newcomer waits behind a waiter of its urgency or a more urgent one
-    /// still on the way to the queue, though the queue it joins is empty.
     @Test(.stoic(seed: 223), .timeLimit(.minutes(1)))
     func aNewcomerWaitsBehindAMoreUrgentWaiterStillOnItsWay() async {
         let gate = AdmissionGate(label: "arriving-behind", capacity: 1, caps: [1, 1, 1, 1], waiterLimit: 4)
@@ -295,7 +275,7 @@ struct OperationAdmissionTests {
                 gate.release(rank: Urgency.background.rank)
             }
         }
-        #expect(await eventually { gate.queued == [1, 0, 0, 0] })   // the slot is free, and is not taken
+        #expect(await eventually { gate.queued == [1, 0, 0, 0] })
         #expect(gate.held == [0, 0, 0, 0])
         #expect(order.values.isEmpty)
 
@@ -306,8 +286,6 @@ struct OperationAdmissionTests {
         #expect(gate.isIdle)
     }
 
-    /// A waiter less urgent than a newcomer does not hold it back: the
-    /// newcomer would have been served ahead of it anyway.
     @Test(.stoic(seed: 224), .timeLimit(.minutes(1)))
     func aNewcomerIsNotHeldBackByALessUrgentWaiterStillOnItsWay() async {
         let gate = AdmissionGate(label: "arriving-ahead", capacity: 1, caps: [1, 1, 1, 1], waiterLimit: 4)
@@ -331,7 +309,7 @@ struct OperationAdmissionTests {
                 gate.release(rank: Urgency.interactive.rank)
             }
         }
-        await interactive.value   // took the free slot at once, without queueing
+        await interactive.value
         #expect(order.values == ["interactive"])
         #expect(gate.waiting == [1, 0, 0, 0])
 
@@ -341,9 +319,6 @@ struct OperationAdmissionTests {
         #expect(gate.isIdle)
     }
 
-    /// A waiter whose deadline passed before it reached the queue never
-    /// queues: it gives back its place among the waiters, and the slot kept
-    /// for it goes to the waiter behind.
     @Test(.stoic(seed: 225), .timeLimit(.minutes(1)))
     func aWaiterWhoseDeadlinePassesOnItsWayLetsTheNextWaiterThrough() async {
         let gate = AdmissionGate(label: "arriving-late", capacity: 1, caps: [1, 1, 1, 1], waiterLimit: 4)
@@ -384,7 +359,7 @@ struct OperationAdmissionTests {
 
     @Test(.failureMode("design/22", "two writes to a local backend run at once"))
     func aSecondWriteWaitsForTheLaneHoldingNoSlot() async throws {
-        let backend = Backend.local("admission.writer-lane")   // capacity 4
+        let backend = Backend.local("admission.writer-lane")
         let save = backend.idempotent("save")
         let load = backend.readOnly("load")
         let reads = Script([.after(.seconds(2), .succeed)])
@@ -403,18 +378,15 @@ struct OperationAdmissionTests {
             }
         }
         let (writing, reading, results) = run.value
-        #expect(writing.0 == [0, 0, 1, 0])     // one writer holds a slot
-        #expect(writing.1 == [0, 0, 1, 0])     // and the lane
-        #expect(writing.2 == [0, 0, 1, 0])     // the other waits for the lane
-        #expect(reading == [0, 0, 3, 0])       // reads were not held
-        #expect(reads.calls.map(\.at) == [.seconds(1), .seconds(1)])   // at once
+        #expect(writing.0 == [0, 0, 1, 0])
+        #expect(writing.1 == [0, 0, 1, 0])
+        #expect(writing.2 == [0, 0, 1, 0])
+        #expect(reading == [0, 0, 3, 0])
+        #expect(reads.calls.map(\.at) == [.seconds(1), .seconds(1)])
         #expect(results == ["ok", "ok", "ok", "ok"])
-        #expect(run.elapsed == .seconds(10))   // the writes, one after the other
+        #expect(run.elapsed == .seconds(10))
     }
 
-    /// The lane is taken before the slot, so a writer refused its slot holds
-    /// the lane and nothing else: the refusal must give the lane back, or
-    /// every later write waits for a call that is gone.
     @Test func aWriterRefusedItsSlotGivesTheLaneBack() async throws {
         let backend = Backend.local("admission.lane-back", capacity: 1)
         let save = backend.idempotent("save")
@@ -437,9 +409,6 @@ struct OperationAdmissionTests {
         #expect(afterwards.1.reduce(0, +) == 1, "and only the reader's slot is held")
     }
 
-    /// A write under an outer read takes the lane and borrows the slot; both
-    /// go back when the inner call ends, and the borrowed slot can be
-    /// borrowed again by the next inner call.
     @Test func aWriteUnderAReadHoldsTheLaneAndBorrowsTheSlotThenReturnsBoth() async throws {
         let backend = Backend.local("admission.write-under-read", capacity: 1)
         let page = backend.readOnly("page")
@@ -447,7 +416,6 @@ struct OperationAdmissionTests {
         let run = try await simulated { context in
             let held = SendableBox<[(lane: [Int], slots: [Int])]>([])
             let result = try? await page.perform { _ throws(OperationError<any Error>) -> Int in
-                // The backend's state exists once a call has been admitted.
                 let state = Self.state(backend)!
                 var total = 0
                 for _ in 0..<2 {

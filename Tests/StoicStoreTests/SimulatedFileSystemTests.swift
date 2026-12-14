@@ -29,7 +29,7 @@ struct SimulatedFileSystemTests {
         let error = #expect(throws: StoreError.self) { try disk.open("/d/a", mode: .read) }
         #expect(error?.kind == .notFound)
         let file = try disk.open("/d/b", mode: .readWrite)
-        try disk.write(file, bytes("XY"), at: 8)   // a hole reads as zeros
+        try disk.write(file, bytes("XY"), at: 8)
         #expect(try disk.read(file, at: 4, count: 10) == [UInt8]("o".utf8) + [0, 0, 0] + bytes("XY"))
         try disk.truncate(file, to: 2)
         #expect(try disk.size(of: file) == 2)
@@ -39,7 +39,7 @@ struct SimulatedFileSystemTests {
         let disk = try makeDisk()
         try create(disk, "/d/a", "unsynced", sync: false)
         disk.crash()
-        #expect(disk.contents(of: "/d/a") == nil)   // not even the name survived
+        #expect(disk.contents(of: "/d/a") == nil)
     }
 
     @Test func fileSyncDoesNotMakeTheNameDurable() throws {
@@ -54,7 +54,7 @@ struct SimulatedFileSystemTests {
         try create(disk, "/d/a", "data", sync: false)
         try disk.syncDirectory("/d")
         disk.crash()
-        #expect(disk.contents(of: "/d/a") == [])   // the name, with nothing in it
+        #expect(disk.contents(of: "/d/a") == [])
     }
 
     @Test func bothSyncsMakeAFileDurable() throws {
@@ -99,7 +99,7 @@ struct SimulatedFileSystemTests {
         disk.inject(EIO, on: .fullSync)
         #expect(throws: StoreError.self) { try disk.fullSync(file) }
         #expect(text(try disk.read(file, at: 0, count: 3)) == "new", "readers still see the write")
-        try disk.fullSync(file)   // succeeds, and proves nothing
+        try disk.fullSync(file)
         try disk.close(file)
         disk.crash()
         #expect(disk.contents(of: "/d/a").map(text) == "old")
@@ -113,25 +113,20 @@ struct SimulatedFileSystemTests {
         ])
         try create(disk, "/d/sub/deeper/f", "data", sync: true)
         try disk.syncDirectory("/d/sub/deeper")
-        // Durable once createDirectory returned.
         let last = disk.crashImages(afterOperation: disk.operationCount)
         #expect(last.allSatisfy { $0.fileSystem.contents(of: "/d/sub/deeper/f").map(text) == "data" })
-        // A crash before the parent's sync can lose the directory, and with
-        // it a file whose own name and data were synced.
         let early = disk.crashImages(afterOperation: 1)
         #expect(early.contains { (try? $0.fileSystem.exists("/d/sub")) == false })
     }
 
     @Test func aFileInALostDirectoryIsLostWithIt() throws {
-        // A directory made by something other than createDirectory, which
-        // never synced its parent.
         let disk = SimulatedFileSystem()
         disk.state.withLock { state in
             state.directories = ["/a"]
             state.pendingDirOps = [.makeDirectory(path: "/a")]
         }
         try create(disk, "/a/f", "data", sync: true)
-        try disk.syncDirectory("/a")   // the file's name is durable in /a; /a itself is not in /
+        try disk.syncDirectory("/a")
         disk.crash()
         #expect(disk.contents(of: "/a/f") == nil)
         #expect(try !disk.exists("/a"))
@@ -150,8 +145,6 @@ struct SimulatedFileSystemTests {
     @Test func crashImagesIncludeTornWritesAtEveryByte() throws {
         let disk = try makeDisk()
         try create(disk, "/d/a", "abcd", sync: false)
-        // After the write, before any sync: the name may or may not be there,
-        // and the data may be cut anywhere.
         let images = disk.crashImages(afterOperation: 2)
         let seen = Set(images.compactMap { $0.fileSystem.contents(of: "/d/a").map(text) })
         #expect(seen == ["", "a", "ab", "abc", "abcd"])
@@ -167,7 +160,6 @@ struct SimulatedFileSystemTests {
         try disk.write(file, bytes("11"), at: 0)
         try disk.write(file, bytes("22"), at: 2)
         let seen = Set(disk.crashImages(afterOperation: 2).compactMap { $0.fileSystem.contents(of: "/d/a") })
-        // The second write alone leaves a hole of zeros.
         #expect(seen.contains([0, 0] + bytes("22")))
         #expect(seen.contains(bytes("1122")))
         #expect(seen.contains(bytes("11")))
@@ -214,12 +206,12 @@ struct SimulatedFileSystemTests {
 
     @Test func scriptedFaultsFailTheNthMatchingCall() throws {
         let disk = try makeDisk()
-        disk.inject(5, on: .fullSync, skipping: 1)   // EIO on the second fullSync
+        disk.inject(5, on: .fullSync, skipping: 1)
         let a = try disk.open("/d/a", mode: .createExclusive)
         try disk.fullSync(a)
         let error = #expect(throws: StoreError.self) { try disk.fullSync(a) }
         #expect(error?.kind == .ioFailure)
-        try disk.fullSync(a)   // the fault was used up
+        try disk.fullSync(a)
     }
 
     @Test func permissionBitsFollowTheFileThroughRenamesAndCrashes() throws {

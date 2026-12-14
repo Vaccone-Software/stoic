@@ -24,8 +24,6 @@ public final class FakePathMonitor: PathMonitor {
         var totalSubscriptions = 0
         var waiters: [Waiter] = []
 
-        /// Waiters whose condition now holds: `count` open subscriptions, or
-        /// none for an idle waiter (count 0).
         mutating func takeSatisfiedWaiters() -> [CheckedContinuation<Void, Never>] {
             let open = subscribers.count
             let (ready, rest) = waiters.partitioned { $0.count == 0 ? open == 0 : open >= $0.count }
@@ -73,8 +71,6 @@ public final class FakePathMonitor: PathMonitor {
 
     /// Makes `path` the current one and delivers it to every subscription.
     public func send(_ path: NetworkPath) {
-        // Yielded outside the lock: a stream holds its own lock while it runs
-        // its termination handler, which takes this one.
         let subscribers = state.withLock { state in
             state.current = path
             return Array(state.subscribers.values)
@@ -87,7 +83,6 @@ public final class FakePathMonitor: PathMonitor {
         let subscribers = state.withLock { state in
             Array(state.subscribers.values)
         }
-        // Each finish runs its termination handler, which forgets it.
         subscribers.forEach { $0.finish() }
     }
 
@@ -118,7 +113,6 @@ public final class FakePathMonitor: PathMonitor {
 }
 
 extension Array {
-    /// The elements that satisfy `predicate`, and the rest, each in order.
     fileprivate func partitioned(_ predicate: (Element) -> Bool) -> (matching: [Element], rest: [Element]) {
         var matching: [Element] = []
         var rest: [Element] = []

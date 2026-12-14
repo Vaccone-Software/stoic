@@ -53,9 +53,6 @@ public struct Linter: Sendable {
         return name.hasSuffix("Tests.swift")
     }
 
-    /// Every rule, as a factory over the shared reporter. One visitor per
-    /// rule keeps each rule's state (the async-context stack, say) out of
-    /// the others, at the price of one cheap tree walk apiece.
     static let rules: [@Sendable (Reporter) -> RuleVisitor] = [
         { UncheckedSendableRule(reporter: $0) },
         { NonisolatedUnsafeRule(reporter: $0) },
@@ -90,8 +87,6 @@ public struct FileReport: Sendable {
     public var suppressed: [Finding]
 }
 
-/// The base of every rule: a syntax visitor that reports through a shared
-/// reporter.
 class RuleVisitor: SyntaxVisitor {
     let reporter: Reporter
 
@@ -101,7 +96,6 @@ class RuleVisitor: SyntaxVisitor {
     }
 }
 
-/// Collects findings for one file, applying suppression comments.
 final class Reporter {
     let path: String
     let isTestFile: Bool
@@ -119,7 +113,6 @@ final class Reporter {
         self.allows = allows
     }
 
-    /// Reports `rule` at `node`, unless a justification covers it.
     func report(_ rule: RuleID, at node: some SyntaxProtocol, message: String, fixIt: String? = nil) {
         let location = converter.location(for: node.positionAfterSkippingLeadingTrivia)
         var anchors = [location.line]
@@ -143,7 +136,6 @@ final class Reporter {
         }
     }
 
-    /// A suppression with no reason suppresses nothing and is reported.
     func reportAllowsWithoutReason() {
         for allow in allows.all where !allow.hasReason {
             let named = allow.rules.isEmpty ? "<rule>" : allow.rules.joined(separator: ", ")
@@ -162,18 +154,12 @@ final class Reporter {
         }
     }
 
-    /// The line as a finding's identity. Source lines keep their newline, and
-    /// baselines have always hashed it; the last line of a file without one
-    /// gets one here, so appending a line after it does not change a
-    /// finding's identity.
     private func sourceLine(_ line: Int) -> String {
         guard lines.indices.contains(line - 1) else { return "" }
         let text = lines[line - 1].trimmingSpaces()
         return text.hasSuffix("\n") ? text : text + "\n"
     }
 
-    /// The innermost statement or member declaration holding `node`. A
-    /// justification above it covers a finding on any of its lines.
     private func enclosingStatement(of node: Syntax) -> Syntax? {
         var current: Syntax? = node
         while let candidate = current {

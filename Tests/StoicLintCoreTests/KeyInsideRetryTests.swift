@@ -79,7 +79,6 @@ struct KeyInsideRetryTests {
     }
 
     @Test func aKeyInAnArgumentThatIsNotTheOperationIsFine() {
-        // The schedule is evaluated once, before any attempt.
         let source = """
             func pay() async throws {
                 try await retry(makeSchedule(IdempotencyKey.random())) { _ in try await send() }
@@ -89,8 +88,6 @@ struct KeyInsideRetryTests {
     }
 
     @Test func otherRepeatersAreNotRetry() {
-        // `recur` repeats after success: each run is a new operation, and a
-        // new key per run is right.
         let source = """
             func poll() async throws {
                 try await recur(.fixed(.seconds(5))) { _ in

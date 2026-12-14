@@ -58,7 +58,6 @@ struct ErrorTextShownTests {
         #expect(rules(in: source).isEmpty)
     }
 
-    /// The rule is syntactic; these reach a person and are not seen.
     @Test func knownFalseNegativesAreNotFlagged() {
         let source = """
             Text("\\(error)")

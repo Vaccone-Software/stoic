@@ -6,7 +6,6 @@ import StoicSettings
 import StoicStore
 import Synchronization
 
-// Every Stoic decision in this tour is printed as it happens.
 struct PrintEvents: Instrumentation {
     func record(_ event: Event) {
         print("    · \(event.name)\(event.label.map { " [\($0)]" } ?? "") \(event.fields.map(\.description).joined(separator: " "))")
@@ -17,7 +16,6 @@ struct Flaky: Error, Retryable {
     var retryDecision: RetryDecision { .retry }
 }
 
-/// A dependency that fails its first `failures` calls.
 final class Server: Sendable {
     private let calls = Mutex(0)
     let failures: Int
@@ -32,8 +30,6 @@ final class Server: Sendable {
 
 func section(_ title: String) { print("\n▸ \(title)") }
 
-/// One release on this Mac, from staged to running or rolled back: a
-/// lifecycle declared once, read the same way on every path (design/27).
 enum Release: Lifecycle {
     static let name = "tour.release"
     enum Principal: Hashable, Sendable, Codable { case updater, successor, watchdog }
@@ -50,15 +46,12 @@ enum Release: Lifecycle {
         default: .ignore
         }
     }
-    // A successor that never confirms is rolled back after two minutes.
     static func timeout(in state: State) -> Self.Timeout? {
         state == .applying ? .after(.seconds(120), send: .stall) : nil
     }
     static func isFinal(_ state: State) -> Bool { state == .running || state == .rolledBack }
 }
 
-/// A call that outlives its timeout: the work is cancelled, with a cause, and
-/// the call ends in the cancellation its work threw.
 func slowCall() async throws {
     do {
         try await withTimeout(.milliseconds(100), label: "slow call") {
@@ -72,7 +65,6 @@ func slowCall() async throws {
     }
 }
 
-// What the app depends on, declared once: facts, and no numbers.
 extension Backend {
     static let catalogue = Backend.remote("catalogue")
     static let payments = Backend.remote("payments")
@@ -81,8 +73,6 @@ extension Backend {
 enum Catalogue { static let episode = Backend.catalogue.readOnly("episode") }
 enum Payments { static let subscribe = Backend.payments.keyed("subscribe") }
 
-/// Episode titles by id: the catalogue, or the search index derived from it.
-/// In memory here; a database and a search service in an app.
 actor Titles {
     private(set) var titles: [String: String]
     init(_ titles: [String: String]) { self.titles = titles }
@@ -91,13 +81,11 @@ actor Titles {
     func replaceAll(_ titles: [String: String]) { self.titles = titles }
 }
 
-/// The search index follows the catalogue (design/30). Nothing writes both:
-/// the catalogue is the truth, and the index is corrected to match it.
 struct IndexFollowsCatalogue: Reconciliation {
     static let name = "tour.search-index"
     static let readsTruth = Backend.catalogue.readOnly("titles")
     static let readsDerived = Backend.search.readOnly("index.list")
-    static let corrects = Backend.search.idempotent("index.put")   // a put by id: twice is once
+    static let corrects = Backend.search.idempotent("index.put")
     let catalogue: Titles, index: Titles
 
     func desired(_ scope: ReconcileScope<String>, attempt: Attempt) async throws(Never) -> [String: String] {
@@ -123,7 +111,7 @@ try await withAmbient({ $0.instrumentation = PrintEvents() }) {
     print("  got \(profile)")
 
     section("Operations: say what it is and who waits; the numbers are derived")
-    for urgency in [Urgency.interactive, .background] {  // the same call, who is waiting differs
+    for urgency in [Urgency.interactive, .background] {
         print("  \(Catalogue.episode.policy(at: urgency))")
     }
     let catalogue = Server(failures: 1)
@@ -131,8 +119,6 @@ try await withAmbient({ $0.instrumentation = PrintEvents() }) {
         try await Catalogue.episode.perform { _ in try await catalogue.fetch() }
     }
     print("  a tap got \(episode)")
-    // The payment reaches the server and then the connection is lost: it
-    // is retried under one key, and the error says it may have been charged.
     let checkout = IdempotencyKey.random()
     do {
         _ = try await withUrgency(.interactive) { () throws(OperationError<Flaky>) in
@@ -171,13 +157,13 @@ try await withAmbient({ $0.instrumentation = PrintEvents() }) {
         }
     }
     machine.whileIn(.listening, label: "microphone") { sender in
-        do { try await Ambient.sleep(for: .milliseconds(30)) } catch { return }   // left the state: cancelled
+        do { try await Ambient.sleep(for: .milliseconds(30)) } catch { return }
         sender.send(.heard)
     }
     machine.send(.start)
     try await Ambient.sleep(for: .milliseconds(100))
     print("  state: \(machine.state); history: \(machine.history.map { "\($0.from)→\($0.to)" })")
-    await machine.shutdown()   // its owner is done: no state work outlives it
+    await machine.shutdown()
 
     section("Supervisor: restart, then escalate when restarting stops helping")
     let supervisor = Supervisor(label: "app", intensity: .init(maxRestarts: 2, within: .seconds(5)), backoff: .fixed(.milliseconds(20))) {
@@ -209,7 +195,6 @@ try await withAmbient({ $0.instrumentation = PrintEvents() }) {
         print("\(failure)".split(separator: "\n").map { "  \($0)" }.joined(separator: "\n"))
     }
 
-    // The files these sections write go when the scope ends, however it ends.
     try await withScope(label: "tour files") { scope in
         let directory = try await scope.acquire(label: "tour directory", {
             let path = FileManager.default.temporaryDirectory.appending(path: "stoic-tour-\(UUID().uuidString)").path()
@@ -234,7 +219,6 @@ try await withAmbient({ $0.instrumentation = PrintEvents() }) {
             let recorder = try FlightRecorder(path: directory + "/flight.rec", capacity: 64 * 1024)
             recorder.record(Event("tour.sync_started", level: .info, label: "sync"))
             recorder.record(Event("tour.retrying", level: .warning, label: "sync", fields: [.init("attempt", .int(2))]))
-            // …and the process dies here, without markCleanExit().
         }
         let recorder = try FlightRecorder(path: directory + "/flight.rec", capacity: 64 * 1024)
         if let last = recorder.previousRun {
@@ -253,8 +237,6 @@ try await withAmbient({ $0.instrumentation = PrintEvents() }) {
         let releases = try await JournaledLifecycleStore<Release, String>.open(at: directory + "/releases")
         _ = try await releases.insert(.new(in: .staged, by: .updater, because: "downloaded and verified"), as: "0.55")
         try await releases.apply(.apply, to: "0.55", by: .updater, because: "relaunching into 0.55")
-        // The successor never confirms. Two minutes on, every read says so,
-        // though nothing wrote it; settling makes it a fact, with its effect.
         let later = Moment.now + .seconds(121)
         print("  two minutes on: \(try await releases.read("0.55", at: later).map { "\($0.state)" } ?? "no record")")
         try await releases.settleDue(at: later)
@@ -262,8 +244,6 @@ try await withAmbient({ $0.instrumentation = PrintEvents() }) {
             print("  said once: \(delivery.effect) for \(delivery.id)")
             return .delivered
         }
-        // The store has seen "two minutes on" and never applies earlier, so
-        // this apply is dated then (lifecycle.clock_behind), and refused.
         do throws(LifecycleUpdateError<Release, StoreError>) {
             try await releases.apply(.apply, to: "0.55", by: .updater, because: "offered again")
         } catch .refused(let refusal) {
@@ -284,7 +264,7 @@ try await withAmbient({ $0.instrumentation = PrintEvents() }) {
     let searchIndex = Reconciler(IndexFollowsCatalogue(catalogue: titles, index: index))
     let first = try await searchIndex.pass()
     print("  \(first.differences) differences, \(first.applied) corrected: \(await index.titles.count) titles indexed")
-    await titles.replaceAll([:])   // a deploy points the catalogue's query at an empty table
+    await titles.replaceAll([:])
     let second = try await searchIndex.pass()
     print("  the truth read empty: \(second.held) removals held, \(await index.titles.count) titles still indexed")
     print("  status: \(searchIndex.status.phase)")
@@ -294,7 +274,7 @@ try await withAmbient({ $0.instrumentation = PrintEvents() }) {
         scope.onExit(label: "close audio handle", ifWorkAbandoned: .quarantine) { _ in print("  closed the handle") }
         do {
             _ = try await abandoningAfter(.milliseconds(50), label: "tour.audio") { () throws(Flaky) -> Int in
-                Thread.sleep(forTimeInterval: 0.2)   // a call that ignores every deadline
+                Thread.sleep(forTimeInterval: 0.2)
                 return 1
             }
         } catch let error as PolicyError<Flaky> {

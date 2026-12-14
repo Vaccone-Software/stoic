@@ -8,7 +8,6 @@ import Testing
 struct JournalReadOnlyTests {
     static let path = "/d/journal"
 
-    /// The records a replay stands for, snapshot first, as strings.
     static func records(_ replay: Journal.Replay) -> [String] {
         let folded = replay.snapshot.map { text($0.bytes).split(separator: "|").map(String.init) } ?? []
         return folded + replay.records.map { text($0.bytes) }
@@ -54,7 +53,6 @@ struct JournalReadOnlyTests {
 
         #expect(disk.files == before)
         #expect(disk.operationCount == operations, "not one create, write, truncate, sync, rename or remove")
-        // The writer is undisturbed: its next append lands where it should.
         try journal.append(bytes("four"))
         try journal.close()
         let reopened = try Journal.open(at: Self.path, fileSystem: disk)
@@ -138,10 +136,6 @@ struct JournalReadOnlyTests {
         #expect(error?.kind == .corrupt)
     }
 
-    /// A reader on every disk the writer's crash could leave behind, which
-    /// includes everything a concurrent reader could see: it finds a prefix of
-    /// what was appended, in order, never an error and never a gap, and it
-    /// leaves the disk as it found it.
     @Test(.failureMode("design/15", "a second process reads the log while another appends"))
     func aReaderOnEveryCrashImageSeesAPrefixAndChangesNothing() async throws {
         let names = ["r1", "r2", "r3", "r4", "r5", "r6"]
@@ -173,10 +167,6 @@ struct JournalReadOnlyTests {
         #expect(report.violations.isEmpty, "\(report.violations.prefix(3).map(\.description).joined(separator: "\n"))")
     }
 
-    /// The real thing: a writer appending and compacting on the real file
-    /// system while another reader looks again and again. Every look is one
-    /// consistent state, none goes backwards, and the writer's file is intact
-    /// afterwards (a reader that cut a torn tail would have shown here).
     @Test(.failureMode("design/15", "a second process reads the log while another appends"))
     func aConcurrentReaderNeverSeesAGapAndNeverDisturbsTheWriter() async throws {
         let dir = try TempDirectory()
@@ -216,10 +206,6 @@ struct JournalReadOnlyTests {
         #expect(Self.records(try reopened.replay()).count == total)
     }
 
-    /// The reader reads the log, then the snapshot; a compaction between the
-    /// two reads must cost it nothing. Read the other way round, the reader
-    /// would pair a snapshot from before the compaction (none) with a log from
-    /// after it (empty), and report that the three records never existed.
     @Test(.failureMode("design/15", "a second process reads the log while another appends"))
     func aCompactionBetweenTheReadersTwoReadsLosesNothing() throws {
         let disk = try Self.disk()
@@ -237,28 +223,25 @@ struct JournalReadOnlyTests {
         #expect(seen.report.corruption.isEmpty)
     }
 
-    // MARK: Sequences a layer above can rely on
-
     @Test func aReplaysLastSequenceIsTheJournalsLastSequenceInEveryState() throws {
         let disk = try Self.disk()
         var journal = try Journal.open(at: Self.path, fileSystem: disk)
         func agree() throws {
             #expect(try journal.replay().lastSequence == journal.lastSequence)
         }
-        try agree()                                        // empty
+        try agree()
         try journal.append(bytes("a"))
         try journal.append(batch: [bytes("b"), bytes("c")])
-        try agree()                                        // records only
+        try agree()
         try journal.compact(Self.fold)
-        try agree()                                        // snapshot only
+        try agree()
         try journal.append(bytes("d"))
-        try agree()                                        // snapshot and records
+        try agree()
         try journal.close()
         journal = try Journal.open(at: Self.path, fileSystem: disk)
-        try agree()                                        // after a reopen
+        try agree()
         try journal.close()
 
-        // An interrupted compaction: the snapshot is durable, the log is stale.
         let stale = try Self.disk()
         let writer = try Journal.open(at: Self.path, fileSystem: stale)
         try writer.append(batch: [bytes("x"), bytes("y")])
@@ -307,7 +290,6 @@ struct JournalReadOnlyTests {
         #expect(told.value == [3])
         #expect(try journal.replay().snapshot?.through == 3)
 
-        // A fold that declines changes nothing.
         try journal.append(bytes("d"))
         let before = disk.files
         #expect(try journal.compact(withSequence: { _, _ in nil }) == false)
@@ -316,8 +298,6 @@ struct JournalReadOnlyTests {
     }
 }
 
-/// A file system that runs `between` once, as the first file a reader opened
-/// is closed: the moment between its first read and its second.
 final class BetweenReads: FileSystem {
     private let base: SimulatedFileSystem
     private let between: @Sendable () -> Void

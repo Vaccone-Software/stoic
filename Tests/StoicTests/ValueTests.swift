@@ -25,7 +25,6 @@ struct ValueTests {
         #expect(keys.allSatisfy { $0.rawValue.count == 32 && $0.rawValue.allSatisfy(\.isHexDigit) })
     }
 
-    /// Draws at one call site, as a test body would.
     private static func drawKeys(seed: UInt64) async -> [IdempotencyKey] {
         await withTestAmbient(clock: ImmediateClock(), seed: seed) {
             (0..<3).map { _ in IdempotencyKey.random() }
@@ -34,7 +33,6 @@ struct ValueTests {
 
     @Test func seededKeysDoNotDependOnWhatOtherTestsDrew() async {
         let alone = await Self.drawKeys(seed: 5)
-        // Other tests, other seeds, drawing keys in between.
         _ = await Self.drawKeys(seed: 6)
         _ = await Self.drawKeys(seed: 5)
         #expect(await Self.drawKeys(seed: 5) == alone)

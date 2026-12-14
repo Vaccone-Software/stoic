@@ -5,7 +5,6 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// Back to bytes, in shortest form: what the reader accepted, written again.
 func reencode(_ value: CBORValue) -> [UInt8] {
     func convert(_ value: CBORValue) -> CBORWriter.Value {
         switch value {
@@ -97,10 +96,6 @@ struct CBORReaderTests {
         }
     }
 
-    /// Every byte of an attestation is authenticated (by the chain, or by
-    /// the nonce over authData) or checked, except the receipt's contents:
-    /// verifying Apple's receipt belongs to the risk metric, which is Not
-    /// built. A receipt edited in transit is kept as it arrived.
     @Test func mutatedAttestationsAndAssertionsAreRefusedNeverAccepted() async throws {
         let sample = try #require(AppleSample.all.last)
         let app = try sample.app
@@ -153,17 +148,17 @@ struct StructuredFieldTests {
 
     @Test func everyFormOutsideTheSubsetIsRefused() {
         let dictionaries = [
-            "attest=:AQI=:, attest=:AQI=:",           // a duplicate key: RFC 8941 keeps the last; two readings
-            "attest=:AQI:",                            // base64 without its padding
-            "attest=:A Q=:",                           // a space inside
-            "attest=1.5",                              // a decimal
-            "Attest=1",                                // a key not lower case
-            "attest=1,",                               // a trailing comma
-            "attest=(\"a\"",                           // an inner list not closed
-            "attest=\"a\\n\"",                         // an escape other than \" and \\
-            "attest=\"é\"",                            // outside visible ASCII
-            "attest=1;a;a",                            // a duplicate parameter
-            "attest=1234567890123456",                 // 16 digits
+            "attest=:AQI=:, attest=:AQI=:",
+            "attest=:AQI:",
+            "attest=:A Q=:",
+            "attest=1.5",
+            "Attest=1",
+            "attest=1,",
+            "attest=(\"a\"",
+            "attest=\"a\\n\"",
+            "attest=\"é\"",
+            "attest=1;a;a",
+            "attest=1234567890123456",
             "attest=?2",
             "attest=1 x",
             String(repeating: "a", count: 16 * 1024 + 1),
@@ -208,9 +203,6 @@ struct AssertionCounterTests {
         #expect(take(1) == .counterExhausted)
     }
 
-    /// The window against a model, a set of accepted counters: each counter
-    /// accepted at most once, every counter above the highest accepted, none
-    /// further below than the window, and every unseen one within it.
     @Test func theWindowMatchesTheModelOverAMillionSequences() {
         var random = SplitMix(state: 2026)
         for _ in 0..<1_000_000 {
@@ -265,7 +257,6 @@ struct AppAttestChallengeTests {
         #expect(throws: ChallengeRefusal.fromTheFuture) { try challenges.check(enrolment.bytes, for: .enrolment, at: now - .seconds(31)) }
         _ = try challenges.check(enrolment.bytes, for: .enrolment, at: now - .seconds(29))
         #expect(throws: ChallengeRefusal.malformed) { try challenges.check(Array(enrolment.bytes.prefix(41)), for: .enrolment, at: now) }
-        // Rotation: the new key first, the old one still checks.
         let rotated = try AppAttestChallenges(keys: [Secret(Array(repeating: 9, count: 32)), challengeKey])
         _ = try rotated.check(enrolment.bytes, for: .enrolment, at: now)
         #expect(throws: ChallengeRefusal.badKey) { try AppAttestChallenges(keys: [Secret([1, 2, 3])]) }

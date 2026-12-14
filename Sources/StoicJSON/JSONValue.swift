@@ -18,8 +18,6 @@ public enum JSONValue: Sendable, Hashable {
     case array([JSONValue])
     case object(JSONObject)
 
-    // MARK: Equality
-
     public static func == (lhs: JSONValue, rhs: JSONValue) -> Bool {
         switch (lhs, rhs) {
         case (.null, .null): true
@@ -53,8 +51,6 @@ public enum JSONValue: Sendable, Hashable {
             hasher.combine(value)
         }
     }
-
-    // MARK: Accessors
 
     public var isNull: Bool {
         if case .null = self { return true }
@@ -118,8 +114,6 @@ public enum JSONValue: Sendable, Hashable {
     }
 }
 
-// MARK: - Literals
-
 extension JSONValue: ExpressibleByNilLiteral {
     public init(nilLiteral: ()) { self = .null }
 }
@@ -157,15 +151,6 @@ extension JSONValue: ExpressibleByDictionaryLiteral {
     }
 }
 
-// MARK: - Exact strings
-
-/// A string that is equal only to a string with the same scalars.
-///
-/// Swift compares and hashes strings by canonical equivalence, which is
-/// right for text and wrong for keys of an interchange format. This wrapper
-/// compares and hashes the UTF-8 bytes. Hashing byte by byte is not the
-/// fastest possible, and it needs no unsafe code; the parser's cost is
-/// dominated by other things.
 struct ExactString: Hashable, Sendable {
     var value: String
 

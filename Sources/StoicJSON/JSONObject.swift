@@ -49,14 +49,10 @@ public struct JSONObject: Sendable, Hashable, RandomAccessCollection {
         for member in members { self[member.key] = member.value }
     }
 
-    // MARK: Collection
-
     public var startIndex: Int { 0 }
     public var endIndex: Int { members.count }
 
     public subscript(position: Int) -> Member { members[position] }
-
-    // MARK: Lookup
 
     /// The value for `key`, found in constant time on average. Assigning
     /// replaces the value in place or appends a new member; assigning `nil`
@@ -99,20 +95,14 @@ public struct JSONObject: Sendable, Hashable, RandomAccessCollection {
     /// The keys, in source order.
     public var keys: [String] { members.map(\.key) }
 
-    // MARK: Parser support
-
-    /// Appends a member whose key the caller has checked is absent.
     mutating func appendUnchecked(_ member: Member) {
         positions[ExactString(member.key)] = members.count
         members.append(member)
     }
 
-    /// Replaces the value of the member at `position`.
     mutating func replaceValue(at position: Int, with value: JSONValue) {
         members[position].value = value
     }
-
-    // MARK: Equality
 
     public static func == (lhs: JSONObject, rhs: JSONObject) -> Bool {
         guard lhs.members.count == rhs.members.count else { return false }

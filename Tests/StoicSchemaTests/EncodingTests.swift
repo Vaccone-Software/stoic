@@ -26,8 +26,6 @@ struct FullEncodingTests {
             encoded.object?.keys == [
                 "scrollSpeed", "theme", "apiToken", "network", "maxHistory", "zoom", "shortcuts",
             ])
-        // `legacyMode` is deprecated and at its default: not written.
-        // `windowTitle` is an optional that is nil and not nullable: no key.
         #expect(encoded.object?["windowTitle"] == nil)
         #expect(encoded.object?["network"]?.object?.keys == ["hosts", "port", "timeoutSeconds", "useTLS"])
     }
@@ -98,7 +96,6 @@ struct SparseEncodingTests {
         #expect(Settings.schema.encode(settings, style: .sparse) == [:])
         let included = Settings.schema.encode(settings, style: .sparse(includeSecrets: true))
         #expect(included == ["apiToken": "tok-123"])
-        // A secret at its default is omitted even when asked for.
         #expect(Settings.schema.encode(Settings(), style: .sparse(includeSecrets: true)) == [:])
     }
 
@@ -124,8 +121,6 @@ struct SparseEncodingTests {
             Field("title", \.title, .optional(.string(), nullable: true))
         }
         let cleared = Titled(title: nil)
-        // Without a null spelling, nil is unwritable: the key is left out and
-        // so the default would come back. The nullable schema round-trips it.
         #expect(plain.encode(cleared, style: .sparse) == [:])
         #expect(nullable.encode(cleared, style: .sparse) == ["title": .null])
         #expect(nullable.decodeReporting(nullable.encode(cleared, style: .sparse).encodedString()).value == cleared)
@@ -172,17 +167,13 @@ struct SparseEncodingTests {
         let schema = Schema.object(Outer.self, default: Outer()) {
             Field("network", \.network, Network.schema)
         }
-        // Equal to the outer default: omitted, and the outer default returns.
         #expect(schema.encode(Outer(), style: .sparse) == [:])
         #expect(schema.decodeReporting("{}").value == Outer())
-        // Equal to Network()'s own default but not to the outer default: must
-        // be written, as an object relative to Network(), here empty.
         var reset = Outer()
         reset.network = Network()
         let encoded = schema.encode(reset, style: .sparse)
         #expect(encoded == ["network": [:]])
         #expect(schema.decodeReporting(encoded.encodedString()).value == reset)
-        // Partially changed from the outer default.
         var partial = Outer()
         partial.network.port = Port(clamping: 1)
         let partialEncoded = schema.encode(partial, style: .sparse)

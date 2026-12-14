@@ -96,9 +96,6 @@ public struct LifecycleRecord<L: Lifecycle>: Sendable, Hashable, Codable {
         new(in: state, by: by, because: because, at: at, key: .random())
     }
 
-    /// ``new(in:by:because:at:)`` with a key the caller chose: for a test
-    /// that needs records it can name, and for walks that must not draw from
-    /// the ambient source.
     package static func new(in state: L.State, by: L.Principal, because: String, at: Moment, key: IdempotencyKey) -> Self {
         Self(
             key: key, revision: 1, sequence: 0, created: Creation(at: at, by: .principal(by), because: because),
@@ -109,8 +106,6 @@ public struct LifecycleRecord<L: Lifecycle>: Sendable, Hashable, Codable {
     public var written: Written {
         Written(state: state, since: since, updated: updated, dueAt: L.timeout(in: state)?.due(since: since))
     }
-
-    // MARK: Coding
 
     private enum CodingKeys: String, CodingKey {
         case lifecycle, version, key, revision, sequence, created, state, since, updated, dueAt
@@ -194,13 +189,8 @@ public struct LifecycleChange<L: Lifecycle>: Sendable {
     /// The effects its entries carry, in order, each with its key.
     public let effects: [LifecycleEffect<L>]
 
-    /// The moment it was made at.
     package let at: Moment
-    /// How far the event's entry was raised to the record's latest moment,
-    /// when the moment it was made at was earlier.
     package let clockBehind: Duration?
-    /// The event of the state's own timeout, when it fell due and did not
-    /// move the state (a defective definition).
     package let refusedTimeout: L.Event?
 }
 
@@ -240,10 +230,6 @@ extension LifecycleRefusal: Retryable {
 }
 
 extension LifecycleChange {
-    /// Whether this change follows `current` as a change made from it must:
-    /// one revision on, its entries numbered on from the record's, each the
-    /// record's. (Whether it was made from `current` at all is its key's
-    /// question, and whether it commits over it its ``base``'s.)
     package func follows(_ current: L.Record) -> Bool {
         guard record.revision == base + 1, record.key == current.key,
             record.sequence == current.sequence + UInt64(entries.count)

@@ -77,9 +77,6 @@ public final class XPCPeer: Sendable {
     let policy: XPCPeerPolicy
     let transport: any XPCTransport
 
-    /// The context the peer was made in: its clocks and instrumentation,
-    /// for work and events that happen on XPC's queues or the peer's own
-    /// tasks, outside any caller.
     let ambient: Ambient
 
     private enum Phase {
@@ -102,22 +99,15 @@ public final class XPCPeer: Sendable {
     private struct State {
         var phase = Phase.idle
         var runs = 0
-        /// When the last run started and ended, for the relaunch delay.
         var lastRun: (started: AnyClock.Instant, ended: AnyClock.Instant)?
     }
 
     private let state = Mutex(State())
     private let requestIDs = Atomic<UInt64>(0)
-    /// Whether the peer still counts in ``services``: it gives the service up
-    /// once, at shutdown or when released.
     private let registered: Atomic<Bool>
 
-    /// How many peers each service has in this process.
     private static let services = Mutex<[String: Int]>([:])
 
-    /// launchd's delay before restarting a service whose last run lived
-    /// less than this, measured on macOS 27 (design/25, Origin). Reported,
-    /// never relied on.
     static let relaunchThrottle = Duration.seconds(10)
 
     /// A peer for the bundled service `service`.
@@ -155,10 +145,6 @@ public final class XPCPeer: Sendable {
         }
     }
 
-    // A peer released without `shutdown()` still owns a session and the
-    // process behind it: the session is cancelled here (synchronously, as
-    // releasing a live one traps), which ends the run, and the service is
-    // given up.
     deinit {
         let run = state.withLock { $0.phase.run }
         if let run, let ended = run.end() {
@@ -183,8 +169,6 @@ public final class XPCPeer: Sendable {
             return nil
         }
     }
-
-    // MARK: Calls
 
     /// Calls `method` with `request` and returns the service's reply.
     ///
@@ -224,7 +208,6 @@ public final class XPCPeer: Sendable {
         }
     }
 
-    /// The outcome of one request, as its attempt sees it.
     private enum Delivery<Reply: Codable & Sendable, Failure: Codable & Sendable>: Sendable {
         case delivered(Result<Answer<Reply, Failure>, XPCDeliveryFailure>)
         case lost
@@ -236,9 +219,6 @@ public final class XPCPeer: Sendable {
     ) async throws(XPCCallError<Failure>) -> Reply {
         let id = requestIDs.add(1, ordering: .relaxed).newValue
         let slot = ReplySlot<Delivery<Reply, Failure>>()
-        // A run that ended, or began to end, after it was chosen takes no
-        // request: the attempt looks again (the next look waits for it to
-        // go), spending neither an attempt nor a send.
         var chosen: (run: RunState, connection: any XPCConnection)?
         for _ in 0..<8 where chosen == nil {
             let run = try await liveRun(ifRunning: ifRunning, as: Failure.self)
@@ -253,10 +233,6 @@ public final class XPCPeer: Sendable {
             key: key?.rawValue, payload: request)
         do {
             try connection.send(message) { [weak self] (result: Result<Answer<Reply, Failure>, XPCDeliveryFailure>) in
-                // A connection lost is no answer, and the first sign that the
-                // run is gone: the run's end fails this request with the
-                // others in flight, and counts it. (A peer already released
-                // ended the run as it went.)
                 if case .failure(.connectionLost) = result {
                     self?.runGone(run)
                     return
@@ -270,8 +246,6 @@ public final class XPCPeer: Sendable {
             run.finished(id)
             switch error {
             case .connectionLost:
-                // The session is over though its end has not been heard
-                // yet: the run is gone, and the next attempt starts another.
                 runGone(run)
                 throw .lost(afterSending: false)
             case .undecodable(let why): throw .refused("the request to \(method.name) did not encode: \(why)")
@@ -283,9 +257,6 @@ public final class XPCPeer: Sendable {
             abandon(id, on: run, connection: connection, method: method)
             throw .cancelled(afterSending: true)
         case .lost, .delivered(.failure(.connectionLost)):
-            // (A lost connection reaches the attempt as `.lost`, through the
-            // run's end.) An end the app decided (`end`, a stuck request, `shutdown`) is
-            // not the service failing.
             throw run.endNote?.byApp == true ? .ended(afterSending: true) : .lost(afterSending: true)
         case .delivered(.failure(.undecodable(let why))):
             run.finished(id)
@@ -307,11 +278,8 @@ public final class XPCPeer: Sendable {
             guard let failure = answer.failure else { throw .protocolViolation("\(method.name) answered failure with none") }
             throw .failed(failure)
         case .cancelled:
-            // The service cancelled it on its own: its budget passed on its
-            // clock first, or its session ended. It may have acted.
             throw .lost(afterSending: true)
         case .exiting:
-            // The run decided to exit before this request: it was not run.
             exiting(run)
             throw .lost(afterSending: false)
         case .unknownMethod:
@@ -327,8 +295,6 @@ public final class XPCPeer: Sendable {
         }
     }
 
-    /// The caller of request `id` left: tells the service, and watches for
-    /// a stuck request if the method says what that means.
     private func abandon<Request, Reply, Failure>(
         _ id: UInt64, on run: RunState, connection: any XPCConnection, method: XPCMethod<Request, Reply, Failure>
     ) {
@@ -336,13 +302,10 @@ public final class XPCPeer: Sendable {
         do {
             try connection.send(Outgoing<XPCEmpty>(kind: .cancel, id: id))
         } catch {
-            // The session has ended: the run's end clears the request.
             return
         }
         guard case .endService(let after) = method.ifStuck else { return }
         let name = method.name
-        // Stuck counts from the moment the caller left, not from when the
-        // watching task first runs.
         let verdictAt = ambient.livenessClock.now.advanced(by: after)
         background { [self] in
             do {
@@ -358,13 +321,7 @@ public final class XPCPeer: Sendable {
         }
     }
 
-    // MARK: Runs
-
-    /// The live run, started or waited for.
     private func liveRun<Failure>(ifRunning: Bool, as _: Failure.Type) async throws(XPCCallError<Failure>) -> RunState {
-        // Each pass waits for a run to start or to go; a run that answers
-        // "exiting" sends the caller round once more. A deadline bounds it,
-        // and so does the bound here.
         for _ in 0..<8 {
             let next = state.withLock { state -> NextStep<Failure> in
                 switch state.phase {
@@ -405,7 +362,6 @@ public final class XPCPeer: Sendable {
         throw .lost(afterSending: false)
     }
 
-    /// What a call does next to have a live run.
     private enum NextStep<Failure: Error & Sendable> {
         case use(RunState)
         case start(RunState)
@@ -414,7 +370,6 @@ public final class XPCPeer: Sendable {
         case fail(XPCCallError<Failure>)
     }
 
-    /// The run, once its handshake is decided; `nil` to look again.
     private func ready<Failure>(_ run: RunState, as _: Failure.Type) async throws(XPCCallError<Failure>) -> RunState? {
         guard let readiness = await run.ready.wait() else { throw .cancelled(afterSending: false) }
         switch readiness {
@@ -426,9 +381,6 @@ public final class XPCPeer: Sendable {
         }
     }
 
-    /// Opens a session for `run` and shakes hands, on the peer's behalf:
-    /// bounded by the handshake timeout, not by the deadline of the caller
-    /// that happened to start it.
     private func startRun(_ run: RunState) {
         let throttled = state.withLock { state -> Duration? in
             guard let last = state.lastRun, last.started.duration(to: last.ended) < Self.relaunchThrottle else { return nil }
@@ -482,8 +434,6 @@ public final class XPCPeer: Sendable {
             report("xpc.handshake_failed", .warning, [
                 .init("run", .int(run.number)), .init("reason", .string("no answer within \(policy.handshakeTimeout)"), privacy: .public),
             ])
-            // The run is gone to the peer (calls retry with another), and its
-            // session cancelled with it.
             runGone(run)
         }
     }
@@ -504,14 +454,10 @@ public final class XPCPeer: Sendable {
             run.setInfo(info)
             let current = state.withLock { state -> Bool in
                 guard case .starting(let starting) = state.phase, starting === run else { return false }
-                // An end asked while it started: it is ending from the
-                // first, and no call is sent to it.
                 state.phase = run.endNote == nil ? .running(run) : .ending(run)
                 return true
             }
             guard current else {
-                // Shut down while it started, or lost: whoever changed the
-                // phase decided what its waiters see; this only agrees.
                 run.ready.open(isShutDown ? .unavailable(.shutDown) : .lost)
                 connection.cancel()
                 return
@@ -523,8 +469,6 @@ public final class XPCPeer: Sendable {
             ])
             run.ready.open(.live(info))
         case .exiting:
-            // The process that answered is the last one, still leaving. Its
-            // pid comes with the answer, so the end can kill it if it lingers.
             if let welcome = answer.reply {
                 run.setLingering(XPCRun(number: run.number, pid: welcome.pid, build: welcome.build))
             }
@@ -558,21 +502,13 @@ public final class XPCPeer: Sendable {
         ])
         run.noteEnd(reason: "build mismatch", byApp: true, at: ambient.clock.now)
         run.ready.open(.buildMismatch(expected: build, found: found))
-        // The process is another build's: it is asked to exit, so it does not
-        // live on, unused, beside the app.
         do {
-            // Its session ends when it does, and the run with it; cancelling
-            // the session now could drop the message.
             try connection.send(Outgoing<XPCEmpty>(kind: .end))
         } catch {
-            // Its session has ended already: so has its process.
             connection.cancel()
         }
     }
 
-    /// The service said its run is exiting: it is ending, by its own choice.
-    /// As in `end(_:reason:byApp:)`, the ask and the move to ending are one
-    /// step under the peer's lock; only the escalation waits for a task.
     private func exiting(_ run: RunState) {
         let now = ambient.clock.now
         let outcome = state.withLock { state -> Gate<XPCEndResult>? in
@@ -590,8 +526,6 @@ public final class XPCPeer: Sendable {
         background { [self] in outcome.open(await escalate(run)) }
     }
 
-    /// The run is gone: the first sign of it wins, and every call still
-    /// waiting on it fails.
     private func runGone(_ run: RunState) {
         guard let (failures, connection) = run.end() else { return }
         let now = ambient.clock.now
@@ -602,7 +536,6 @@ public final class XPCPeer: Sendable {
         for fail in failures { fail() }
         run.ready.open(.lost)
         run.settled.open(true)
-        // Released cancelled: releasing a live session traps.
         connection?.cancel()
         guard let info = run.info else { return }
         let lifetime = run.startedAt.duration(to: now)
@@ -612,16 +545,12 @@ public final class XPCPeer: Sendable {
                 .init("lifetime", .duration(lifetime)), .init("exit_took", .duration(end.askedAt.duration(to: now))),
             ])
         } else {
-            // Lost with nothing in flight costs nothing (an idle exit looks
-            // the same from here): a notice, not a warning.
             report("xpc.run_lost", failures.isEmpty ? .notice : .warning, [
                 .init("run", .int(info.number)), .init("pid", .int(Int(info.pid))), .init("lifetime", .duration(lifetime)),
                 .init("in_flight", .int(failures.count)),
             ])
         }
     }
-
-    // MARK: Ending
 
     /// Ends the live run: asks the service to exit, waits up to the end
     /// grace for it to go, kills it if it does not (when this app may), and
@@ -649,9 +578,6 @@ public final class XPCPeer: Sendable {
         case joined
     }
 
-    /// Ends `run`: the ask and the move to ending are one step under the
-    /// peer's lock, so no call chooses the run after it is asked to end. The
-    /// work is the peer's: it goes on if the caller stops waiting.
     private func end(_ run: RunState, reason: String, byApp: Bool) async -> XPCEndResult {
         let now = ambient.clock.now
         let (outcome, start) = state.withLock { state -> (Gate<XPCEndResult>, EndStart) in
@@ -660,8 +586,6 @@ public final class XPCPeer: Sendable {
             guard state.phase.run === run, !run.hasEnded else { return (outcome, .settled(run.hasEnded ? .exited : .notRunning)) }
             switch state.phase {
             case .starting:
-                // No process to ask yet: its handshake decides first, and
-                // moves it to ending.
                 return (outcome, .afterHandshake)
             case .running, .ending:
                 state.phase = .ending(run)
@@ -695,8 +619,6 @@ public final class XPCPeer: Sendable {
         do {
             try run.connection?.send(Outgoing<XPCEmpty>(kind: .end))
         } catch {
-            // The session is over though its end has not been heard yet:
-            // the run is gone.
             runGone(run)
             return .exited
         }
@@ -727,8 +649,6 @@ public final class XPCPeer: Sendable {
         return ended != nil && run.hasEnded
     }
 
-    // MARK: Shutting down
-
     /// Ends the peer: calls on the live run fail `.ended` (they may have been
     /// run), its session is cancelled, and every later call fails
     /// `.unavailable(.shutDown)`. For an app that is quitting, and for tests.
@@ -742,14 +662,9 @@ public final class XPCPeer: Sendable {
         guard let run else { return }
         run.noteEnd(reason: "the peer shut down", byApp: true, at: ambient.clock.now)
         run.ready.open(.unavailable(.shutDown))
-        // Fails the calls waiting on the run first, then cancels its session:
-        // a handler that the cancellation ends must not answer them.
         runGone(run)
     }
 
-    // MARK: Support
-
-    /// Whether an end of the current run has been asked (tests).
     var isEnding: Bool {
         state.withLock { $0.phase.run?.endNote != nil }
     }
@@ -761,9 +676,6 @@ public final class XPCPeer: Sendable {
         }
     }
 
-    /// Runs `work` in a task the peer owns: in the context the peer was made
-    /// in, and none of the calling task's (its deadline, its retry attempt).
-    /// Each such task is bounded by a timeout or grace of its own.
     private func background(_ work: @escaping @Sendable () async -> Void) {
         Task.owned(in: ambient) { await work() }
     }

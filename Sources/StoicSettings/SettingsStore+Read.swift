@@ -30,7 +30,6 @@ extension SettingsStore {
         case .appOwned:
             let decodeOptions = DecodeOptions(mode: .lenient)
             guard EnvelopedFile.isEnveloped(bytes) else {
-                // A plain JSON file from before the store, as `open` adopts it.
                 return schema.decodeReporting(bytes, options: decodeOptions)
             }
             let opened = EnvelopedFile.payload(of: bytes)
@@ -47,10 +46,6 @@ extension SettingsStore {
         }
     }
 
-    /// A hand-edited file's bytes as the store reads them: its header keys set
-    /// aside (the schema never sees them), and a repeated key's warning as the
-    /// store words it. The document is `nil` when the text does not parse; the
-    /// issues then hold the parse failure, with its line and column.
     static func decodeHandEdited(
         _ bytes: [UInt8], schema: Schema<Value>, options: DecodeOptions, header: SettingsFileHeader
     ) -> (document: JSONDocument?, decoded: Decoded<Value>) {

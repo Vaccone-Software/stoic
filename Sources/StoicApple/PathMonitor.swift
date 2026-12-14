@@ -135,8 +135,6 @@ extension PathMonitor {
         settle: Duration = .seconds(1)
     ) async throws(ReachabilityError) -> NetworkPath {
         let requirement = Requirement(allowsExpensive: allowsExpensive, allowsConstrained: allowsConstrained)
-        // The earlier of the two, so "did the deadline pass" asks about the
-        // one that actually applied.
         let effective: Deadline?
         switch (deadline, Deadline.current) {
         case let (explicit?, current?): effective = explicit.earlier(current)
@@ -153,8 +151,6 @@ extension PathMonitor {
             outcome = await Self.firstUsable(in: stablePaths(settle: settle), requirement)
         }
         if let path = outcome.usable { return path }
-        // The deadline first: a wait cut short by an enclosing deadline is
-        // cancelled too, and "out of time" is the truer answer.
         if let effective, effective.hasPassed { throw .deadlineExceeded(lastPath: outcome.last) }
         if Task.isCancelled { throw .cancelled }
         throw .monitorEnded
@@ -184,7 +180,6 @@ private struct WaitOutcome: Sendable {
     let last: NetworkPath?
 }
 
-/// The debounce behind ``PathMonitor/stablePaths(settle:)``.
 private final class Debouncer: Sendable {
     private struct Pending {
         let path: NetworkPath
@@ -192,19 +187,12 @@ private final class Debouncer: Sendable {
         let timer: Task<Void, Never>
     }
 
-    /// Where the debounce is.
     private enum Phase {
-        /// Nothing delivered yet: the first path is delivered at once.
         case awaitingFirst
-        /// `delivered` is what consumers last saw, and no change is waiting.
         case settled(delivered: NetworkPath)
-        /// A change is waiting to have held for `settle`; `delivered` is still
-        /// what consumers last saw.
         case debouncing(delivered: NetworkPath, pending: Pending)
-        /// The consumer has gone or the monitor has ended; nothing more is decided.
         case stopped
 
-        /// What consumers last saw, if they have seen anything.
         var delivered: NetworkPath? {
             switch self {
             case .awaitingFirst, .stopped: nil
@@ -212,7 +200,6 @@ private final class Debouncer: Sendable {
             }
         }
 
-        /// The change that is waiting, if one is.
         var pending: Pending? {
             if case .debouncing(_, let pending) = self { pending } else { nil }
         }
@@ -220,14 +207,9 @@ private final class Debouncer: Sendable {
 
     private struct State {
         var phase = Phase.awaitingFirst
-        /// Numbers the timers. Outside `phase` because it only counts up: a
-        /// timer that has already fired can still be behind a newer one, and is
-        /// told apart by its number.
         var generation: UInt64 = 0
-        // Paths decided on and not yet yielded, in order.
         var outbox: [NetworkPath] = []
 
-        /// Delivers `path`: it is what consumers have last seen.
         mutating func deliver(_ path: NetworkPath) {
             phase = .settled(delivered: path)
             outbox.append(path)
@@ -237,11 +219,6 @@ private final class Debouncer: Sendable {
     private let settle: Duration
     private let continuation: AsyncStream<NetworkPath>.Continuation
     private let state = Mutex(State())
-    // Keeps yields in the order they were decided. A stream holds its own
-    // lock while it runs its `onTermination` handler, and that handler
-    // calls `stop()`, which takes `state`, so `state` is never held while
-    // yielding. Lock order: `publishing`, then `state`, never the reverse;
-    // `stop()` takes only `state`.
     private let publishing = Mutex(())
 
     init(settle: Duration, continuation: AsyncStream<NetworkPath>.Continuation) {
@@ -251,7 +228,6 @@ private final class Debouncer: Sendable {
 
     func run(_ source: AsyncStream<NetworkPath>) async {
         for await path in source { receive(path) }
-        // The monitor ended; a change that never settled is dropped.
         stop()
         continuation.finish()
     }
@@ -267,17 +243,14 @@ private final class Debouncer: Sendable {
     private func receive(_ path: NetworkPath) {
         let superseded = state.withLock { state -> Task<Void, Never>? in
             if case .stopped = state.phase { return nil }
-            // The first path, or no debouncing: deliver now.
             guard let delivered = state.phase.delivered, settle > .zero else {
                 state.deliver(path)
                 return nil
             }
-            // Back to what was delivered: the change was a glitch.
             if path == delivered {
                 defer { state.phase = .settled(delivered: delivered) }
                 return state.phase.pending?.timer
             }
-            // Already waiting on this very path: let its timer run.
             if let pending = state.phase.pending, pending.path == path { return nil }
             state.generation += 1
             let generation = state.generation
@@ -301,8 +274,6 @@ private final class Debouncer: Sendable {
         publish()
     }
 
-    /// Yields every path decided on and not yet yielded, in order; called
-    /// outside `state`, by whoever decided.
     private func publish() {
         publishing.withLock { _ in
             while true {

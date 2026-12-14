@@ -3,11 +3,8 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// Properties of `perform` over random nestings and random scripts
-/// (design/22, Testing).
 @Suite("Operation properties")
 struct OperationPropertyTests {
-    /// A small deterministic generator, one per case.
     struct Generator: RandomNumberGenerator {
         var state: UInt64
         mutating func next() -> UInt64 {
@@ -19,9 +16,6 @@ struct OperationPropertyTests {
         }
     }
 
-    // MARK: One layer retries
-
-    /// One layer around the backend call.
     enum Layer: Sendable, CustomStringConvertible {
         case perform(Backend.Operation)
         case retry(Int)
@@ -40,8 +34,6 @@ struct OperationPropertyTests {
         .remote("property.remote"), .system("property.system"), .local("property.local"), .compute("property.compute"),
     ]
 
-    /// Runs `layers` outermost first around `call`, counting each layer's
-    /// attempts, and throws whatever the outermost throws.
     static func run(
         _ layers: ArraySlice<Layer>, attempts: SendableBox<[Int]>, depth: Int = 0,
         _ call: @escaping @Sendable (Attempt) async throws -> Void
@@ -92,8 +84,6 @@ struct OperationPropertyTests {
                 default: return .retrying(Int.random(in: 1...4, using: &generator))
                 }
             }
-            // At least one declared operation, and each on its own backend:
-            // the property is about undeclared layers deferring to it.
             if !layers.contains(where: { if case .perform = $0 { true } else { false } }) {
                 layers[Int.random(in: 0..<depth, using: &generator)] = .perform(Self.kinds[trial % 4].readOnly("forced"))
             }
@@ -121,15 +111,10 @@ struct OperationPropertyTests {
             }
             let description = "trial \(trial): \(frozen) at \(urgency)"
             #expect(calls.value <= allowed, "\(description): \(calls.value) calls")
-            // A settled attempt is never repeated: every layer outside the
-            // innermost declaration made one attempt.
             #expect(attempts.value[..<innermost].allSatisfy { $0 == 1 }, "\(description): \(attempts.value)")
         }
     }
 
-    // MARK: Outcome
-
-    /// What one attempt of the scripted operation does.
     enum Act: CaseIterable, Sendable {
         case succeed, permanent, transient, offline, slow, hang
     }
@@ -146,7 +131,6 @@ struct OperationPropertyTests {
             let cancelAt: Duration? = Bool.random(using: &generator)
                 ? .milliseconds(Int.random(in: 0..<20_000, using: &generator)) : nil
 
-            /// Per attempt: what it did, and whether it ran to the end.
             let log = SendableBox<[(act: Act, completed: Bool)]>([])
             let run = try await simulated(seed: UInt64(trial)) { _ in
                 await withUrgency(urgency) {
@@ -176,7 +160,6 @@ struct OperationPropertyTests {
                 continue
             }
             seen["\(error.outcome)", default: 0] += 1
-            // The oracle: the last attempt that reached the backend.
             let expected: OperationError<any Error>.Outcome
             if let reached = log.value.last(where: { $0.act != .offline || !$0.completed }) {
                 expected = reached.act == .permanent && reached.completed ? .executed : .unknown
@@ -188,12 +171,10 @@ struct OperationPropertyTests {
                 #expect(!error.isCancellation, "\(description)")
             }
         }
-        // The scripts reached every outcome, or the property proved little.
         #expect(Set(seen.keys) == ["success", "notExecuted", "executed", "unknown"], "\(seen)")
     }
 }
 
-/// `performing`, with each attempt doing what `acts` says, and logged.
 func performing(
     _ operation: Backend.Operation, _ unused: Script, key: IdempotencyKey?,
     acts: [OperationPropertyTests.Act], log: SendableBox<[(act: OperationPropertyTests.Act, completed: Bool)]>

@@ -1,26 +1,10 @@
 internal import StoicJSON
 
-/// Derives valid JSON from a schema's node tree, biased toward the edges.
-///
-/// Every decision is the node's: a range yields its bounds, the values next
-/// to them and a point between; a length yields the shortest, the longest and
-/// the lengths beside them; a collection yields empty, full and in between;
-/// a string draws from ASCII, accented letters, CJK, astral emoji, combining
-/// marks and ZWJ sequences, measured in whichever unit the length constraint
-/// counts. Constraints it cannot satisfy by construction (`custom`, an
-/// unsupported pattern) are met by drawing candidates and keeping those the
-/// real checker accepts, so the checker is the judge and the generator only
-/// proposes.
 struct ValueMaker {
     var random: SplitMix64
     let configuration: GenerationConfiguration
     private var checker = ConstraintChecker()
-    /// Set when a value was made for a transform that declares no examples.
     private(set) var usedUnexemplifiedTransform = false
-    /// How many more nodes this document may have before everything optional
-    /// is left out and every collection is as small as it may be. A
-    /// recursive schema with a branching factor of eight would otherwise
-    /// make a document with millions of nodes.
     private var budget = 400
 
     init(random: SplitMix64, configuration: GenerationConfiguration) {
@@ -30,12 +14,9 @@ struct ValueMaker {
 
     mutating func resetBudget() { budget = 400 }
 
-    /// Whether the document should stop growing here.
     private func isDeep(_ depth: Int) -> Bool {
         depth >= configuration.maxDepth || budget <= 0
     }
-
-    // MARK: Randomness
 
     mutating func chance(_ percent: Int) -> Bool {
         Int.random(in: 0..<100, using: &random) < percent
@@ -50,9 +31,6 @@ struct ValueMaker {
         items[Int.random(in: 0..<items.count, using: &random)]
     }
 
-    // MARK: Entry
-
-    /// A value for `node`; `nil` only for an optional that was left out.
     mutating func make(_ node: SchemaNode, depth: Int = 0, path: JSONPath = .root) throws(GenerationFailure) -> JSONValue? {
         budget -= 1
         switch node {
@@ -112,8 +90,6 @@ struct ValueMaker {
         }
     }
 
-    /// Like ``make(_:depth:path:)`` for a place that cannot be left empty:
-    /// an array element, a union payload.
     mutating func makePresent(_ node: SchemaNode, depth: Int, path: JSONPath) throws(GenerationFailure) -> JSONValue {
         if case .optional(let wrapped, let nullable) = node {
             if nullable && chance(15) { return .null }
@@ -126,7 +102,6 @@ struct ValueMaker {
     }
 
     private mutating func pickBiased<T>(_ items: [T]) -> T {
-        // The first and last case are where enumerations go wrong.
         switch Int.random(in: 0..<5, using: &random) {
         case 0: return items[0]
         case 1: return items[items.count - 1]
@@ -134,13 +109,9 @@ struct ValueMaker {
         }
     }
 
-    /// The first of `candidates` that satisfies `constraints`, chosen at random
-    /// among those that do.
     private mutating func satisfying(_ candidates: [JSONValue], _ constraints: [Constraint]) -> [JSONValue] {
         candidates.filter { checker.violations(of: constraints, in: $0).isEmpty }
     }
-
-    // MARK: Integers
 
     private static func ceiling(_ number: JSONNumber, exclusive: Bool) -> Int128? {
         let whole: Int128
@@ -170,7 +141,6 @@ struct ValueMaker {
         return exclusive ? whole - 1 : whole
     }
 
-    /// The integers the type and the range constraints allow together.
     static func integerBounds(_ type: IntegerType, _ constraints: [Constraint]) -> (low: Int128, high: Int128) {
         var low = Int128(type.minimum.lexeme) ?? Int128(Int64.min)
         var high = Int128(type.maximum.lexeme) ?? Int128(Int64.max)
@@ -199,7 +169,7 @@ struct ValueMaker {
         edge.append(Int128(1) << 31)
         for constraint in constraints {
             if case .multipleOf(let step) = constraint.kind, let whole = Self.ceiling(step, exclusive: false), whole > 0 {
-                let first = (low + whole - 1) / whole * whole  // low >= 0 case; negative handled by the filter
+                let first = (low + whole - 1) / whole * whole
                 edge.append(contentsOf: [first, first + whole, high / whole * whole, 0])
                 if low < 0 { edge.append(-((-low) / whole) * whole) }
             }
@@ -217,8 +187,6 @@ struct ValueMaker {
         if !boundary.isEmpty { return pick(boundary) }
         throw GenerationFailure("no integer found that satisfies \(constraints.map(\.description))", path: path)
     }
-
-    // MARK: Doubles
 
     private mutating func makeNumber(_ constraints: [Constraint], path: JSONPath) throws(GenerationFailure) -> JSONValue {
         var low: Double?
@@ -272,7 +240,6 @@ struct ValueMaker {
         for _ in 0..<30 {
             var value = lowest <= highest ? Double.random(in: lowest...highest, using: &random) : lowest
             if chance(50) {
-                // Numbers people write have few digits.
                 let rounded = (value * 100).rounded() / 100
                 if rounded >= lowest, rounded <= highest { value = rounded }
             }
@@ -284,8 +251,6 @@ struct ValueMaker {
         if !boundary.isEmpty { return pick(boundary) }
         throw GenerationFailure("no number found that satisfies \(constraints.map(\.description))", path: path)
     }
-
-    // MARK: Strings
 
     private struct Piece {
         var text: String
@@ -304,25 +269,21 @@ struct ValueMaker {
 
     private static let plainLetters = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 
-    /// Pieces that are not ASCII letters. Each is one grapheme except where
-    /// noted, and none starts with a combining mark or ends with a joiner, so
-    /// pieces placed side by side stay separate graphemes.
     private static let unusual: [Piece] = [
-        Piece(text: "\u{E9}", scalars: 1, graphemes: 1, bytes: 2),  // é
-        Piece(text: "\u{DF}", scalars: 1, graphemes: 1, bytes: 2),  // ß
-        Piece(text: "\u{4E2D}", scalars: 1, graphemes: 1, bytes: 3),  // 中
-        Piece(text: "\u{1F600}", scalars: 1, graphemes: 1, bytes: 4),  // 😀
-        Piece(text: "\u{1D11E}", scalars: 1, graphemes: 1, bytes: 4),  // 𝄞, astral, not an emoji
-        Piece(text: "e\u{301}", scalars: 2, graphemes: 1, bytes: 3),  // e + combining acute
-        Piece(text: "a\u{300}\u{323}", scalars: 3, graphemes: 1, bytes: 5),  // two combining marks
-        Piece(text: "\u{1F44D}\u{1F3FD}", scalars: 2, graphemes: 1, bytes: 8),  // thumbs up, skin tone
-        Piece(text: "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", scalars: 5, graphemes: 1, bytes: 18),  // ZWJ family
-        Piece(text: "\u{1F1EF}\u{1F1F5}", scalars: 2, graphemes: 1, bytes: 8),  // flag: one grapheme, two scalars
-        Piece(text: "\u{AC00}", scalars: 1, graphemes: 1, bytes: 3),  // Hangul syllable
-        Piece(text: "\u{FF21}", scalars: 1, graphemes: 1, bytes: 3),  // fullwidth A
+        Piece(text: "\u{E9}", scalars: 1, graphemes: 1, bytes: 2),
+        Piece(text: "\u{DF}", scalars: 1, graphemes: 1, bytes: 2),
+        Piece(text: "\u{4E2D}", scalars: 1, graphemes: 1, bytes: 3),
+        Piece(text: "\u{1F600}", scalars: 1, graphemes: 1, bytes: 4),
+        Piece(text: "\u{1D11E}", scalars: 1, graphemes: 1, bytes: 4),
+        Piece(text: "e\u{301}", scalars: 2, graphemes: 1, bytes: 3),
+        Piece(text: "a\u{300}\u{323}", scalars: 3, graphemes: 1, bytes: 5),
+        Piece(text: "\u{1F44D}\u{1F3FD}", scalars: 2, graphemes: 1, bytes: 8),
+        Piece(text: "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", scalars: 5, graphemes: 1, bytes: 18),
+        Piece(text: "\u{1F1EF}\u{1F1F5}", scalars: 2, graphemes: 1, bytes: 8),
+        Piece(text: "\u{AC00}", scalars: 1, graphemes: 1, bytes: 3),
+        Piece(text: "\u{FF21}", scalars: 1, graphemes: 1, bytes: 3),
     ]
 
-    /// ASCII that a JSON writer must escape or a careless one forgets to.
     private static let awkward: [Piece] = [
         Piece(text: "\"", scalars: 1, graphemes: 1, bytes: 1),
         Piece(text: "\\", scalars: 1, graphemes: 1, bytes: 1),
@@ -333,7 +294,6 @@ struct ValueMaker {
         Piece(text: "\u{7F}", scalars: 1, graphemes: 1, bytes: 1),
     ]
 
-    /// A string whose length in `unit` is exactly `length`.
     mutating func string(length: Int, unit: LengthUnit, unicode: Bool) -> String {
         var out = ""
         var remaining = length
@@ -390,8 +350,6 @@ struct ValueMaker {
         guard low <= high else { throw GenerationFailure("no string satisfies the lengths", path: path) }
         high = min(high, max(low, configuration.maxStringLength))
         let target = pickLength(low: low, high: high)
-        // With one unit anything goes; with several only ASCII counts the same
-        // in all of them.
         let unicode = units.count <= 1 && chance(55)
         let candidate = JSONValue.string(string(length: target, unit: unit, unicode: unicode))
         if checker.violations(of: constraints, in: candidate).isEmpty { return candidate }
@@ -400,7 +358,6 @@ struct ValueMaker {
         throw GenerationFailure("could not make a string of length \(target) that satisfies the constraints", path: path)
     }
 
-    /// A length in `low...high`, often an end or next to one.
     mutating func pickLength(low: Int, high: Int) -> Int {
         var pool = [low, low + 1, high - 1, high, 0, 1, 2]
         pool = pool.filter { $0 >= low && $0 <= high }
@@ -422,7 +379,6 @@ struct ValueMaker {
             }
         }
         if valid.isEmpty {
-            // A pattern the sampler does not understand: try what usually matches.
             valid = satisfying(["", "a", "abc", "0", "1", "example", "a-b", "A1", "x.y"].map { JSONValue.string($0) }, constraints)
         }
         guard !valid.isEmpty else {
@@ -430,8 +386,6 @@ struct ValueMaker {
         }
         return pick(valid)
     }
-
-    // MARK: Collections
 
     private func countBounds(_ constraints: [Constraint], minimumAllowed: Int = 0) -> (low: Int, high: Int) {
         var low = 0
@@ -483,16 +437,12 @@ struct ValueMaker {
         while entries.count < target && attempts < target * 20 + 20 {
             attempts += 1
             let key = string(length: int(1...10), unit: .characters, unicode: chance(40))
-            // Swift's String treats canonically equivalent keys as one; the
-            // dictionary schema refuses such pairs, so never make them.
             guard seen.insert(key).inserted else { continue }
             entries[key] = try makePresent(value, depth: depth, path: path.appending(key: key))
         }
         guard entries.count >= low else { throw GenerationFailure("could not make \(low) keys", path: path) }
         return .object(entries)
     }
-
-    // MARK: Any JSON
 
     private mutating func makeJSON(_ constraints: [Constraint], path: JSONPath) throws(GenerationFailure) -> JSONValue {
         for constraint in constraints {
@@ -527,11 +477,7 @@ struct ValueMaker {
         }
     }
 
-    // MARK: Objects
-
     private mutating func makeObject(_ object: ObjectNode, depth: Int, path: JSONPath) throws(GenerationFailure) -> JSONValue {
-        // Documents come in three styles: everything written out, nothing but
-        // what is required (the sparse file), and a mixture.
         enum Style { case dense, sparse, mixed }
         let style: Style
         switch Int.random(in: 0..<10, using: &random) {
@@ -574,13 +520,10 @@ struct ValueMaker {
         return .object(result)
     }
 
-    // MARK: Unions
-
     private mutating func makeUnion(_ union: UnionNode, depth: Int, path: JSONPath) throws(GenerationFailure) -> JSONValue {
         var order = Array(union.cases.indices)
         order.shuffle(using: &random)
         if isDeep(depth) {
-            // Deep in a recursion, cases that recurse go last.
             order.sort { Self.recurses(union.cases[$0].node) ? false : Self.recurses(union.cases[$1].node) }
         }
         var lastFailure: GenerationFailure?
@@ -603,7 +546,6 @@ struct ValueMaker {
         throw lastFailure ?? GenerationFailure("a union with no cases", path: path)
     }
 
-    /// Whether a node refers back to something (a `lazy` below it).
     static func recurses(_ node: SchemaNode) -> Bool {
         switch node {
         case .lazy: true

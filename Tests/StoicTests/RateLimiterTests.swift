@@ -7,7 +7,6 @@ import Testing
 struct RateLimiterTests {
     enum Failure: Error, Equatable { case boom }
 
-    /// Starts a task that waits for `permits` and logs when it was served.
     func waiter(
         _ name: String, permits: Int = 1, limiter: RateLimiter, clock: TestClock, log: SendableBox<[String]>
     ) -> Task<Rejection?, Never> {
@@ -22,8 +21,6 @@ struct RateLimiterTests {
         }
     }
 
-    // MARK: - The bucket
-
     @Test(.failureMode("design/10", "the limiter has enough tokens and no queue")) func aBurstIsAllowedThenTheSteadyRate() async {
         let clock = TestClock()
         let limiter = RateLimiter(rate: 10, per: .seconds(1), burst: 5, label: "burst", clock: clock.erased)
@@ -35,15 +32,11 @@ struct RateLimiterTests {
         await clock.advance(by: .milliseconds(1))
         #expect(limiter.tryAcquire())
         #expect(!limiter.tryAcquire())
-        await clock.advance(by: .seconds(10))   // far more than a full bucket
+        await clock.advance(by: .seconds(10))
         #expect(limiter.availablePermits == 5)
     }
 
     @Test func refillIsExactEvenWhenTheIntervalDoesNotDivide() async {
-        // Three permits per second: a permit every 333,333,333.33… ns. Over
-        // ten seconds of 7 ms steps there must be no drift: exactly 30 earned.
-        // (The bucket holds two, so that a step's gain is never clipped by a
-        // bucket that is momentarily full.)
         let clock = TestClock()
         let limiter = RateLimiter(rate: 3, per: .seconds(1), burst: 2, label: "exact", clock: clock.erased)
         #expect(limiter.tryAcquire(permits: 2))
@@ -74,11 +67,9 @@ struct RateLimiterTests {
         #expect(limiter.tryAcquire(permits: 3))
         #expect(!limiter.tryAcquire(permits: 3))
         #expect(limiter.availablePermits == 2)
-        #expect(!limiter.tryAcquire(permits: 6))   // more than the bucket holds
+        #expect(!limiter.tryAcquire(permits: 6))
         #expect(limiter.availablePermits == 2)
     }
-
-    // MARK: - Waiting
 
     @Test(.failureMode("design/10", "the limiter is empty and the wait fits the deadline and the queue")) func waitersAreServedFirstInFirstOutAtTheSteadyRate() async {
         let clock = TestClock()
@@ -90,7 +81,7 @@ struct RateLimiterTests {
             tasks.append(waiter(name, limiter: limiter, clock: clock, log: log))
             await waitUntil { limiter.waiterCount == tasks.count }
         }
-        await clock.waitForSleepers(count: 1)   // only the head sleeps
+        await clock.waitForSleepers(count: 1)
         #expect(clock.sleeperCount == 1)
         for second in 1...3 {
             await clock.advance(by: .seconds(1))
@@ -113,10 +104,10 @@ struct RateLimiterTests {
         let small = waiter("small", permits: 1, limiter: limiter, clock: clock, log: log)
         await waitUntil { limiter.waiterCount == 2 }
         await clock.waitForSleepers(count: 1)
-        await clock.advance(by: .seconds(2))   // two permits: enough for small, not for big
+        await clock.advance(by: .seconds(2))
         await clock.waitForSleepers(count: 1)
         #expect(log.value.isEmpty)
-        await clock.advance(by: .seconds(1))   // big is served; small needs another second
+        await clock.advance(by: .seconds(1))
         await waitUntil { log.value.count == 1 }
         await clock.waitForSleepers(count: 1)
         await clock.advance(by: .seconds(1))
@@ -132,15 +123,13 @@ struct RateLimiterTests {
         let big = waiter("big", permits: 2, limiter: limiter, clock: clock, log: log)
         await waitUntil { limiter.waiterCount == 1 }
         await clock.waitForSleepers(count: 1)
-        await clock.advance(by: .seconds(1))   // one permit earned, the waiter needs two
+        await clock.advance(by: .seconds(1))
         await clock.waitForSleepers(count: 1)
         #expect(limiter.availablePermits == 1)
-        #expect(!limiter.tryAcquire())   // affordable, but a waiter is ahead
+        #expect(!limiter.tryAcquire())
         await clock.advance(by: .seconds(1))
         #expect(await big.value == nil)
     }
-
-    // MARK: - Leaving
 
     @Test(.failureMode("design/10", "a queued limiter waiter is cancelled")) func theHeadLeavingHandsItsPlaceToTheNextWaiterAndConsumesNothing() async {
         let clock = TestClock()
@@ -157,10 +146,8 @@ struct RateLimiterTests {
         first.cancel()
         #expect(await first.value?.reason == .cancelled)
         await waitUntil { limiter.waiterCount == 1 }
-        await clock.waitForSleepers(count: 1)   // the second is head and sleeping now
+        await clock.waitForSleepers(count: 1)
         await clock.advance(by: .milliseconds(500))
-        // One permit has been earned since the bucket emptied: the second is
-        // served at 1 s, not 2 s, because the first took nothing.
         #expect(await second.value == nil)
         #expect(log.value == ["second@1.0 seconds"])
     }
@@ -181,7 +168,7 @@ struct RateLimiterTests {
         await clock.advance(by: .seconds(1))
         #expect(await first.value == nil)
         await clock.advance(by: .seconds(1))
-        #expect(limiter.availablePermits == 1)   // nothing was taken for the one who left
+        #expect(limiter.availablePermits == 1)
         #expect(log.value == ["first@1.0 seconds"])
     }
 
@@ -189,7 +176,7 @@ struct RateLimiterTests {
         let limiter = RateLimiter(rate: 1, burst: 1, label: "precancel", clock: TestClock().erased)
         let gate = AsyncGate()
         let task = Task { () async -> Rejection? in
-            await gate.wait()   // ignores cancellation
+            await gate.wait()
             do throws(Rejection) {
                 try await limiter.acquire()
                 return nil
@@ -204,9 +191,6 @@ struct RateLimiterTests {
     }
 
     @Test(.failureMode("design/10", "a queued limiter waiter's enclosing deadline cancels it")) func aDeadlineThatCancelsAQueuedWaiterIsReportedAsOne() async throws {
-        // The limiter measures time on one clock and the deadline on another,
-        // so the wait looks like it fits when admitted and then the deadline
-        // fires first.
         let limiterClock = TestClock()
         let deadlineClock = TestClock()
         let limiter = RateLimiter(rate: 1, per: .seconds(1), burst: 1, label: "deadline-cancel", clock: limiterClock.erased)
@@ -232,8 +216,6 @@ struct RateLimiterTests {
         #expect(limiter.availablePermits == 1)
     }
 
-    // MARK: - Refusing at once
-
     @Test(.failureMode("design/10", "the wait would outlive Deadline.current")) func aWaitThatWouldOutliveTheDeadlineIsRefusedAtOnceWithItsLength() async {
         let clock = TestClock()
         let events = RecordingInstrumentation()
@@ -246,7 +228,6 @@ struct RateLimiterTests {
                 #expect(refusal?.retryAfter == .seconds(1))
                 #expect(refusal?.label == "deadline")
             }
-            // A wait that fits is queued, not refused.
             await Deadline.$stored.withValue(.after(.seconds(5))) {
                 let task = Task { await rejection(from: limiter) { () async -> Void in } }
                 await waitUntil { limiter.waiterCount == 1 }
@@ -300,7 +281,7 @@ struct RateLimiterTests {
         let second = waiter("second", limiter: limiter, clock: clock, log: log)
         let refusal = await second.value
         #expect(refusal?.reason == .rateLimited)
-        #expect(refusal?.retryAfter == .seconds(2))   // after the one waiting, and then itself
+        #expect(refusal?.retryAfter == .seconds(2))
         #expect(limiter.waiterCount == 1)
         await clock.waitForSleepers(count: 1)
         await clock.advance(by: .seconds(1))
@@ -331,8 +312,6 @@ struct RateLimiterTests {
         #expect(limiter.availablePermits == 5)
     }
 
-    // MARK: - execute
-
     @Test(.failureMode("design/10", "the operation of a limiter's execute fails")) func executeRunsTheOperationAndKeepsTheTokenSpentWhenItFails() async {
         let clock = TestClock()
         let limiter = RateLimiter(rate: 1, burst: 2, label: "execute", clock: clock.erased)
@@ -343,9 +322,6 @@ struct RateLimiterTests {
         #expect(limiter.availablePermits == 0)
     }
 
-    // MARK: - Late wake-ups
-
-    /// A clock whose sleeps end late, as a loaded machine's do.
     struct LateClock: Clock {
         typealias Instant = TestClock.Instant
         let base: TestClock
@@ -360,7 +336,6 @@ struct RateLimiterTests {
     @Test(.failureMode("design/10", "the limiter's clock wakes the head late")) func aHeadThatWakesLateTakesWhatItEarnedAndNothingIsLostOrInvented() async {
         let base = TestClock()
         let clock = AnyClock(LateClock(base: base, lateness: .milliseconds(400)), name: "late")
-        // One permit a second, a bucket of two so the extra time is not clipped.
         let limiter = RateLimiter(rate: 1, per: .seconds(1), burst: 2, label: "late", clock: clock)
         let log = SendableBox<[String]>([])
         #expect(limiter.tryAcquire(permits: 2))
@@ -379,26 +354,19 @@ struct RateLimiterTests {
         let second = waiter("b")
         await waitUntil { limiter.waiterCount == 2 }
         await base.waitForSleepers(count: 1)
-        await base.advance(by: .seconds(1) + .milliseconds(400))      // a was due at 1.0 s and wakes at 1.4 s
+        await base.advance(by: .seconds(1) + .milliseconds(400))
         await first.value
         await base.waitForSleepers(count: 1)
-        // a took one permit of the 1.4 earned; b needs 0.6 s more, and wakes 0.4 s late.
         await base.advance(by: .seconds(1))
         await second.value
         #expect(log.value == ["a@1.4 seconds", "b@2.4 seconds"])
-        // At 2.4 s the bucket held 1.4; b took one. Another 0.6 s makes it exactly one again.
         #expect(limiter.availablePermits == 0)
         await base.advance(by: .milliseconds(600))
         #expect(limiter.availablePermits == 1)
         #expect(limiter.waiterCount == 0)
     }
 
-    // MARK: - Properties
-
     @Test func grantedPermitsNeverExceedBurstPlusRateTimesElapsed() async {
-        // Random schedules of advances and requests of random sizes, over
-        // random rates, bursts and intervals: at every step the permits
-        // granted are at most burst + rate × elapsed, in exact arithmetic.
         for seed in 1...40 as ClosedRange<UInt64> {
             var generator = RandomSource.seeded(seed).generator()
             let rate = Int.random(in: 1...20, using: &generator)
@@ -416,7 +384,6 @@ struct RateLimiterTests {
                     let permits = Int.random(in: 1...burst, using: &generator)
                     if limiter.tryAcquire(permits: permits) { grantedUnits += Int128(permits) }
                 }
-                // granted × interval ≤ burst × interval + rate × elapsed, all in attoseconds.
                 let bound = Int128(burst) * interval.attoseconds + Int128(rate) * elapsed.attoseconds
                 #expect(grantedUnits * interval.attoseconds <= bound, "seed \(seed)")
             }
@@ -428,21 +395,17 @@ struct RateLimiterTests {
             var generator = RandomSource.seeded(seed).generator()
             let rate = Int.random(in: 1...20, using: &generator)
             let burst = Int.random(in: 2...30, using: &generator)
-            // Steps are short enough that one never earns a whole permit, so
-            // a step's gain is never clipped by a bucket that is full.
             let interval = Duration.milliseconds(Int.random(in: 500...3000, using: &generator))
             let clock = TestClock()
             let limiter = RateLimiter(rate: rate, per: interval, burst: burst, label: "greedy", clock: clock.erased)
             var granted: Int128 = 0
-            while limiter.tryAcquire() { granted += 1 }   // drain the burst before any time passes
+            while limiter.tryAcquire() { granted += 1 }
             var elapsed = Duration.zero
             for _ in 0..<3000 {
                 let step = Duration.milliseconds(Int.random(in: 1...20, using: &generator))
                 await clock.advance(by: step)
                 elapsed += step
                 while limiter.tryAcquire() { granted += 1 }
-                // Every permit that could be granted has been: granted is the
-                // floor of burst + rate × elapsed / interval.
                 let earned = (Int128(rate) * elapsed.attoseconds) / interval.attoseconds
                 #expect(granted == Int128(burst) + earned, "seed \(seed)")
             }
@@ -456,10 +419,7 @@ struct RateLimiterTests {
             let burst = Int.random(in: 3...8, using: &generator)
             let clock = TestClock()
             let limiter = RateLimiter(rate: rate, per: .seconds(1), burst: burst, queueLimit: nil, label: "model", clock: clock.erased)
-            #expect(limiter.tryAcquire(permits: burst))   // start empty
-            // Costs below the burst and steps below one permit's worth of
-            // time keep the bucket from ever overflowing mid-step, which is
-            // what lets a model that refills once per step be exact.
+            #expect(limiter.tryAcquire(permits: burst))
             let costs = (0..<12).map { _ in Int.random(in: 1...(burst - 1), using: &generator) }
             let served = SendableBox<[Int]>([])
             var tasks: [Task<Void, Never>] = []
@@ -474,7 +434,6 @@ struct RateLimiterTests {
                 })
                 await waitUntil { limiter.waiterCount == index + 1 }
             }
-            // The model: credit in 1/1000-permit units, one millisecond a step.
             var credit = 0
             var next = 0
             var model: [Int] = []
@@ -499,8 +458,6 @@ struct RateLimiterTests {
     }
 
     @Test func manyConcurrentCallersAndRandomCancellationsLeakNothing() async {
-        // On the immediate clock every sleep returns at once, advancing time,
-        // so the limiter runs as fast as the scheduler allows.
         let clock = ImmediateClock()
         let limiter = RateLimiter(rate: 100, per: .seconds(1), burst: 10, queueLimit: nil, label: "stress", clock: clock.erased)
         let served = SendableBox(0)
@@ -518,7 +475,6 @@ struct RateLimiterTests {
         }
         for task in tasks { await task.value }
         #expect(limiter.waiterCount == 0)
-        // Everything served was paid for: 10 for the burst, 100 a second after.
         let elapsed = clock.now.offset
         let earned = 10 + Int((elapsed.seconds * 100).rounded(.down))
         #expect(served.value <= earned)

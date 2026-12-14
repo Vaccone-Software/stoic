@@ -70,8 +70,6 @@ public final class LaunchGuard: Sendable {
     /// Identifies this boot of the device; an unfinished launch from another boot is not counted.
     public let bootSession: String?
     private let file: AtomicFile
-    /// Serialises every read-decide-write of the state file. `AtomicFile`
-    /// assumes one writer per path; this is that writer.
     private let lock = Mutex(())
 
     /// - Parameters:
@@ -109,7 +107,6 @@ public final class LaunchGuard: Sendable {
         guard unsafe sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 1 else { return nil }
         var buffer = [UInt8](repeating: 0, count: size)
         guard unsafe sysctlbyname("kern.bootsessionuuid", &buffer, &size, nil, 0) == 0 else { return nil }
-        // The value is NUL-terminated.
         return String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
         #else
         return nil
@@ -133,7 +130,6 @@ public final class LaunchGuard: Sendable {
             self.bootSession = bootSession
         }
 
-        /// Reads the current format, and the first one (which had no build or boot).
         init?(_ bytes: [UInt8]) {
             let text = String(decoding: bytes, as: UTF8.self)
             let fields = text.split(separator: " ")
@@ -188,14 +184,12 @@ public final class LaunchGuard: Sendable {
             }
             var unclean = previous?.unclean ?? 0
             if let previous, let build, let before = previous.build, before != build {
-                // A new build: what went wrong with the last one is not evidence about this one.
                 unclean = 0
                 events.append(Event("launch.interrupted", level: .info, fields: [
                     .init("reason", .string("new_build"), privacy: .public),
                 ]))
             } else if previous?.inProgress == true {
                 if let bootSession, let before = previous?.bootSession, before != bootSession {
-                    // The device restarted under the previous launch: not a crash.
                     events.append(Event("launch.interrupted", level: .info, fields: [
                         .init("reason", .string("restart"), privacy: .public),
                         .init("unclean", .int(unclean)),
@@ -243,8 +237,6 @@ public final class LaunchGuard: Sendable {
                 try await clock.sleep(until: clock.now.advanced(by: duration), tolerance: nil)
                 try self.markStable()
             } catch {  // stoic:allow(swallowed-error): unconfirmed is the safe outcome (below)
-                // Cancelled, or the write failed: the launch stays unconfirmed,
-                // which is the safe direction to be wrong in.
             }
         }
     }
@@ -270,7 +262,6 @@ public final class LaunchGuard: Sendable {
             } catch {
                 current = nil
             }
-            // A launch already settled (stable, or a clean exit) stays settled.
             guard let current, current.inProgress else { return nil }
             try file.write(record(inProgress: false, unclean: current.unclean), to: path)
             return current.unclean

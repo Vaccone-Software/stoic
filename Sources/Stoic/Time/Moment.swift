@@ -81,14 +81,9 @@ extension Moment: CustomStringConvertible {
     }
 }
 
-// MARK: - RFC 3339
-
 extension Moment {
-    /// The attoseconds in a second.
     private static let attosecondsPerSecond: Int128 = 1_000_000_000_000_000_000
 
-    /// The first and last seconds RFC 3339 can write, since the epoch:
-    /// 0001-01-01T00:00:00Z and 9999-12-31T23:59:59Z.
     private static let firstSecond: Int128 = Int128(CivilCalendar.firstDay) * 86_400
     private static let lastSecond: Int128 = Int128(CivilCalendar.lastDay) * 86_400 + 86_399
 
@@ -120,7 +115,6 @@ extension Moment {
             + TimeTextWriter.fraction(attoseconds: Int64(attoseconds)) + "Z"
     }
 
-    /// RFC 3339 text read into a moment, or why it is not one.
     package static func parse(rfc3339 text: String) -> Result<Moment, TimeTextFailure> {
         var scanner = TimeTextScanner(text)
         let date: (year: Int, month: Int, day: Int)

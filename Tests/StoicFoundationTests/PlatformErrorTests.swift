@@ -47,8 +47,6 @@ struct PlatformErrorTests {
     }
 }
 
-/// Which platform errors prove that nothing reached the backend (design/22,
-/// Classification): only those that fail before a connection exists.
 @Suite("Never reached the backend")
 struct NeverReachedBackendTests {
     @Test(arguments: [

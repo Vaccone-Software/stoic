@@ -89,7 +89,6 @@ public final class InMemorySecretStore: SecretStore {
         var failures: [SecretStoreError] = []
         var calls = 0
 
-        /// Counts the call, then fails it if a failure is queued or the key is empty.
         mutating func begin(key: String) throws(SecretStoreError) {
             calls += 1
             if !failures.isEmpty { throw failures.removeFirst() }

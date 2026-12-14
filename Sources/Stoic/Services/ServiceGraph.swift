@@ -196,8 +196,6 @@ public struct ServiceGraph: Sendable {
         }
     }
 
-    // MARK: Starting
-
     private func startAll(grace: Duration, registeringStopsIn scope: ScopeState) async throws -> [AnyServiceKey: any Sendable] {
         let byKey = Dictionary(uniqueKeysWithValues: services.map { ($0.key, $0) })
         var started: [AnyServiceKey: any Sendable] = [:]
@@ -217,9 +215,6 @@ public struct ServiceGraph: Sendable {
                         do {
                             return (key, try await ServiceGraph.start(service, visible: visible, grace: grace, graph: label))
                         } catch {
-                            // Cancellation passes through as itself; a start
-                            // cut short by its own timeout is a deadline
-                            // rejection, not a mysterious CancellationError.
                             if containsCancellation(error), Task.isCancelled { throw error }
                             let underlying = containsCancellation(error)
                                 ? Rejection(.deadlineExceeded, label: "\(label).\(key).start")
@@ -234,11 +229,6 @@ public struct ServiceGraph: Sendable {
                 }
             }
             launchReady()
-            // After the first failure the other starts are cancelled, but a
-            // start may complete anyway; it is drained and registered for
-            // its stop like any other, so nothing that started is leaked.
-            // The drain is bounded: a start that will not stop is abandoned
-            // `grace` after its cancellation.
             var firstFailure: (any Error)?
             while true {
                 let next: (AnyServiceKey, any Sendable)?
@@ -256,9 +246,6 @@ public struct ServiceGraph: Sendable {
                 pending.remove(key)
                 running.remove(key)
                 let service = byKey[key]!
-                // Registered as each start completes, so stops run in the
-                // reverse of start completion: a service stops before
-                // everything it needs.
                 scope.register(Finalizer(label: "\(label).\(key).stop", timeout: service.stopTimeout, runsOn: .always) { exit in
                     if let error = await ServiceGraph.stop(service, value, exit: exit, graph: label) { throw error }
                 })
@@ -268,8 +255,6 @@ public struct ServiceGraph: Sendable {
                 if firstFailure == nil { launchReady() }
             }
             if let firstFailure {
-                // A failure caused by the caller's own cancellation is
-                // reported as cancellation, unwrapped.
                 if Task.isCancelled, case ServiceGraphError.startFailed(_, let underlying) = firstFailure, containsCancellation(underlying) {
                     throw CancellationError()
                 }
@@ -279,12 +264,6 @@ public struct ServiceGraph: Sendable {
         return started
     }
 
-    /// Starts one service under its `startTimeout`, which is cooperative. A
-    /// start that has not returned `grace` after it was told to stop — by
-    /// that timeout, or by the graph's cancellation — is abandoned: listed in
-    /// `AbandonedWork` until it ends, reported (`service.start_abandoned`),
-    /// and, if it finishes starting after all, stopped at once, since nothing
-    /// else will.
     private static func start(_ service: Provide, visible: Services, grace: Duration, graph label: String) async throws -> any Sendable {
         let key = service.key
         let startLabel = "\(label).\(key).start"
@@ -292,7 +271,6 @@ public struct ServiceGraph: Sendable {
         let task = Task<Result<any Sendable, any Error>, Never>.stoic {
             do {
                 return .success(try await withTimeout(service.startTimeout, label: startLabel) {
-                    // Starts finish in an order the graph must not depend on.
                     await FaultPoint.hit("service.start")
                     return try await service.start(visible)
                 })
@@ -308,8 +286,6 @@ public struct ServiceGraph: Sendable {
         let ledger = AbandonedWork.ledger
         let id = ledger.admit(label: "service graph \(label) start \(key)")
         let abandonedAt = clock.now
-        // Counted by the graph's scope (and those around it): the start
-        // may still hold what they release.
         _ = ledger.abandon(id, deadline: abandonedAt, clock: clock, watch: AbandonmentWatch.current)
         Ambient.record(Event("service.start_abandoned", level: .error, label: label, fields: [
             .init("service", .string(key.name), privacy: .public),
@@ -336,8 +312,6 @@ public struct ServiceGraph: Sendable {
         case abandoned
     }
 
-    /// Waits for a start until it finishes, or until `grace` has passed since
-    /// it was told to stop: at its `timeout`, or when this task is cancelled.
     private static func awaitStart(
         _ task: Task<Result<any Sendable, any Error>, Never>,
         timeout: Duration,
@@ -354,8 +328,6 @@ public struct ServiceGraph: Sendable {
                 } catch {}
             }
         }
-        // The timers, and whether the wait is over: a cancellation that comes
-        // after it starts no timer that nothing would cancel.
         let timers = Mutex<(tasks: [Task<Void, Never>], over: Bool)>(([], false))
         timers.withLock { $0.tasks.append(abandon(clock.now.advanced(by: timeout.saturatingAdding(grace)))) }
         let result = await withTaskCancellationHandler {
@@ -375,11 +347,6 @@ public struct ServiceGraph: Sendable {
         return result
     }
 
-    /// Stops one service and reports it (`service.stopped`): how long the
-    /// stop took and how it went. A stop that hangs is abandoned by the
-    /// scope that runs it, and reported when it finally returns.
-    ///
-    /// - Returns: The stop's error, if it threw.
     static func stop(_ service: Provide, _ value: any Sendable, exit: Exit, graph label: String) async -> (any Error)? {
         let clock = Ambient.current.clock
         let start = clock.now
@@ -402,8 +369,6 @@ public struct ServiceGraph: Sendable {
         }
     }
 
-    // MARK: Validation
-
     private static func validate(_ services: [Provide]) throws(ServiceGraphError) -> [AnyServiceKey] {
         var byKey: [AnyServiceKey: Provide] = [:]
         for service in services {
@@ -415,8 +380,6 @@ public struct ServiceGraph: Sendable {
                 throw .missing(service: service.key, needs: need)
             }
         }
-        // Depth-first topological sort in declaration order, reporting the
-        // first cycle found as a path.
         enum Mark { case visiting, done }
         var marks: [AnyServiceKey: Mark] = [:]
         var order: [AnyServiceKey] = []

@@ -3,11 +3,6 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// A clock that moves in one jump, the way a suspended process sees the
-/// suspending clock: nothing runs while the time passes (`kill -STOP`, an iOS
-/// app suspended in the background), and every sleeper that came due wakes
-/// afterwards to find the clock already at the end. A `TestClock` cannot show
-/// this: it wakes each sleeper with the clock at that sleeper's deadline.
 final class JumpClock: Clock, Sendable {
     typealias Duration = Swift.Duration
     typealias Instant = TestClock.Instant
@@ -40,7 +35,6 @@ final class JumpClock: Clock, Sendable {
         }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                // nil: asleep; true: due already; false: cancelled first.
                 let wake = state.withLock { state -> Bool? in
                     state.arriving.remove(id)
                     if state.cancelledBeforeSleeping.remove(id) != nil { return false }
@@ -64,8 +58,6 @@ final class JumpClock: Clock, Sendable {
         }
     }
 
-    /// Moves the clock forward by `duration` at once, then wakes every
-    /// sleeper that came due.
     func jump(by duration: Swift.Duration) {
         let due = state.withLock { state -> [CheckedContinuation<Void, any Error>] in
             state.now += duration
@@ -80,9 +72,6 @@ final class JumpClock: Clock, Sendable {
 
 @Suite("Supervisor heartbeat gaps")
 struct HeartbeatGapTests {
-    /// Runs one supervised child with `policy` on a wall `TestClock` and a
-    /// `JumpClock` for liveness. The child records its heartbeat and then
-    /// waits, so only the test beats for it.
     final class Rig: Sendable {
         let wall = TestClock()
         let liveness = JumpClock()
@@ -112,7 +101,6 @@ struct HeartbeatGapTests {
             }
         }
 
-        /// Waits until the heartbeat monitor is asleep on the liveness clock.
         func monitorAsleep() async -> Bool {
             await eventually { liveness.sleeperCount == 1 }
         }
@@ -122,10 +110,6 @@ struct HeartbeatGapTests {
         var hung: Bool { events.names.contains("supervisor.child_hung") }
     }
 
-    /// The process is suspended for twelve intervals while the child is
-    /// healthy. On resume every overdue check would come due at once, back to
-    /// back, before the child could run: counted as misses, they would declare
-    /// it hung. A gap is not evidence, and the child gets a full interval.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/09", "the process is suspended for longer than an interval"))
     func aSuspendedProcessDoesNotHangAHealthyChild() async {
         let rig = Rig(.init(interval: .seconds(5), misses: 3, grace: .zero))
@@ -135,12 +119,10 @@ struct HeartbeatGapTests {
         rig.beat()
 
         rig.liveness.jump(by: .seconds(60))
-        // Asleep again: on the next check, or (when hung) in a restarted child.
         #expect(await rig.monitorAsleep())
         #expect(rig.starts.value == 1, "a healthy child was restarted after a suspension")
         #expect(!rig.hung)
 
-        // After the gap, the child that beats every interval is left alone…
         for _ in 0..<4 {
             rig.beat()
             rig.liveness.jump(by: .seconds(5))
@@ -149,7 +131,6 @@ struct HeartbeatGapTests {
         #expect(rig.starts.value == 1)
         #expect(!rig.hung)
 
-        // …and one that stops beating is hung after `misses` intervals.
         for _ in 0..<2 {
             rig.liveness.jump(by: .seconds(5))
             #expect(await rig.monitorAsleep())
@@ -162,27 +143,22 @@ struct HeartbeatGapTests {
         await run.value
     }
 
-    /// A monitor woken late by less than an interval is judged on time, and
-    /// its next check stays on the fixed instant: its own scheduling delays
-    /// neither stretch the wait nor accumulate.
     @Test(.timeLimit(.minutes(1))) func aSlightlyLateCheckKeepsItsFixedInstants() async {
         let rig = Rig(.init(interval: .seconds(5), misses: 2, grace: .zero))
         let run = rig.run()
         #expect(await eventually { rig.starts.value == 1 })
         #expect(await rig.monitorAsleep())
 
-        rig.liveness.jump(by: .seconds(7))   // the check due at 5 runs 2 s late: one miss
+        rig.liveness.jump(by: .seconds(7))
         #expect(await rig.monitorAsleep())
         #expect(rig.starts.value == 1)
-        rig.liveness.jump(by: .seconds(3))   // the next is due at 10, not 12: the second miss
+        rig.liveness.jump(by: .seconds(3))
         #expect(await eventually { rig.starts.value == 2 })
         #expect(rig.hung)
         run.cancel()
         await run.value
     }
 
-    /// Suspended during the grace period: the grace still ends, and the
-    /// child still gets a full interval after the resume.
     @Test(.timeLimit(.minutes(1))) func aSuspensionDuringTheGracePeriodIsAGapToo() async {
         let rig = Rig(.init(interval: .seconds(5), misses: 1, grace: .seconds(10)))
         let run = rig.run()

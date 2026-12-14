@@ -79,16 +79,13 @@ extension SettingsStore {
         }
         let task = Task.stoic { [weak self] in
             for await _ in notices {
-                // Trailing edge: wait until `debounce` has passed since the
-                // latest change, however many arrive while waiting. One sleeper
-                // at a time, so a burst costs one timer.
                 while let latest = changes.latest {
                     let due = latest.advanced(by: debounce)
                     if clock.now < due {
                         do {
                             try await clock.sleep(until: due, tolerance: nil)
                         } catch {
-                            return   // cancelled: the watch was stopped
+                            return
                         }
                         continue
                     }
@@ -101,7 +98,6 @@ extension SettingsStore {
         return SettingsWatch(fileWatch: fileWatch, notices: signal, task: task)
     }
 
-    /// The reload a watch starts: a failure has nobody to throw to.
     func reloadForWatch() {
         do throws(StoreError) {
             try reload()
@@ -111,20 +107,15 @@ extension SettingsStore {
     }
 }
 
-/// When the file was last reported changed, and whether a reload is owed.
 private final class LatestChange: Sendable {
     private let instant = Mutex<AnyClock.Instant?>(nil)
 
-    /// A change was reported at `now`.
     func record(at now: AnyClock.Instant) {
         instant.withLock { $0 = now }
     }
 
-    /// The time of the latest change not yet reloaded for.
     var latest: AnyClock.Instant? { instant.withLock { $0 } }
 
-    /// Takes the reload owed for the change at `latest`, unless a newer change
-    /// has arrived since, which owes its own, later.
     func settle(_ latest: AnyClock.Instant) -> Bool {
         instant.withLock { current in
             guard current == latest else { return false }

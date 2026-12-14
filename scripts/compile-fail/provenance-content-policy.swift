@@ -1,7 +1,4 @@
 // expect-error: type 'ByDevice' does not conform to protocol 'PermissionPolicy'
-//
-// A policy's principals carry principal evidence: one that would decide on
-// content evidence does not conform (design/28).
 import Stoic
 
 struct Attested: ContentEvidence {

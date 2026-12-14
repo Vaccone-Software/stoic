@@ -2,8 +2,6 @@
 import StoicTesting
 import Testing
 
-/// `Urgency`: who is waiting, said by code or inferred from the task's base
-/// priority (design/22, Urgency).
 @Suite("Urgency")
 struct UrgencyTests {
     @Test func theCasesAreOrderedLeastUrgentFirst() {
@@ -66,8 +64,6 @@ struct UrgencyTests {
     }
 
     @Test func anEscalatedTaskKeepsTheUrgencyOfItsBasePriority() async {
-        // A prefetch that a person later awaits is escalated; its policy
-        // must not change under it.
         let (gate, opened) = AsyncStream.makeStream(of: Void.self)
         let task = Task.detached(priority: .background) { () -> (Urgency, TaskPriority) in
             for await _ in gate { break }

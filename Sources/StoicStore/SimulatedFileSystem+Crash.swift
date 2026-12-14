@@ -1,14 +1,11 @@
 internal import Synchronization
 
 extension SimulatedFileSystem {
-    /// Enumerates the crash images of one frozen state. See
-    /// ``SimulatedFileSystem/crashImages(afterOperation:samples:seed:)``.
     struct Explorer {
         let state: State
         let samples: Int
         let seed: UInt64
 
-        /// One way a single file's pending operations can reach the disk.
         struct DataChoice {
             let content: [UInt8]
             let label: String
@@ -51,7 +48,6 @@ extension SimulatedFileSystem {
                 })
             }
 
-            // Level A: every directory subset, with all pending data kept or none.
             for mask in dirMasks {
                 for keep in [false, true] {
                     let picks = uniform(keep)
@@ -59,8 +55,6 @@ extension SimulatedFileSystem {
                 }
             }
 
-            // Level B: each file's every outcome, the others at an extreme, the
-            // directory entries all kept or all lost.
             let extremes = [Array(repeating: false, count: dirOps.count), Array(repeating: true, count: dirOps.count)]
             for ino in pendingInodes {
                 for choice in choices[ino]! {
@@ -74,7 +68,6 @@ extension SimulatedFileSystem {
                 }
             }
 
-            // Level C: random combinations.
             var random = SplitMix(seed: seed ^ UInt64(truncatingIfNeeded: operationCount) &* 0x9E37_79B9_7F4A_7C15)
             for _ in 0..<samples {
                 let mask = dirOps.map { _ in random.next() & 1 == 1 }
@@ -88,16 +81,11 @@ extension SimulatedFileSystem {
             return images
         }
 
-        /// What makes two images the same: their files and their directories.
         struct Image: Hashable {
             let files: [String: [UInt8]]
             let directories: Set<String>
         }
 
-        /// The files visible after applying the chosen directory operations
-        /// to the durable names and the chosen contents to each file, with
-        /// each file's permission bits, and the directories that survive. A
-        /// file or directory inside a directory that did not survive is gone.
         func resolve(dirMask: [Bool], picks: [Int: DataChoice]) -> (files: [String: [UInt8]], modes: [String: UInt16], directories: Set<String>) {
             var names = state.durableNames
             var directories = state.durableDirectories
@@ -115,8 +103,6 @@ extension SimulatedFileSystem {
             return (files, modes, directories)
         }
 
-        /// Every directory-operation subset when there are few operations;
-        /// the prefixes, none and all when there are many.
         static func masks(count: Int, seed: UInt64) -> [[Bool]] {
             if count == 0 { return [[]] }
             if count <= 6 {
@@ -125,9 +111,6 @@ extension SimulatedFileSystem {
             return (0...count).map { kept in (0..<count).map { $0 < kept } }
         }
 
-        /// How one file's pending operations can have reached the disk: any
-        /// prefix of them, any subset (when there are few), and each write
-        /// torn partway. The first choice is "none", the last is "all".
         func dataChoices(for inode: Int) -> [DataChoice] {
             let node = state.inodes[inode]!
             let pending = node.pending
@@ -137,7 +120,6 @@ extension SimulatedFileSystem {
                 if seenContent.insert(content).inserted { choices.append(DataChoice(content: content, label: label)) }
             }
 
-            // Prefixes, and each write torn after the prefix before it.
             var prefix = node.durable
             add(prefix, "none of \(pending.count) pending ops")
             for (index, operation) in pending.enumerated() {
@@ -146,10 +128,6 @@ extension SimulatedFileSystem {
                         let torn = Pending.write(offset: offset, bytes: Array(bytes[..<cut]))
                         add(torn.applied(to: prefix), "first \(index) ops, op \(index) torn after \(cut) of \(bytes.count) bytes")
                     }
-                    // The page cache writes a write's pages back in any order,
-                    // so a crash may keep a later page of it and not an
-                    // earlier one: the file may or may not have grown to
-                    // cover the pages that are missing.
                     for (pages, kept) in Self.pageSubsets(offset: offset, count: bytes.count) {
                         var content = prefix
                         for range in kept {
@@ -166,7 +144,6 @@ extension SimulatedFileSystem {
                 add(prefix, index == pending.count - 1 ? "all \(pending.count) ops" : "first \(index + 1) of \(pending.count) ops")
             }
 
-            // Arbitrary subsets, applied in order: the reordering a drive may do.
             if pending.count > 1, pending.count <= 5 {
                 for bits in 1..<((1 << pending.count) - 1) {
                     var content = node.durable
@@ -179,7 +156,6 @@ extension SimulatedFileSystem {
                 }
             }
 
-            // "All" must stay last for the uniform extremes.
             let everything = pending.reduce(node.durable) { $1.applied(to: $0) }
             choices.removeAll { $0.content == everything }
             choices.append(DataChoice(content: everything, label: "all \(pending.count) ops"))
@@ -188,11 +164,6 @@ extension SimulatedFileSystem {
 
         static let pageSize = 4096
 
-        /// The ways some of the pages a write of `count` bytes at `offset`
-        /// touches can reach the disk without the others: every proper subset
-        /// when it touches up to four pages, and beyond that each page alone
-        /// missing and each page alone kept. Each is the pages kept (numbered
-        /// from 0) and their byte ranges within the write.
         static func pageSubsets(offset: Int, count: Int) -> [(pages: [Int], ranges: [Range<Int>])] {
             guard count > 0 else { return [] }
             var ranges: [Range<Int>] = []
@@ -216,8 +187,6 @@ extension SimulatedFileSystem {
             return subsets.map { kept in (kept, kept.map { ranges[$0] }) }
         }
 
-        /// The lengths a write of `length` bytes can be cut to: every byte for
-        /// short writes, boundaries (sector, power of two, one short) for long.
         static func tearPoints(_ length: Int) -> [Int] {
             guard length > 1 else { return [] }
             if length <= 96 { return Array(1..<length) }
@@ -236,8 +205,6 @@ extension SimulatedFileSystem {
         }
     }
 
-    /// A small deterministic generator, so a seed names the same crash images
-    /// on every run and every platform.
     struct SplitMix {
         var state: UInt64
 
@@ -252,7 +219,6 @@ extension SimulatedFileSystem {
         }
     }
 
-    /// A file system holding exactly `files` and `directories`, all of it durable.
     convenience init(restoring files: [String: [UInt8]], modes: [String: UInt16] = [:], directories: Set<String>, like other: State) {
         self.init(capacity: other.capacity, recordsHistory: other.recordsHistory)
         restore(files, modes: modes, links: other.links, directories: directories)

@@ -44,8 +44,6 @@ public enum Urgency: Sendable, Hashable, Comparable, CustomStringConvertible {
         stored ?? inferred(from: Task.basePriority)
     }
 
-    /// The urgency a base priority implies; `nil`, outside any task, is the
-    /// default priority's.
     static func inferred(from priority: TaskPriority?) -> Urgency {
         guard let priority else { return .userInitiated }
         if priority <= .background { return .background }

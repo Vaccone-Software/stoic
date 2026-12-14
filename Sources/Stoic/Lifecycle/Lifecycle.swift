@@ -144,8 +144,6 @@ public enum LifecycleTimeout<Event: Hashable & Sendable>: Sendable, Hashable {
         }
     }
 
-    /// The reason a timed entry gives: `after 604800 s`, or
-    /// `at 2027-03-14T22:00:00Z`.
     var reason: String {
         switch self {
         case .after(let duration, _): "after \(Self.seconds(duration)) s"
@@ -153,11 +151,9 @@ public enum LifecycleTimeout<Event: Hashable & Sendable>: Sendable, Hashable {
         }
     }
 
-    /// `duration` in seconds, as a decimal with no trailing zeros.
     static func seconds(_ duration: Duration) -> String {
         let (seconds, attoseconds) = duration.components
         guard attoseconds != 0 else { return String(seconds) }
-        // A negative duration has negative attoseconds: write its magnitude.
         let negative = seconds < 0 || attoseconds < 0
         let whole = seconds.magnitude
         var fraction = String(attoseconds.magnitude)

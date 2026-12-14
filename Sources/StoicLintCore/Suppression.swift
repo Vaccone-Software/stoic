@@ -1,21 +1,11 @@
 #if STOIC_LINT
 import SwiftSyntax
 
-/// A `// stoic:allow(<rule>): <reason>` comment.
-///
-/// Every escape hatch in Stoic's rules is the same one: say which rule you
-/// are stepping around and why. The reason is not decoration. A comment
-/// without one does not suppress anything and is itself a finding
-/// (`stoic.allow-without-reason`), so "allow" can never be typed as a reflex.
 struct Allow {
-    /// Rule names with the `stoic.` prefix dropped, as written.
     var rules: [String]
     var reason: String?
     var line: Int
     var column: Int
-    /// True when the comment is alone on its line, which is what lets it
-    /// speak for the line below. A trailing comment speaks for its own line
-    /// only; otherwise it would silently cover whatever happens to follow.
     var standalone: Bool
 
     var hasReason: Bool { reason != nil }
@@ -24,9 +14,6 @@ struct Allow {
         hasReason && rules.contains(rule.shortName)
     }
 
-    /// Parses the text of one comment. Returns nil when it is not an allow
-    /// comment at all. Only a comment that _starts_ with the marker counts,
-    /// so documentation that mentions the syntax is left alone.
     init?(commentText: String, line: Int, column: Int, standalone: Bool) {
         var text = Substring(commentText)
         while let first = text.first, first == "/" || first == "*" || first == "!" { text = text.dropFirst() }
@@ -61,7 +48,6 @@ struct Allow {
     }
 }
 
-/// Every allow comment in a file, indexed by line.
 struct AllowTable {
     private(set) var all: [Allow] = []
     private var byLine: [Int: [Allow]] = [:]
@@ -71,12 +57,6 @@ struct AllowTable {
         byLine[allow.line, default: []].append(allow)
     }
 
-    /// Whether a finding of `rule` is justified, given the lines it is
-    /// anchored to: the line it sits on, and the line its statement or
-    /// declaration starts on (a justification written above a declaration
-    /// should cover a clause three lines down it). On each such line a
-    /// comment counts when it shares the line or stands alone on the line
-    /// above.
     func permits(_ rule: RuleID, anchoredAt lines: [Int]) -> Bool {
         guard rule != .allowWithoutReason else { return false }
         for line in lines {
@@ -87,8 +67,6 @@ struct AllowTable {
     }
 }
 
-/// Finds the allow comments in a syntax tree by walking its trivia, so a
-/// string literal that happens to contain the marker is not mistaken for one.
 final class AllowCollector: SyntaxVisitor {
     private let converter: SourceLocationConverter
     private let lines: [String]

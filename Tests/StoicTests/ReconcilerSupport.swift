@@ -6,8 +6,6 @@ import Testing
 typealias Side = SimulatedSide<String, Int>
 typealias SideSync = SimulatedReconciliation<String, Int>
 
-/// "The person at this device confirmed": the evidence an app with no
-/// accounts declares for a confirmation (design/30, amendment 1).
 struct PersonAtDevice: PrincipalEvidence {
     struct Mint { fileprivate init() {} }
     static let proves = "the person at this device confirmed"
@@ -19,8 +17,6 @@ struct PersonAtDevice: PrincipalEvidence {
 
 let ana = PersonAtDevice.verified("ana@kindora.example")
 
-/// A policy for tests: small backoffs, so the loop's waits are a few seconds
-/// of virtual time.
 func quickPolicy(_ change: (inout ReconcilePolicy) -> Void = { _ in }) -> ReconcilePolicy {
     var policy = ReconcilePolicy()
     policy.keyBackoff = .exponential(base: .seconds(1)).capped(at: .seconds(8)).unjittered()
@@ -29,7 +25,6 @@ func quickPolicy(_ change: (inout ReconcilePolicy) -> Void = { _ in }) -> Reconc
     return policy
 }
 
-/// `body` on a fresh test clock and ambient, with the events recorded.
 func onReconcilerTime<R: Sendable>(
     _ body: (TestClock, RecordingInstrumentation) async throws -> R
 ) async throws -> R {
@@ -40,12 +35,10 @@ func onReconcilerTime<R: Sendable>(
     }
 }
 
-/// `count` keys, `k0000` on, each with its index as its value.
 func entries(_ count: Int, offset: Int = 0, value: (Int) -> Int = { $0 }) -> [String: Int] {
     Dictionary(uniqueKeysWithValues: (0..<count).map { (key($0 + offset), value($0 + offset)) })
 }
 
-/// `k0042`: keys that sort as their numbers do.
 func key(_ index: Int) -> String {
     let digits = String(index)
     return "k" + String(repeating: "0", count: max(0, 4 - digits.count)) + digits
@@ -55,8 +48,6 @@ extension RecordingInstrumentation {
     func count(_ name: EventName) -> Int { events(named: name).count }
 }
 
-/// A reconciliation whose reads and correction a test writes as closures, on
-/// the remote backend `test.scripted`.
 struct ScriptedReconciliation: Reconciliation {
     static let name = "test.scripted"
     static let readsTruth = Backend.remote("test.scripted", capacity: 8).readOnly("truth")
@@ -74,8 +65,6 @@ struct ScriptedReconciliation: Reconciliation {
     func nextChange() async -> Moment? { await next() }
 }
 
-/// Over two simulated sides, through `ScriptedReconciliation`'s keyed
-/// correction, with `apply` seeing each attempt first.
 func scripted(
     truth: Side, derived: Side,
     seeing: @escaping @Sendable (Correction<String, Int, Int>, Attempt) async throws -> Void = { _, _ in },
@@ -94,16 +83,12 @@ func scripted(
         next: next)
 }
 
-/// A transient failure that a declared operation retries.
 struct Flaky: Error, Retryable {
     var retryDecision: RetryDecision { .retry }
 }
 
 struct CorrectionBug: Defect {}
 
-/// `body` as a deterministic simulation with no fault points perturbing it:
-/// virtual time moves only when everything is asleep, so attempt timers,
-/// backoffs and slow sides take exactly the time they say.
 func simulated<R: Sendable>(
     seed: UInt64 = 0, sourceLocation: SourceLocation = #_sourceLocation,
     _ body: @escaping @Sendable (TestClock, RecordingInstrumentation) async throws -> R
@@ -113,15 +98,12 @@ func simulated<R: Sendable>(
     }.value
 }
 
-/// Holds a task for an interceptor to cancel: a crash at a chosen call.
 final class TaskHandle: Sendable {
     private let task = Mutex<Task<ReconcilePassReport<String>, any Error>?>(nil)
     func set(_ value: Task<ReconcilePassReport<String>, any Error>) { task.withLock { $0 = value } }
     func cancel() { task.withLock { $0 }?.cancel() }
 }
 
-/// A reconciliation on the local backend `test.local`: one attempt per call,
-/// and no attempt timer but the deadline.
 struct LocalReconciliation: Reconciliation {
     static let name = "test.local"
     static let readsTruth = Backend.local("test.local").readOnly("truth")
@@ -142,15 +124,12 @@ struct LocalReconciliation: Reconciliation {
 }
 
 extension SimulatedSide {
-    /// Every write takes `duration` on the ambient clock before it applies;
-    /// reads are as fast as ever. A write cancelled meanwhile does not apply.
     func slowWrites(by duration: Duration) {
         intercept { call in
             guard case .write = call else { return }
             do {
                 try await Ambient.sleep(for: duration)
             } catch {
-                // Cancelled: the write's own cancellation check refuses it.
                 return
             }
         }

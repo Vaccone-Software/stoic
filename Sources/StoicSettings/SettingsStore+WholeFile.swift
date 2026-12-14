@@ -4,7 +4,6 @@ public import StoicSchema
 public import StoicStore
 internal import Synchronization
 
-/// Why ``SettingsStore/replaceUnusableFile(with:keepingCopyAt:)`` did not replace the file.
 extension SettingsStore {
     public enum ReplaceError: Error, Sendable, CustomStringConvertible {
         /// The store is app-owned. Its unusable files are quarantined at open, and
@@ -52,8 +51,6 @@ extension SettingsStore {
             }
         }
     }
-
-    // MARK: Materializing
 
     /// Writes the settings file if there is none: the sparse form of the
     /// current value (the defaults, on a first launch) with the file header. If
@@ -106,7 +103,6 @@ extension SettingsStore {
         return try writing.withLock { _ throws(UpdateError) -> Bool in try materializeLocked() }
     }
 
-    /// The writing of the file, under `writing` and the lock.
     private func materializeLocked() throws(UpdateError) -> Bool {
         let present: Bool
         do throws(StoreError) {
@@ -115,7 +111,6 @@ extension SettingsStore {
             throw .storage(error)
         }
         if present { return false }
-        // What is held may be older than a deletion made since: adopt that first, as an update does.
         let state = format == .handEdited ? refresh() : current.withLock { $0 }
         let written: Written
         do throws(StoreError) {
@@ -137,8 +132,6 @@ extension SettingsStore {
         Ambient.record(Event("settings.materialized", level: .info, label: path))
         return true
     }
-
-    // MARK: Replacing an unusable file
 
     /// Replaces a hand-edited file that cannot be read with `value`, after
     /// copying what the person wrote to a file of its own. For "reset the
@@ -237,7 +230,6 @@ extension SettingsStore {
         }
     }
 
-    /// The replacement, under `writing` and the lock.
     private func replaceLocked(with value: Value, keepingCopyAt copy: String?, source: String?) throws(ReplaceError) -> String {
         let state = refresh()
         guard state.problem != nil else { throw .fileIsUsable }
@@ -270,8 +262,6 @@ extension SettingsStore {
         return copyPath
     }
 
-    /// Copies the file's bytes to `requested` (or the next free `<path>.broken-N`),
-    /// and checks the copy: the step before anything is replaced.
     private func copyBrokenFile(to requested: String?) throws(ReplaceError) -> String {
         let contents: AtomicFile.Contents?
         do throws(StoreError) {
@@ -279,7 +269,6 @@ extension SettingsStore {
         } catch {
             throw .copyFailed(error)
         }
-        // Gone since the lock was taken (an editor does not take it): nothing left to keep.
         guard let bytes = contents?.bytes else { throw .fileIsUsable }
         let target: String
         do throws(StoreError) {
@@ -311,7 +300,6 @@ extension SettingsStore {
         return target
     }
 
-    /// `<path>.broken-N` with N one more than the highest beside the file.
     private func nextBrokenPath() throws(StoreError) -> String {
         let slash = path.lastIndex(of: "/")
         let directory = slash.map { $0 == path.startIndex ? "/" : String(path[..<$0]) } ?? "."

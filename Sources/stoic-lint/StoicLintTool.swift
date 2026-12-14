@@ -2,13 +2,6 @@
 import Foundation
 import StoicLintCore
 
-/// The command line around the rules.
-///
-/// All judgment lives in `StoicLintCore`; this reads files, writes the
-/// report and picks the exit code: 0 clean, 1 findings that fail the build,
-/// 2 a problem running at all (bad arguments, unreadable file). Keeping
-/// "your code is wrong" apart from "the tool could not run" lets a script
-/// treat them differently.
 @main
 enum StoicLintTool {
     static func main() {
@@ -35,8 +28,6 @@ enum StoicLintTool {
         }
     }
 
-    // MARK: Modes
-
     private static func lint(_ invocation: Invocation) throws -> Int32 {
         let files = try sources(from: invocation.inputs)
 
@@ -60,9 +51,6 @@ enum StoicLintTool {
         let outcome = Linter().lint(files, baseline: baseline, baselineRoot: baselineRoot, baselinePath: baselinePath)
         print(outcome.report(), terminator: "")
 
-        // The stamp exists to tell the build system "this ran and passed".
-        // A failing run leaves it absent so the next build runs the tool
-        // again instead of trusting an old pass.
         if outcome.exitCode == 0, let stamp = invocation.outputPath {
             try writeStamp(at: absolutePath(stamp), summary: outcome.summary)
         }
@@ -85,10 +73,6 @@ enum StoicLintTool {
             "stoic-lint: recorded \(findings.count) finding(s) and \(suppressed.count) suppression(s) from \(files.count) file(s) in \(absolute)")
     }
 
-    // MARK: Files
-
-    /// The Swift files named by `inputs`, directories expanded, in a stable
-    /// order. Hidden directories (`.build`, `.git`) are skipped.
     private static func sources(from inputs: [String]) throws -> [SourceInput] {
         var paths: [String] = []
         for input in inputs {
@@ -111,10 +95,6 @@ enum StoicLintTool {
         }
     }
 
-    /// Paths are built by joining strings, not by asking the file system to
-    /// enumerate URLs: the enumerator canonicalizes (`/tmp` becomes
-    /// `/private/tmp`), and a path that no longer starts with the directory it
-    /// was found under cannot be made relative to a baseline.
     private static func swiftFiles(under directory: String) -> [String] {
         guard let subpaths = try? FileManager.default.subpathsOfDirectory(atPath: directory) else { return [] }
         return subpaths
@@ -129,9 +109,6 @@ enum StoicLintTool {
         }
     }
 
-    /// Absolute with `.` and `..` resolved, but with symlinks left alone: diagnostics
-    /// must name files the way the build system does, and baseline paths are
-    /// relative to a directory reached the same way.
     private static func absolutePath(_ path: String) -> String {
         URL(fileURLWithPath: path).standardized.path
     }
@@ -155,9 +132,6 @@ private struct ToolError: Error, CustomStringConvertible {
 
 import Foundation
 
-/// Without the `Lint` trait the tool does not exist, but SwiftPM still builds
-/// every target of a package, so this stub keeps `swift build` working and
-/// says how to get the real tool.
 @main
 enum StoicLintTool {
     static func main() {

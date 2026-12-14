@@ -7,14 +7,11 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// Failure-mode rows of design/23 about a partial file that Stoic did not
-/// write, which the caller vouches for.
 @Suite("Adopting a partial file", .timeLimit(.minutes(1)))
 struct AdoptionTests {
     static let route = HTTPRequest.get("/model.bin")
     static let foreign = "/models/earlier-build/model.bin"
 
-    /// A file an earlier program left, durable, with no record beside it.
     static func seed(_ disk: SimulatedFileSystem, _ path: String, _ bytes: [UInt8]) throws {
         try disk.createDirectory(String(path[..<path.lastIndex(of: "/")!]))
         let file = try disk.open(path, mode: .readWriteCreate)
@@ -58,7 +55,6 @@ struct AdoptionTests {
         try await withHarness { h in
             let data = fileBytes(10_000)
             try Self.seed(h.disk, Self.foreign, Array(data[..<4_000]))
-            // The server's file is another version now: it answers the whole of it.
             h.transport.on(Self.route, respond: [.serving(Resource(data, etag: "\"v2\""), chunkSize: 500)])
             let stale = try download(data, digest: false).adoptingUnrecordedPartial(at: Self.foreign, validator: .etag("\"v1\""))
             let result = try await h.downloader.download(stale)
@@ -72,7 +68,6 @@ struct AdoptionTests {
     func anAdoptedFileThatIsNotAPrefixFailsItsDigestAndIsFetchedAgain() async throws {
         try await withHarness { h in
             let data = fileBytes(10_000)
-            // The caller was wrong: these bytes are another file's.
             try Self.seed(h.disk, Self.foreign, Array(fileBytes(4_000, seed: 99)))
             h.transport.on(Self.route, respond: [.serving(Resource(data, etag: "\"v1\""), chunkSize: 500)])
             let result = try await h.downloader.download(try download(data).adoptingUnrecordedPartial(at: Self.foreign))
@@ -159,7 +154,6 @@ struct AdoptionTests {
         try await withHarness { h in
             let data = fileBytes(10_000)
             try Self.seed(h.disk, Self.foreign, Array(data[..<4_000]))
-            // What a crash between writing the record and moving the file leaves, or an old run's debris.
             try h.disk.createDirectory("/models")
             let orphan = Array("stoic-download 1\nidentity x\nsynced 9\ntotal none\nvalidator none".utf8)
             try AtomicFile(fileSystem: h.disk, options: .init(envelope: true)).write(orphan, to: recordPath)

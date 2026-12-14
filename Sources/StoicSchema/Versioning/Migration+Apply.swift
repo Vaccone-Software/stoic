@@ -1,15 +1,10 @@
 internal import StoicJSON
 
 extension Migration {
-    /// Applies the step to a document, edit by edit.
     func apply(to document: inout JSONValue) throws(MigrationFailure) {
         for operation in operations { try operation.apply(to: &document) }
     }
 
-    /// What undoes this step, as operations to apply in order, or `nil` if
-    /// some operation has no inverse. Used by the chain check to turn a
-    /// generated current document into one that could have been written by
-    /// the older release.
     func inverted() -> (operations: [Operation], gaps: [String])? {
         var inverse: [Operation] = []
         var gaps: [String] = []
@@ -25,11 +20,8 @@ extension Migration {
 }
 
 extension Migration.Operation {
-    /// What undoes an operation.
     enum Inverse {
         case operation(Migration.Operation)
-        /// Nothing needs undoing, or nothing can be: the new document is
-        /// also a possible old document. The reason is for the report.
         case noEffect(String)
         case notInvertible
     }
@@ -47,7 +39,6 @@ extension Migration.Operation {
             guard let example else { return .noEffect("`\(path)` was deleted and no example of its old value was given") }
             return .operation(.setIfAbsent(path, example))
         case .setIfAbsent(let path, _), .pinDefault(let path, _):
-            // The old document may simply not have had the field.
             return .operation(.delete(path))
         case .mapEnum(let path, let mapping):
             var reverse: [String: String] = [:]
@@ -91,7 +82,6 @@ extension Migration.Operation {
     }
 }
 
-/// Edits of a JSON object addressed by a path of keys.
 enum PathEdit {
     static func split(_ path: String) -> [String] {
         path.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
@@ -104,9 +94,6 @@ enum PathEdit {
         return value(at: keys.dropFirst(), in: child)
     }
 
-    /// Calls `body` on the object that holds the last key of `keys`'s
-    /// parent path, creating objects on the way if `create`. Returns whether
-    /// it found the object.
     @discardableResult
     static func withParent(
         of keys: ArraySlice<String>,
@@ -140,7 +127,6 @@ enum PathEdit {
     static func remove(_ keys: ArraySlice<String>, from object: inout JSONObject, pruning: Bool = false) {
         // stoic:allow(discarded-try): without `create`, nothing is created, so nothing can fail
         _ = try? withParent(of: keys, in: &object, create: false) { parent, key in parent[key] = nil }
-        // A move out of `a.b` should not leave `a` behind as an empty husk.
         if pruning, keys.count > 1, case .object(let parent)? = value(at: keys.dropLast(), in: object), parent.isEmpty {
             remove(keys.dropLast(), from: &object, pruning: true)
         }
@@ -158,7 +144,6 @@ enum PathEdit {
         }
     }
 
-    /// Renames a key without moving it: members keep their order.
     static func rename(_ path: String, to name: String, in object: inout JSONObject) throws(MigrationFailure) {
         let keys = split(path)
         try withParent(of: keys[...], in: &object, create: false) { (parent: inout JSONObject, key: String) throws(MigrationFailure) in

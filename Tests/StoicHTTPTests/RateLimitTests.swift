@@ -4,14 +4,12 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// The client-side token bucket, per host, on the ambient clock.
 @Suite("HTTP rate limit")
 struct HTTPRateLimitTests {
     private static let twoPerSecond = HTTPRateLimit(rate: 2, per: .seconds(1))
 
     private func waiters(_ rig: Rig) -> Int { rig.api.rateLimiter(forHost: "api.example.com")?.waiterCount ?? 0 }
 
-    // Row: a host's rate limit is spent.
     @Test(.failureMode("design/19", "a host's rate limit is spent"))
     func aRequestOverTheBurstWaitsForItsPermit() async throws {
         try await withRig(.testing(rateLimit: Self.twoPerSecond)) { (rig) async throws in
@@ -59,7 +57,7 @@ struct HTTPRateLimitTests {
             rig.transport.on(.get("/a"), respond: [.status(503), .status(200)])
             let task = rig.start(.get("/a"))
             await rig.waitForBackoff(1)
-            await rig.clock.advance(by: .seconds(1))   // the backoff ends; the retry needs a permit
+            await rig.clock.advance(by: .seconds(1))
             await eventually { waiters(rig) == 1 }
             #expect(rig.transport.requestCount == 1)
             await rig.clock.advance(by: .seconds(4))
@@ -69,7 +67,6 @@ struct HTTPRateLimitTests {
         }
     }
 
-    // Row: a request would wait longer than its deadline or the queue allows.
     @Test(.failureMode("design/19", "a request would wait longer than its deadline or the queue allows"))
     func aWaitThatOutlastsTheDeadlineOrFillsTheQueueIsARejectionAtOnce() async throws {
         let limit = HTTPRateLimit(rate: 1, per: .seconds(10), queueLimit: 1)
@@ -77,7 +74,6 @@ struct HTTPRateLimitTests {
             rig.transport.on(.get("/a"), respond: [], then: .status(200))
             _ = try await rig.start(.get("/a")).value
 
-            // The permit is 10 s away; the caller has 3.
             let api = rig.api
             let hurried = Task { try await withTimeout(.seconds(3)) { try await api.send(.get("/a?hurried")) } }
             let hurriedError = try #require(await rig.failure(of: hurried) as? HTTPError)
@@ -86,7 +82,6 @@ struct HTTPRateLimitTests {
             #expect(rejection.retryAfter == .seconds(10))
             #expect(hurriedError.attempts == 0, "it never reached the transport")
 
-            // One may wait; the next is over the queue.
             let waiting = rig.start(.get("/a?waiting"))
             await eventually { waiters(rig) == 1 }
             let overflow = try #require(await rig.httpError(of: rig.start(.get("/a?overflow"))))
@@ -98,7 +93,6 @@ struct HTTPRateLimitTests {
         }
     }
 
-    // Row: a caller waiting for a rate-limit permit is cancelled.
     @Test(.failureMode("design/19", "a caller waiting for a rate-limit permit is cancelled"))
     func aCancelledWaiterLeavesWithoutTakingAPermit() async throws {
         let limit = HTTPRateLimit(rate: 1, per: .seconds(1))
@@ -112,7 +106,6 @@ struct HTTPRateLimitTests {
             #expect(waiters(rig) == 0)
             #expect(rig.transport.requestCount == 1)
 
-            // The permit it never took goes to the next caller.
             let next = rig.start(.get("/a?next"))
             await eventually { waiters(rig) == 1 }
             await rig.clock.advance(by: .seconds(1))

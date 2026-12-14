@@ -3,8 +3,6 @@ import SwiftDiagnostics
 import SwiftSyntax
 import SwiftSyntaxMacros
 
-/// The attributes that `@Schema` reads. Each expands to nothing; what they
-/// add is a check that they are used where `@Schema` will see them.
 protocol MarkerMacro: PeerMacro {
     static var kind: MarkerKind { get }
 }

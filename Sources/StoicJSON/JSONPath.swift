@@ -51,8 +51,6 @@ public struct JSONPath: Sendable, Hashable, RandomAccessCollection, ExpressibleB
     /// The path of the document root.
     public static var root: JSONPath { JSONPath() }
 
-    // MARK: Collection
-
     public var startIndex: Int { 0 }
     public var endIndex: Int { components.count }
     public subscript(position: Int) -> Component { components[position] }
@@ -71,8 +69,6 @@ public struct JSONPath: Sendable, Hashable, RandomAccessCollection, ExpressibleB
     public var parent: JSONPath? {
         isEmpty ? nil : JSONPath(Array(components.dropLast()))
     }
-
-    // MARK: Rendering
 
     /// `$.a.b[3]`. Keys that are not identifiers (ASCII letters, digits,
     /// `_` and `$`, not starting with a digit) are written `["a b"]`, with
@@ -149,9 +145,6 @@ public struct JSONPath: Sendable, Hashable, RandomAccessCollection, ExpressibleB
         guard pointer.utf8.first == UInt8(ascii: "/") else { return nil }
         var components: [Component] = []
         var current = root
-        // Split on scalars, not Characters: a token that begins with a
-        // combining mark would otherwise fuse with the `/` before it into one
-        // Character, and the two tokens would be read as one.
         let tokens = pointer.unicodeScalars.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
         for rawToken in tokens {
             guard let token = Self.unescapePointerToken(rawToken) else { return nil }
@@ -189,7 +182,6 @@ public struct JSONPath: Sendable, Hashable, RandomAccessCollection, ExpressibleB
         return out
     }
 
-    /// RFC 6901 array indexes: `0`, or digits without a leading zero.
     private static func arrayIndex(_ token: String) -> Int? {
         guard let first = token.utf8.first, token.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) else {
             return nil
@@ -200,7 +192,6 @@ public struct JSONPath: Sendable, Hashable, RandomAccessCollection, ExpressibleB
 }
 
 extension JSONValue {
-    /// The child one component down, or `nil`.
     fileprivate func step(_ component: JSONPath.Component) -> JSONValue? {
         switch (component, self) {
         case (.key(let key), .object(let object)): object[key]

@@ -16,8 +16,6 @@ struct KeyringTests {
         try Keyring.open(name: Self.name, custody: custody, ifMissing: ifMissing)
     }
 
-    // MARK: Opening
-
     @Test(.failureMode("design/24", "the custody holds no keyring and the caller asked to create one"))
     func openingWithCreateMakesOneKeyAndSaysSo() throws {
         let custody = InMemoryKeyCustody()
@@ -49,9 +47,6 @@ struct KeyringTests {
         #expect(try Sealing.open(sealed, context: Self.context, keyring: again.keyring) == bytes("x"))
     }
 
-    // The case that must never go wrong: a custody that cannot be reached is
-    // not an empty one. Creating a keyring then would orphan everything sealed
-    // under the one that is really there.
     @Test(.failureMode("design/24", "the custody is unavailable when a keyring is opened"),
           arguments: [CustodyError.Reason.locked, .accessDenied, .userCancelled, .interactionNotAllowed, .serviceUnavailable])
     func anUnavailableCustodyNeverCreatesAKey(reason: CustodyError.Reason) throws {
@@ -63,7 +58,6 @@ struct KeyringTests {
             #expect(custody.names.isEmpty, "no keyring was made")
             #expect(!custody.calls.contains { $0.operation == .store }, "nothing was written")
         }
-        // Where a ring does exist, an unavailable custody leaves it alone too.
         let existing = try open(custody, .create).keyring
         let before = custody.contents(of: Self.name)
         custody.failNext(with: .unavailable(reason))
@@ -80,15 +74,13 @@ struct KeyringTests {
         #expect(CustodyError.other(code: 1).itemMayExist && CustodyError.unavailable(.locked).itemMayExist)
     }
 
-    // MARK: A custody item that is not a ring is left alone
-
     static func goodRing() -> [UInt8] { RingFormat.encode([SealingKey.generate(), SealingKey.generate()]) }
 
     @Test(.failureMode("design/24", "the custody item is not a keyring this release reads"))
     func anItemThatIsNotARingIsCorruptAndNeverReplaced() throws {
         var damaged: [[UInt8]] = [[], bytes("SKR"), bytes("not a keyring at all"), Array(Self.goodRing().dropLast()), Self.goodRing() + [0]]
         let good = Self.goodRing()
-        for index in [0, 3, 5, 7, 20, good.count - 17, good.count - 1] {       // magic, key bytes, count, checksum
+        for index in [0, 3, 5, 7, 20, good.count - 17, good.count - 1] {
             var flipped = good
             flipped[index] ^= 0x01
             damaged.append(flipped)
@@ -97,7 +89,7 @@ struct KeyringTests {
         noKeys += Array(SHA256Prefix.of(noKeys))
         damaged.append(noKeys)
         let one = SealingKey.generate()
-        damaged.append(RingFormat.encode([one, one]))                          // a key listed twice
+        damaged.append(RingFormat.encode([one, one]))
         for item in damaged {
             let custody = InMemoryKeyCustody()
             custody.put(item, name: Self.name)
@@ -133,8 +125,6 @@ struct KeyringTests {
         #expect(decoded.map(\.id) == [one.id, two.id])
     }
 
-    // MARK: Rotation
-
     @Test(.failureMode("design/24", "a keyring is rotated"))
     func rotationPersistsTheRingBeforeItReturnsTheKey() throws {
         let custody = InMemoryKeyCustody()
@@ -144,12 +134,9 @@ struct KeyringTests {
         #expect(fresh.id != old.id)
         #expect(try ring.current.id == fresh.id)
         #expect(ring.keyIDs == [fresh.id, old.id], "the current key first, the old one kept")
-        // The custody already holds the new key at the moment rotate returned.
         let persisted = try RingFormat.decode(try #require(custody.contents(of: Self.name)))
         #expect(persisted.map(\.id) == [fresh.id, old.id])
-        // The store came before the readback, and both before any use.
         #expect(custody.calls.suffix(2).map(\.operation) == [.store, .load])
-        // What the old key sealed still opens.
         let oldValue = try Sealing.seal(bytes("old"), context: Self.context, key: old)
         #expect(try Sealing.open(oldValue, context: Self.context, keyring: ring) == bytes("old"))
     }
@@ -166,21 +153,16 @@ struct KeyringTests {
         #expect(ring.keyIDs == before)
         #expect(custody.contents(of: Self.name) == stored)
 
-        // A custody that says yes and keeps nothing: the new key is not used.
         custody.inject(.dropWrite, on: .store)
         #expect(throws: KeyringError.notPersisted) { try ring.rotate() }
         #expect(ring.keyIDs == before, "a key the custody does not hold is never published")
         #expect(custody.contents(of: Self.name) == stored)
 
-        // And it recovers: the next rotation works.
         _ = try ring.rotate()
         #expect(ring.keyIDs.count == 2)
     }
 
     @Test func aRotationWhoseReadBackIsRefusedIsNotUsedAndTheNextOneIsFine() throws {
-        // The write landed but the check could not be made. The key is not
-        // returned for use; the custody holds a ring with a key that sealed
-        // nothing, which the next open reads and the next rotation replaces.
         let custody = InMemoryKeyCustody()
         let ring = try open(custody, .create).keyring
         let before = ring.keyIDs
@@ -189,13 +171,10 @@ struct KeyringTests {
         #expect(ring.keyIDs == before)
         let persisted = try RingFormat.decode(try #require(custody.contents(of: Self.name)))
         #expect(persisted.count == 2, "the new ring is what the custody holds")
-        // A reopen reads it, with both keys, so nothing is lost either way.
         let reopened = try open(custody).keyring
         #expect(Set(reopened.keyIDs) == Set(persisted.map(\.id)))
         #expect(Set(reopened.keyIDs).isSuperset(of: before))
     }
-
-    // MARK: Retirement and destruction
 
     @Test(.failureMode("design/24", "a key is retired"))
     func retiringAKeyMakesWhatItSealedUnreadable() throws {
@@ -208,11 +187,9 @@ struct KeyringTests {
         #expect(ring.keyIDs == [fresh.id])
         #expect(ring.key(id: old.id) == nil)
         #expect(throws: SealError.unknownKey(old.id)) { try Sealing.open(secret, context: Self.context, keyring: ring) }
-        // Persisted: a new process finds no old key either.
         let reopened = try open(custody).keyring
         #expect(reopened.keyIDs == [fresh.id])
         #expect(throws: SealError.unknownKey(old.id)) { try Sealing.open(secret, context: Self.context, keyring: reopened) }
-        // Retiring again, or retiring a stranger, is not an error.
         #expect(try ring.retire(id: old.id) == false)
         #expect(try ring.retire(id: SealingKey.generate().id) == false)
     }
@@ -261,15 +238,12 @@ struct KeyringTests {
         #expect(ring.key(id: key.id) == nil && ring.keyIDs.isEmpty)
         #expect(throws: SealError.unknownKey(key.id)) { try Sealing.open(sealed, context: Self.context, keyring: ring) }
         #expect(throws: KeyringError.missing) { try open(custody, .fail) }
-        // A destroyed ring that cannot be deleted is not destroyed.
         let other = try open(custody, .create).keyring
         custody.failNext(with: .unavailable(.locked), on: .delete)
         #expect(throws: KeyringError.custody(.unavailable(.locked))) { try other.destroy() }
         #expect(try other.current.id == other.keyIDs[0], "still usable")
         #expect(custody.names == [Self.name])
     }
-
-    // MARK: Two processes
 
     @Test(.failureMode("design/24", "a second process rotates the keyring the first has open"))
     func reloadingSeesAnotherProcessesRotation() throws {
@@ -292,7 +266,6 @@ struct KeyringTests {
         let sealed = try Sealing.seal(bytes("kept"), context: Self.context, key: old)
         try custody.delete(name: Self.name)
 
-        // A second reader asks, twice: it is told, and nothing changes.
         for _ in 0..<2 {
             #expect(throws: KeyringError.missing) { try ring.reload() }
             #expect(ring.keyIDs == [old.id])
@@ -301,10 +274,8 @@ struct KeyringTests {
         }
         #expect(custody.names.isEmpty, "a reload writes nothing")
 
-        // Sealing goes on with the key in memory; it is the caller's call.
         _ = try Sealing.seal(bytes("more"), context: Self.context, key: try ring.current)
 
-        // Only destroy() makes a keyring destroyed.
         try ring.destroy()
         #expect(throws: KeyringError.destroyed) { try ring.current }
         #expect(ring.keyIDs.isEmpty && ring.key(id: old.id) == nil)
@@ -333,22 +304,18 @@ struct KeyringTests {
         #expect(try ring.current.id == ids[0])
     }
 
-    // MARK: Where a keyring is in its life
-
     @Test func aReloadThatFindsTheRingBringsADestroyedKeyringBack() throws {
         let custody = InMemoryKeyCustody()
         let ring = try open(custody, .create).keyring
         let old = try ring.current
         try ring.destroy()
         #expect(throws: KeyringError.destroyed) { try ring.current }
-        // Another process makes a keyring of the same name again.
         let successor = try open(custody, .create).keyring
         try ring.reload()
         #expect(ring.keyIDs == successor.keyIDs)
         #expect(try ring.current.id == successor.keyIDs[0])
         #expect(ring.key(id: successor.keyIDs[0]) != nil)
         #expect(ring.key(id: old.id) == nil, "the keys it held are not the ring's now")
-        // It changes like any other, and can be destroyed again.
         let fresh = try ring.rotate()
         #expect(ring.keyIDs == [fresh.id] + successor.keyIDs)
         try ring.destroy()
@@ -411,27 +378,22 @@ struct KeyringTests {
         for id in ids { #expect(ring.key(id: id)?.id == id) }
         #expect(ring.key(id: SealingKey.generate().id) == nil)
 
-        // The current key goes nowhere, whatever else is asked for with it.
         let stored = custody.contents(of: Self.name)
         #expect(throws: KeyringError.cannotRetireCurrent) { try ring.retire(ids: ids) }
         #expect(throws: KeyringError.cannotRetireCurrent) { try ring.retire(ids: [ids[2], ids[0]]) }
         #expect(ring.keyIDs == ids && custody.contents(of: Self.name) == stored)
 
-        // Retiring nothing the ring holds stores nothing.
         let storesBefore = custody.calls.filter { $0.operation == .store }.count
         #expect(try ring.retire(ids: []) == 0)
         #expect(try ring.retire(ids: [SealingKey.generate().id]) == 0)
         #expect(custody.calls.filter { $0.operation == .store }.count == storesBefore)
 
-        // A key between the current one and the oldest goes; the order of the rest stays.
         #expect(try ring.retire(id: ids[1]))
         #expect(ring.keyIDs == [ids[0], ids[2]])
         #expect(try ring.current.id == ids[0])
         #expect(ring.key(id: ids[1]) == nil && ring.key(id: ids[2])?.id == ids[2])
         #expect(try RingFormat.decode(try #require(custody.contents(of: Self.name))).map(\.id) == [ids[0], ids[2]])
     }
-
-    // MARK: Threads
 
     @Test(.failureMode("design/24", "keys are used from many threads while the keyring rotates"))
     func manyThreadsSealAndOpenWhileTheKeyringRotates() throws {
@@ -451,7 +413,6 @@ struct KeyringTests {
                     let key = try ring.current
                     let value = bytes("w\(worker)-\(index)")
                     let sealed = try Sealing.seal(value, context: Self.context, key: key)
-                    // The key that sealed it is in the ring (rotation only adds), and in the custody.
                     guard try Sealing.open(sealed, context: Self.context, keyring: ring) == value else {
                         problems.mutate { $0.append("a value changed") }
                         return
@@ -466,8 +427,6 @@ struct KeyringTests {
         let persisted = try RingFormat.decode(try #require(custody.contents(of: Self.name)))
         #expect(persisted.map(\.id) == ring.keyIDs, "memory and custody agree, current key first")
     }
-
-    // MARK: Nothing secret shows
 
     @Test(.failureMode("design/24", "a key, error or event is printed, logged or reflected over"))
     func aKeyringAndItsErrorsNameNoKey() throws {
@@ -510,7 +469,7 @@ struct KeyringTests {
         let custody = InMemoryKeyCustody()
         let identifiers = try withAmbient({ $0.instrumentation = events }) { () throws -> [String] in
             let ring = try open(custody, .create).keyring
-            _ = try open(custody, .create)                    // opened again: not created again
+            _ = try open(custody, .create)
             var seen = ring.keyIDs.map(\.description)
             let old = try ring.current
             seen.append(try ring.rotate().id.description)
@@ -546,8 +505,6 @@ struct KeyringTests {
     }
 }
 
-/// The first 16 bytes of SHA-256, as the ring's checksum, computed here
-/// independently of the library's own.
 enum SHA256Prefix {
     static func of(_ bytes: [UInt8]) -> [UInt8] {
         Array(Crypto.SHA256.hash(data: bytes).prefix(16))

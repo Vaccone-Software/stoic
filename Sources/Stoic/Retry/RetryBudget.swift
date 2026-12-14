@@ -95,9 +95,6 @@ public final class RetryBudgets: Sendable {
     private struct State {
         var budgets: [Key: BudgetStorage] = [:]
         var order: [Key] = []
-        // Names a backend's state owns (design/22, Budget): never forgotten
-        // while it does, so a hand-written `.named` retry and the backend
-        // cannot end up with two budgets.
         var held: [String: Int] = [:]
 
         func isHeld(_ key: Key) -> Bool {
@@ -114,8 +111,6 @@ public final class RetryBudgets: Sendable {
         defaults = .init(ratio: ratio, reservePerSecond: reservePerSecond, reserveCapacity: reserveCapacity)
     }
 
-    /// A budget's identity: a name, or a call site. A structured key, so the
-    /// per-call-site default costs no string building on every retry.
     enum Key: Hashable {
         case name(String)
         case site(String, UInt)
@@ -134,15 +129,12 @@ public final class RetryBudgets: Sendable {
         }
     }
 
-    /// The budget called `name`, held for a backend's state until
-    /// ``release(name:)``: the registry does not forget it meanwhile.
     func hold(name: String) -> BudgetStorage {
         let storage = storage(for: .name(name))
         state.withLock { $0.held[name, default: 0] += 1 }
         return storage
     }
 
-    /// Lets the registry forget `name` again, once nothing holds it.
     func release(name: String) {
         state.withLock { state in
             guard let count = state.held[name] else { return }
@@ -151,8 +143,6 @@ public final class RetryBudgets: Sendable {
     }
 }
 
-
-/// The shared token state behind a ``RetryBudget``, in thousandths of a token.
 final class BudgetStorage: Sendable {
     struct Settings: Sendable, CustomStringConvertible {
         let ratio: Int64
@@ -174,9 +164,6 @@ final class BudgetStorage: Sendable {
     private struct State {
         var earned: Int64 = 0
         var reserve: Int64
-        // The clock the last refill was measured on. Instants from another
-        // clock (a test clock replacing the real one) are not comparable,
-        // so a change of clock restarts the refill measurement.
         var refilledAt: (instant: AnyClock.Instant, clock: AnyClock)?
     }
 
@@ -188,24 +175,17 @@ final class BudgetStorage: Sendable {
         state = Mutex(State(reserve: settings.reserveCapacity))
     }
 
-    /// Records a first attempt.
     func deposit() {
         state.withLock { state in
-            // Earned tokens are capped at one reserve's worth so that a long
-            // success streak cannot bank an unbounded burst for the next outage.
             state.earned = min(state.earned + settings.ratio, max(1000, settings.reserveCapacity))
         }
     }
 
-    /// Which kind of token a withdrawal spent, so a refund returns it there.
     enum Token: Sendable {
         case earned
         case reserve
     }
 
-    /// Spends a token for one retry, if there is one. With
-    /// `sparingReserve`, the last half of the reserve is not spent: work
-    /// nobody waits for must leave a person's retry its token (design/22).
     func withdraw(clock: AnyClock, sparingReserve: Bool = false) -> Token? {
         state.withLock { state in
             refill(&state, clock: clock)
@@ -222,8 +202,6 @@ final class BudgetStorage: Sendable {
         }
     }
 
-    /// Returns a token spent on a retry that never happened (its caller was
-    /// cancelled during the backoff), within the usual limits.
     func refund(_ token: Token) {
         state.withLock { state in
             switch token {
@@ -248,7 +226,7 @@ final class BudgetStorage: Sendable {
         }
         let elapsed = max(.zero, last.instant.duration(to: now))
         let gained = Int64(min(Double(Int64.max / 2), (elapsed.seconds * Double(settings.reservePerSecond)).rounded(.down)))
-        guard gained > 0 else { return }   // keep the old instant: sub-token time accrues
+        guard gained > 0 else { return }
         state.reserve = min(settings.reserveCapacity, state.reserve + gained)
         state.refilledAt = (now, clock)
     }

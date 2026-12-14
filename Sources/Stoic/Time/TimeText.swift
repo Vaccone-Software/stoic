@@ -1,5 +1,3 @@
-/// Why a text is not the time it was read as: a clause about the text, such
-/// as `there is no month 13`.
 package struct TimeTextFailure: Error, Sendable, Hashable {
     package let message: String
 
@@ -8,15 +6,6 @@ package struct TimeTextFailure: Error, Sendable, Hashable {
     }
 }
 
-/// A cursor over the ASCII of a date, time or offset, reading the pieces
-/// RFC 3339, RFC 9557 and ISO 8601 share.
-///
-/// Package-wide, not public: ``Moment``'s text and every text form of
-/// `StoicTime` are read with it, so a date is checked against its month,
-/// a fraction against its precision and an offset against its range the
-/// same way in each. No formatter, locale or calendar is involved: a wire
-/// format is a grammar, and a formatter is lenient where a grammar must not
-/// be (it rolls 30 February over into March).
 package struct TimeTextScanner {
     private let bytes: [UInt8]
     package private(set) var index = 0
@@ -27,17 +16,14 @@ package struct TimeTextScanner {
 
     package var isAtEnd: Bool { index == bytes.count }
 
-    /// The next byte, without taking it.
     package var next: UInt8? { index < bytes.count ? bytes[index] : nil }
 
-    /// Takes the next byte if it is one of `choices`.
     package mutating func take(_ choices: String) -> UInt8? {
         guard let byte = next, choices.utf8.contains(byte) else { return nil }
         index += 1
         return byte
     }
 
-    /// Takes exactly `count` ASCII digits as a number.
     package mutating func digits(_ count: Int) -> Int? {
         guard index + count <= bytes.count else { return nil }
         var value = 0
@@ -50,7 +36,6 @@ package struct TimeTextScanner {
         return value
     }
 
-    /// Takes one or more digits, at most `limit` of them, as a number.
     package mutating func number(upTo limit: Int) -> Int? {
         var value = 0
         var count = 0
@@ -62,22 +47,17 @@ package struct TimeTextScanner {
         return count == 0 ? nil : value
     }
 
-    /// The rest of the text from the cursor, taken whole.
     package mutating func rest() -> String {
         defer { index = bytes.count }
         return String(decoding: bytes[index...], as: UTF8.self)
     }
 
-    /// Takes bytes up to (not including) `terminator`, or `nil` if it never
-    /// comes.
     package mutating func take(until terminator: UInt8) -> String? {
         guard let end = bytes[index...].firstIndex(of: terminator) else { return nil }
         defer { index = end }
         return String(decoding: bytes[index..<end], as: UTF8.self)
     }
 
-    /// `YYYY-MM-DD`, with the day checked against its month and the year
-    /// against 0001–9999.
     package mutating func date() -> Result<(year: Int, month: Int, day: Int), TimeTextFailure> {
         guard let year = digits(4), take("-") != nil, let month = digits(2), take("-") != nil, let day = digits(2) else {
             return .failure(TimeTextFailure("it does not start with a date in the form YYYY-MM-DD"))
@@ -86,7 +66,6 @@ package struct TimeTextScanner {
         return .success((year, month, day))
     }
 
-    /// Why `year`-`month`-`day` is not a date, or `nil` if it is one.
     package static func check(year: Int, month: Int, day: Int) -> TimeTextFailure? {
         guard CivilCalendar.years.contains(year) else {
             return TimeTextFailure("the year \(year) is outside 0001–9999")
@@ -99,15 +78,6 @@ package struct TimeTextScanner {
         return nil
     }
 
-    /// `hh:mm`, `hh:mm:ss` or `hh:mm:ss.fff…`, as hours, minutes, seconds
-    /// and the fraction of a second in attoseconds.
-    ///
-    /// - Parameters:
-    ///   - requireSeconds: RFC 3339 needs seconds; ISO 8601's plain times
-    ///     may leave them out.
-    ///   - fractionDigits: The finest digit kept: 9 for nanoseconds, 18 for
-    ///     attoseconds. More digits are refused unless they are zeros, never
-    ///     rounded away.
     package mutating func time(
         requireSeconds: Bool, fractionDigits: Int
     ) -> Result<(hour: Int, minute: Int, second: Int, attoseconds: Int64), TimeTextFailure> {
@@ -147,8 +117,6 @@ package struct TimeTextScanner {
         return .success((hour, minute, second, attoseconds))
     }
 
-    /// An offset from UTC: `Z` (when `allowZ`), or `±hh:mm`, or (when
-    /// `allowSeconds`) `±hh:mm:ss`. In seconds east of Greenwich.
     package mutating func offset(allowZ: Bool, allowSeconds: Bool) -> Result<Int, TimeTextFailure> {
         if allowZ, take("Zz") != nil { return .success(0) }
         guard let sign = take("+-") else {
@@ -178,22 +146,16 @@ package struct TimeTextScanner {
     }
 }
 
-/// The writing half: the same pieces, spelt the way every text form of
-/// Stoic writes them.
 package enum TimeTextWriter {
-    /// `value` in decimal, zero-padded to `width` digits.
     package static func padded(_ value: Int, _ width: Int) -> String {
         let text = String(value)
         return text.count >= width ? text : String(repeating: "0", count: width - text.count) + text
     }
 
-    /// `YYYY-MM-DD`.
     package static func date(year: Int, month: Int, day: Int) -> String {
         "\(padded(year, 4))-\(padded(month, 2))-\(padded(day, 2))"
     }
 
-    /// `.5`, `.000001`: the fraction of a second with no trailing zeros, or
-    /// nothing for a whole second. `attoseconds` is below a second.
     package static func fraction(attoseconds: Int64) -> String {
         guard attoseconds > 0 else { return "" }
         var digits = padded(Int(attoseconds), 18)
@@ -201,9 +163,6 @@ package enum TimeTextWriter {
         return "." + digits
     }
 
-    /// `+02:00`, `-04:56:02`: hours and minutes, and seconds only when the
-    /// offset has them (an offset from local mean time, before standard
-    /// time).
     package static func offset(seconds: Int) -> String {
         let sign = seconds < 0 ? "-" : "+"
         let magnitude = abs(seconds)

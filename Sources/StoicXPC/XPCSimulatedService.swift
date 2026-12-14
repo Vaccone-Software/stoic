@@ -60,8 +60,6 @@ public final class XPCSimulatedService: XPCTransport {
         self.ambient = Ambient.current
     }
 
-    // MARK: Observing
-
     /// How many processes have started.
     public var runs: Int {
         state.withLock { $0.runs }
@@ -93,8 +91,6 @@ public final class XPCSimulatedService: XPCTransport {
     public var host: XPCHost? {
         state.withLock { state in state.current.flatMap { $0.isAlive ? $0.host : nil } }
     }
-
-    // MARK: Shaping
 
     /// How long a process takes to exit once it decides to.
     public var exitLag: Duration {
@@ -131,8 +127,6 @@ public final class XPCSimulatedService: XPCTransport {
         await process.die(code: -11, sessionsEndFirst: sessionsEndFirst)
     }
 
-    // MARK: XPCTransport
-
     public func connect(onEnd: @escaping @Sendable () -> Void) throws(XPCConnectFailure) -> any XPCConnection {
         if let refusal = refusesConnections { throw XPCConnectFailure(refusal) }
         let process = liveProcess()
@@ -161,9 +155,6 @@ public final class XPCSimulatedService: XPCTransport {
         process.dropSessions()
     }
 
-    // MARK: Processes
-
-    /// The live process — one that is exiting included — or a new one.
     private func liveProcess() -> SimulatedProcess {
         if let current = state.withLock({ state in state.current.flatMap { $0.isAlive ? $0 : nil } }) {
             return current
@@ -193,8 +184,6 @@ public final class XPCSimulatedService: XPCTransport {
     }
 }
 
-/// One simulated service process: its host, its sessions, and the serial
-/// queue its messages are delivered on.
 final class SimulatedProcess: Sendable {
     let pid: Int32
     let host: XPCHost
@@ -239,22 +228,17 @@ final class SimulatedProcess: Sendable {
         if !alive { connection.end(failingReplies: true) }
     }
 
-    /// Starts answering messages after `delay`.
     func launch(after delay: Duration) {
         guard delay > .zero else {
             launched()
             return
         }
         let ambient = ambient
-        // Fixed now, not when the task first runs: a test that moves the
-        // clock meanwhile must not push the launch past its advance.
         let launchAt = ambient.clock.now.advanced(by: delay)
         Task.owned(in: ambient) {
             do {
                 try await ambient.clock.sleep(until: launchAt)
             } catch {
-                // Nothing cancels this task; were it cancelled, the process
-                // would launch at once rather than never.
                 self.launched()
                 return
             }
@@ -267,8 +251,6 @@ final class SimulatedProcess: Sendable {
         startDraining()
     }
 
-    /// Delivers `work` on the process's listener queue: in order, one at a
-    /// time, once the process has launched.
     func enqueue(_ work: @escaping @Sendable () -> Void) {
         let alive = state.withLock { state -> Bool in
             guard state.alive else { return false }
@@ -285,8 +267,6 @@ final class SimulatedProcess: Sendable {
             return true
         }
         guard start else { return }
-        // The listener's queue: none of the sender's context reaches the
-        // host, as none crosses a process.
         Task.owned(in: ambient) { self.drain() }
     }
 
@@ -314,7 +294,6 @@ final class SimulatedProcess: Sendable {
         }
     }
 
-    /// The host decided to exit: the process goes after the exit lag.
     func exit(_ code: Int32) {
         let first = state.withLock { state -> Bool in
             guard state.alive, !state.exiting else { return false }
@@ -324,15 +303,12 @@ final class SimulatedProcess: Sendable {
         guard first else { return }
         let lag = service?.exitLag ?? .zero
         let ambient = ambient
-        // The exit is due `lag` after the decision, whenever the task runs.
         let exitAt = ambient.clock.now.advanced(by: lag)
         Task.owned(in: ambient) {
             if lag > .zero {
                 do {
                     try await ambient.clock.sleep(until: exitAt)
                 } catch {
-                    // Nothing cancels this task; were it cancelled, the
-                    // process would exit at once rather than never.
                     await self.die(code: code, sessionsEndFirst: false)
                     return
                 }
@@ -341,7 +317,6 @@ final class SimulatedProcess: Sendable {
         }
     }
 
-    /// Checks the host's watchdog by `instant` on the liveness clock.
     func watch(until instant: AnyClock.Instant) {
         let ambient = ambient
         let timer = Task.owned(in: ambient) {
@@ -360,8 +335,6 @@ final class SimulatedProcess: Sendable {
         if !alive { timer.cancel() }
     }
 
-    /// The process is gone: handlers stop, pending replies fail and
-    /// sessions end, in the order asked.
     func die(code: Int32, sessionsEndFirst: Bool) async {
         let ended = state.withLock { state -> (connections: [SimulatedConnection], timers: [Task<Void, Never>])? in
             guard state.alive else { return nil }
@@ -388,7 +361,6 @@ final class SimulatedProcess: Sendable {
     }
 }
 
-/// One simulated session.
 final class SimulatedConnection: XPCConnection {
     private struct State {
         var open = true
@@ -452,8 +424,6 @@ final class SimulatedConnection: XPCConnection {
         state.withLock { $0.open }
     }
 
-    /// Cancelling ends the session at once; its pending replies are not
-    /// failed, as the system's are not.
     func cancel() {
         let first = state.withLock { state -> Bool in
             guard state.open else { return false }
@@ -479,7 +449,6 @@ final class SimulatedConnection: XPCConnection {
         for handler in pending { handler(.failure(.connectionLost("the process is gone"))) }
     }
 
-    /// Ends the session: `onEnd` runs once.
     func end(failingReplies: Bool) {
         let first = state.withLock { state -> Bool in
             state.open = false
@@ -500,7 +469,6 @@ final class SimulatedConnection: XPCConnection {
     }
 }
 
-/// A message on a simulated session.
 struct SimulatedMessage: HostMessage {
     let data: Data
     let expectsReply: Bool
@@ -515,8 +483,6 @@ struct SimulatedMessage: HostMessage {
         do {
             self.answer(try JSONEncoder().encode(answer))
         } catch {
-            // A reply that does not encode is the handler's bug: the caller
-            // is told so, rather than left to time out.
             let refusal = Answer<XPCEmpty, XPCEmpty>(status: .badReply, detail: "the reply did not encode: \(error)")
             do {
                 self.answer(try JSONEncoder().encode(refusal))

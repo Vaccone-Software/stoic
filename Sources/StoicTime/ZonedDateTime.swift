@@ -216,8 +216,6 @@ public enum Resolution: Sendable, Hashable {
         case later
     }
 
-    /// The policy that gives this resolution again under the same rules, or
-    /// `nil` for a value read from text, whose policy is not known.
     var policy: Disambiguation? {
         switch self {
         case .exact: .compatible
@@ -229,28 +227,13 @@ public enum Resolution: Sendable, Hashable {
     }
 }
 
-// MARK: - Resolution
-
-/// What a local time is in a zone under some rules, as offsets in seconds.
 enum LocalTimeKind {
-    /// It happens once, at this offset.
     case unique(offset: Int)
-    /// It does not exist: the clocks went from `before` to `after` over it.
     case gap(before: Int, after: Int)
-    /// It happens twice: first at `earlier` (the larger offset), then at
-    /// `later`.
     case overlap(earlier: Int, later: Int)
 }
 
 extension ZoneRules {
-    /// What `local` is in `zone`: once, never, or twice.
-    ///
-    /// An instant at which `local` is read in the zone is `local - offset`
-    /// for an offset the zone uses then. Offsets are within a day of UTC, so
-    /// the offsets in force a day either side of `local` (read as UTC) are
-    /// every candidate; each that gives itself back is an instant. None is a
-    /// gap, two an overlap. This is the method of Temporal's reference code,
-    /// and needs nothing from the rules but the offset at an instant.
     func kind(of local: PlainDateTime, in zone: TimeZoneID) throws(TimeError) -> LocalTimeKind {
         if let fixed = zone.fixedOffset { return .unique(offset: fixed) }
         let second = Self.wholeSeconds(local.asIfUTC)
@@ -261,14 +244,11 @@ extension ZoneRules {
         for candidate in Set([before, middle, after]) {
             if try offsetSeconds(of: zone, atSecond: second - Int64(candidate)) == candidate { valid.append(candidate) }
         }
-        // A larger offset reads the same wall time at an earlier instant.
         valid.sort(by: >)
         switch valid.count {
         case 0 where after > before:
             return .gap(before: before, after: after)
         case 0:
-            // Two transitions within the two days, cancelling out: no real
-            // zone does this, and the nearest reading is the middle one.
             return .unique(offset: middle)
         case 1:
             return .unique(offset: valid[0])
@@ -277,8 +257,6 @@ extension ZoneRules {
         }
     }
 
-    /// Every instant some policy makes of `local` in `zone`: one, or the two
-    /// sides of a gap or overlap.
     func instants(for local: PlainDateTime, in zone: TimeZoneID) throws(TimeError) -> [Moment] {
         let wall = local.asIfUTC
         func at(_ offset: Int) -> Moment { Moment(sinceEpoch: wall - .seconds(offset)) }
@@ -289,9 +267,6 @@ extension ZoneRules {
         }
     }
 
-    /// The instant `local` means in `zone` under `policy`, and how it was
-    /// found, as ``resolution(of:in:_:)`` gives it; a gap is reported as
-    /// `time.resolved_in_gap`.
     func resolve(
         _ local: PlainDateTime, in zone: TimeZoneID, _ policy: Disambiguation
     ) throws(TimeError) -> (Moment, Resolution) {
@@ -310,8 +285,6 @@ extension ZoneRules {
         return (moment, resolution)
     }
 
-    /// The instant `local` means in `zone` under `policy`, and how it was
-    /// found; nothing recorded.
     func resolution(
         of local: PlainDateTime, in zone: TimeZoneID, _ policy: Disambiguation
     ) throws(TimeError) -> (moment: Moment, resolution: Resolution) {
@@ -329,7 +302,6 @@ extension ZoneRules {
         case .gap(let before, let after):
             let length = Duration.seconds(after - before)
             switch policy {
-            // The offset from before the gap, which lands after it.
             case .compatible, .later: return (at(before), .gap(shiftedBy: length))
             case .earlier: return (at(after), .gap(shiftedBy: .zero - length))
             case .reject: throw .inGap(local, zone)
@@ -337,8 +309,6 @@ extension ZoneRules {
         }
     }
 }
-
-// MARK: - Text
 
 extension ZonedDateTime: CustomStringConvertible {
     /// RFC 9557: `2027-03-14T09:00:00-04:00[America/New_York]`. The offset
@@ -424,8 +394,6 @@ extension ZonedDateTime: CustomStringConvertible {
             ZonedDateTime(local: local, zone: TimeZoneID(unchecked: name), moment: moment, resolution: .decoded))
     }
 
-    /// Why an RFC 9557 suffix tag (`u-ca=iso8601`) cannot be accepted, or
-    /// `nil` if it can.
     private static func check(tag: String, critical: Bool) -> TimeTextFailure? {
         let parts = tag.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2, let first = parts[0].utf8.first,

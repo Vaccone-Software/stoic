@@ -1,7 +1,5 @@
 #if STOIC_ATTESTATION
 
-/// A value of the CBOR subset App Attest's objects use (RFC 8949, major
-/// types 0, 2, 3, 4 and 5).
 indirect enum CBORValue: Sendable, Equatable {
     case unsigned(UInt64)
     case bytes([UInt8])
@@ -15,7 +13,6 @@ indirect enum CBORValue: Sendable, Equatable {
     var map: CBORMap? { if case .map(let value) = self { value } else { nil } }
 }
 
-/// A map whose keys are text, each once, in the order written.
 struct CBORMap: Sendable, Equatable {
     struct Entry: Sendable, Equatable {
         let key: String
@@ -26,21 +23,9 @@ struct CBORMap: Sendable, Equatable {
 
     subscript(key: String) -> CBORValue? { entries.first { $0.key == key }?.value }
 
-    /// The keys, as a set.
     var keys: Set<String> { Set(entries.map(\.key)) }
 }
 
-/// Reads one CBOR value from bytes, strictly (design/29, Building it).
-///
-/// It is total: every length is checked against the bytes remaining before
-/// anything is sliced, arithmetic cannot overflow, and a malformed input is
-/// a ``CBORFailure``, never a trap. It refuses everything outside the
-/// subset, and every alternative form that could give one input two
-/// readings: negative integers, tags, floats and simple values, indefinite
-/// lengths, reserved additional information, an integer or length not in
-/// its shortest form, map keys that are not text, duplicate keys, text that
-/// is not UTF-8, nesting deeper than ``maxDepth``, more than ``maxItems``
-/// in a container, input over ``maxInput``, and trailing bytes.
 struct CBORReader {
     static let maxInput = 64 * 1024
     static let maxDepth = 4
@@ -53,7 +38,6 @@ struct CBORReader {
         self.bytes = bytes
     }
 
-    /// The one value `bytes` hold.
     static func read(_ bytes: [UInt8]) throws(CBORFailure) -> CBORValue {
         guard bytes.count <= maxInput else { throw CBORFailure("input over \(maxInput) bytes") }
         var reader = CBORReader(bytes)
@@ -109,7 +93,6 @@ struct CBORReader {
         return bytes[offset]
     }
 
-    /// The argument of an initial byte, in its shortest form only.
     private mutating func argument(_ info: UInt8) throws(CBORFailure) -> UInt64 {
         let width: Int
         switch info {
@@ -133,7 +116,6 @@ struct CBORReader {
         return value
     }
 
-    /// A length, which must fit in what remains.
     private mutating func length(_ info: UInt8) throws(CBORFailure) -> Int {
         let value = try argument(info)
         guard value <= UInt64(bytes.count - offset) else { throw CBORFailure("a length past the end of the input") }
@@ -147,7 +129,6 @@ struct CBORReader {
     }
 }
 
-/// Why bytes are not a value of the subset: what was found.
 struct CBORFailure: Error, Sendable, Equatable {
     let reason: String
     init(_ reason: String) { self.reason = reason }

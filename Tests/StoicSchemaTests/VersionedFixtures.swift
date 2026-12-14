@@ -16,15 +16,6 @@ struct Net: Sendable, Equatable {
     }
 }
 
-/// A configuration with four releases of history. Each release changed the
-/// format, and release 2 also changed a default, which is what `pinDefault`
-/// is for.
-///
-///     v1  scroll_speed (default 600), mode (slow|normal|fast), hosts, legacy
-///     v2  scroll_speed renamed scrollSpeed; its default became 1200
-///     v3  hosts moved under network, fast became turbo, legacy deleted,
-///         network.timeoutSeconds added
-///     v4  network.timeoutSeconds became network.timeoutMillis
 struct Prefs: Sendable, Equatable {
     var scrollSpeed: Double = 1200
     var mode = Mode.normal
@@ -77,22 +68,14 @@ struct Prefs: Sendable, Equatable {
     }
 }
 
-/// The time capsule: a document as each released version wrote it, kept for
-/// good, as compatibility fixtures (design/32) in `Compatibility/prefs/`, one
-/// release per version of the format. Each must still decode to the value it
-/// meant, under today's schema, with only `migrated` notices to say so. When a
-/// release changes the format, its document is recorded before anything else.
 enum PrefsCapsule {
-    /// `Compatibility/` beside this file.
     static var directory: String {
         var parts = #filePath.split(separator: "/", omittingEmptySubsequences: false)
         parts.removeLast()
         return parts.joined(separator: "/") + "/Compatibility"
     }
 
-    /// The value each release's document meant, by release.
     static let expected: [String: Prefs] = [
-        // Version 1 wrote the defaults sparsely: no scroll_speed means 600.
         "1.0.0": Prefs(scrollSpeed: 600, mode: .turbo, network: Net(hosts: ["a.example", "b.example"], timeoutMillis: 30_000)),
         "1.1.0": Prefs(scrollSpeed: 900, mode: .slow, network: Net(hosts: ["c.example"], timeoutMillis: 30_000)),
         "1.2.0": Prefs(scrollSpeed: 1200, mode: .turbo, network: Net(hosts: [], timeoutMillis: 5000)),
@@ -104,7 +87,6 @@ enum PrefsCapsule {
     }
 }
 
-/// A configuration that keeps what it does not understand.
 struct Loose: Sendable, Equatable {
     var name = "untitled"
     var extra = JSONObject()

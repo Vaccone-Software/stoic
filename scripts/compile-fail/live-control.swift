@@ -1,5 +1,3 @@
-// The control for the Live and Action fixtures: the same module, used as
-// design/31 intends, compiles.
 import Stoic
 import StoicLive
 

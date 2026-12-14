@@ -5,19 +5,13 @@ import StoicJSON
 import StoicTesting
 import Testing
 
-/// What an app whose retrying lives in an outbox needs of the policy: one
-/// attempt, no breaker, and a say in what a keyed `409` means (design/19).
 @Suite("HTTP policy shortcuts")
 struct HTTPPolicyShortcutTests {
-    /// A test policy (a predictable backoff, a free retry budget) that reads a
-    /// keyed `409` as a refusal.
     static func refusingConflicts(attempts: Int = 3, retryOnResponse: (@Sendable (HTTPResponse) -> RetryDecision?)? = nil) -> HTTPPolicy {
         var policy = HTTPPolicy.testing(attempts: attempts, retryOnResponse: retryOnResponse)
         policy.keyedConflictIsInProgress = false
         return policy
     }
-
-    // MARK: A keyed 409
 
     @Test func theDefaultReadsAKeyedConflictAsInProgress() {
         #expect(HTTPPolicy.standard.keyedConflictIsInProgress)
@@ -32,7 +26,6 @@ struct HTTPPolicyShortcutTests {
             #expect(error == .status(409, excerpt: "invalid_idempotent_request", retryAfter: nil, keyed: false, attempts: 1))
             #expect(rig.transport.requestCount == 1, "no wait, no second request")
             #expect(rig.clock.now.offset == .zero)
-            // What an outbox's classifier reads: not a wait.
             #expect(error.retryDecision == .stop)
         }
     }
@@ -73,15 +66,12 @@ struct HTTPPolicyShortcutTests {
         }
     }
 
-    // MARK: singleAttempt
-
     @Test func singleAttemptIsOneAttemptNoBreakerAndTheStandardTimeout() {
         let policy = HTTPPolicy.singleAttempt
         #expect(policy.schedule.maximumAttempts == 1)
         #expect(policy.breaker == nil)
         #expect(policy.attemptTimeout == HTTPPolicy.standard.attemptTimeout)
         #expect(policy.attemptTimeout == .seconds(10))
-        // The rest is the standard policy's.
         #expect(policy.maxConcurrentPerHost == HTTPPolicy.standard.maxConcurrentPerHost)
         #expect(policy.maxRedirects == HTTPPolicy.standard.maxRedirects)
     }
@@ -114,7 +104,6 @@ struct HTTPPolicyShortcutTests {
     func singleAttemptHasNoBreakerToOpenOnItsFailures() async throws {
         try await withRig(.singleAttempt) { (rig) async throws in
             rig.transport.on(.get("/a"), respond: [.status(500)])
-            // Far more than the standard breaker's minimum of 20 calls, all failing.
             for _ in 0..<30 { _ = await rig.httpError(of: rig.start(.get("/a"))) }
             #expect(rig.api.breaker(forHost: "api.example.com") == nil)
             let error = try #require(await rig.httpError(of: rig.start(.get("/a"))))

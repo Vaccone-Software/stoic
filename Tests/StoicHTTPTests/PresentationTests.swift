@@ -5,7 +5,6 @@ import StoicSchema
 import StoicTesting
 import Testing
 
-/// `HTTPError: Presentable` (design/31): every case, as a person reads it.
 @Suite("HTTP errors, presented", .stoic())
 struct HTTPPresentationTests {
     static let now = TestClock.wallClockStart

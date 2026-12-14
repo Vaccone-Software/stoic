@@ -15,8 +15,6 @@ public struct LifecycleReading<L: Lifecycle>: Sendable {
     /// Whether timed steps stopped at their cap (64): a defective
     /// definition whose timeouts form a cycle.
     public let isTruncated: Bool
-    /// The event of the state's own timeout, when it fell due and did not
-    /// move the state.
     package let refusedTimeout: L.Event?
 
     /// Whether ``state`` is final.
@@ -120,10 +118,6 @@ extension LifecycleRecord {
             clockBehind: clockBehind, refusedTimeout: projection.refusedTimeout)
     }
 
-    // MARK: Projection
-
-    /// The record carried forward: entries and effects that a commit would
-    /// add, and the head they would leave.
     struct Projection {
         var state: L.State
         var since: Moment
@@ -155,7 +149,6 @@ extension LifecycleRecord {
         }
     }
 
-    /// Applies the timeouts due by `now`, in order, from the written state.
     func project(at now: Moment) -> Projection {
         var projection = Projection(state: state, since: since, updated: updated, sequence: sequence)
         var steps = 0
@@ -168,17 +161,12 @@ extension LifecycleRecord {
             }
             switch L.transition(from: projection.state, on: timeout.event) {
             case .to(let next, let effects):
-                // Dated at the due moment, raised to the latest entry's: a
-                // history's moments never go backwards, and an `.at` that had
-                // passed when the state was entered is dated at the entry.
                 projection.add(
                     from: projection.state, event: timeout.event, to: next, entered: true,
                     at: max(due, projection.updated), by: .timeout, because: timeout.reason, effects: effects,
                     record: key)
                 steps += 1
             case .stay, .refuse, .ignore, .invalid:
-                // A state whose own timeout does not move it: the read
-                // stops here, and `StateGraph.stuckTimeouts` names it.
                 projection.refusedTimeout = timeout.event
                 return projection
             }

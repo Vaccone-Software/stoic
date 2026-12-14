@@ -155,18 +155,9 @@ public actor Outbox<Item: Sendable> {
         let key: IdempotencyKey
         let sequence: UInt64
         let bytes: [UInt8]
-        /// Wall-clock milliseconds since 1970 at enqueue; `nil` for an entry
-        /// enqueued with no ``DeliveryPolicy/expiry`` (it never expires).
         let enqueuedAt: Int64?
     }
 
-    /// The pending entries in enqueue order, found by key in constant time.
-    ///
-    /// An array searched by key for every record made opening quadratic: a
-    /// journal of 20,000 pending entries took 17 seconds. Removal leaves a
-    /// hole that is skipped, and the holes are squeezed out once they
-    /// outnumber the entries, so every operation is amortised constant time
-    /// and the order never changes.
     private struct PendingQueue {
         private var slots: [Stored?] = []
         private var positions: [IdempotencyKey: Int] = [:]
@@ -179,7 +170,6 @@ public actor Outbox<Item: Sendable> {
 
         func stored(for key: IdempotencyKey) -> Stored? { positions[key].flatMap { slots[$0] } }
 
-        /// Adds an entry at the end; does nothing if its key is already pending.
         mutating func append(_ stored: Stored) {
             guard positions[stored.key] == nil else { return }
             positions[stored.key] = slots.count
@@ -192,7 +182,6 @@ public actor Outbox<Item: Sendable> {
             if slots.count > 32, slots.count > 2 * positions.count { squeeze() }
         }
 
-        /// The entries, in order.
         var entries: [Stored] { slots.compactMap { $0 } }
 
         private mutating func squeeze() {
@@ -214,18 +203,10 @@ public actor Outbox<Item: Sendable> {
     private let policy: DeliveryPolicy
     private let compactionThreshold: Int
     private var pending: PendingQueue
-    /// The keys of the last entries to settle, when the outbox remembers.
     private var settled: SettledKeys
 
-    /// Who may deliver: one at a time, so an entry is never attempted twice at
-    /// once and a run is never interleaved with another. A `Mutex` rather than
-    /// actor state so that a waiter's cancellation, which arrives on any
-    /// thread, can take it out of the queue at once.
     private let turn = Mutex(Turn())
 
-    /// Callers of ``deliver(_:using:)`` waiting for the outcome of one entry,
-    /// by watcher id: whatever attempt of that entry ends next (a run's, or
-    /// the watcher's own) is its answer.
     private var watchers: [UInt64: Watcher] = [:]
     private var nextWatcher: UInt64 = 0
 
@@ -363,8 +344,6 @@ public actor Outbox<Item: Sendable> {
         }
     }
 
-    /// The pending entries, and the settled keys remembered, rebuilt from
-    /// the snapshot and the log.
     private static func recover(
         _ journal: Journal, path: String, codec: OutboxCodec<Item>, policy: DeliveryPolicy, compactionThreshold: Int,
         rememberSettled: Int
@@ -381,8 +360,6 @@ public actor Outbox<Item: Sendable> {
             switch try Self.decodeRecord(record.bytes, path: path) {
             case .enqueue(let key, let item, let enqueuedAt):
                 pending.append(Stored(key: key, sequence: record.sequence, bytes: item, enqueuedAt: enqueuedAt))
-                // A key enqueued again after it settled (by an outbox that
-                // did not remember) is pending, not settled.
                 settled.remove(key)
             case .acknowledge(let key):
                 pending.remove(key)
@@ -393,8 +370,6 @@ public actor Outbox<Item: Sendable> {
             journal: journal, codec: codec, policy: policy, compactionThreshold: compactionThreshold, pending: pending,
             settled: settled)
     }
-
-    // MARK: Enqueue
 
     /// Persists `item` and returns the key it will be delivered under. The
     /// entry is durable when this returns.
@@ -423,16 +398,10 @@ public actor Outbox<Item: Sendable> {
         return try enqueue(encoded: encoded, key: key)
     }
 
-    /// Enqueues an item already encoded by this outbox's codec, as
-    /// ``enqueue(_:key:)`` does: for a store that keeps the encoded bytes
-    /// itself and hands them over without decoding them (an effect a newer
-    /// build wrote decodes only in that build).
     @discardableResult
     func enqueue(encoded: [UInt8], key: IdempotencyKey) throws(StoreError) -> IdempotencyKey {
         if pending.contains(key) { return key }
         if alreadySettled(key) { return key }
-        // Stamped only when the policy expires entries: an outbox that never
-        // does writes the record format every earlier release reads.
         let enqueuedAt = policy.expiry.map { _ in Self.milliseconds(Moment.now.sinceEpoch) }
         let record = try Self.enqueueRecord(key: key, item: encoded, enqueuedAt: enqueuedAt)
         let sequence = try journal.append(record)
@@ -440,14 +409,11 @@ public actor Outbox<Item: Sendable> {
         return key
     }
 
-    /// Whether `key` is remembered as settled, reported when it is.
     private func alreadySettled(_ key: IdempotencyKey) -> Bool {
         guard settled.contains(key) else { return false }
         StoreEvents.record(Event("store.outbox_already_settled", level: .info, fields: [.init("key", .string(key.rawValue))]))
         return true
     }
-
-    // MARK: Inspecting
 
     /// Whether the entry `key` names has settled (been delivered, discarded
     /// or expired) and is still remembered: always `false` for an outbox
@@ -476,8 +442,6 @@ public actor Outbox<Item: Sendable> {
             throw StoreError(kind: .corrupt, operation: "decode", detail: "entry \(stored.key) does not decode: \(error)")
         }
     }
-
-    // MARK: Delivery
 
     /// Delivers every pending entry, in order, and acknowledges each one the
     /// moment `deliver` returns ``DeliveryResult/delivered`` (or
@@ -515,7 +479,6 @@ public actor Outbox<Item: Sendable> {
             note(settled, for: stored.key, in: &report)
             if settled.stopsARun(under: policy.onFailure) { break }
         }
-        // Maintenance is not worth starting for a caller that has gone.
         if !Task.isCancelled { compactIfNeeded() }
         report.remaining = pending.count
         return report
@@ -548,8 +511,6 @@ public actor Outbox<Item: Sendable> {
         _ key: IdempotencyKey,
         using deliver: (Entry) async throws -> DeliveryResult
     ) async throws -> DeliveryOutcome {
-        // Registered before the wait: a run that is going may reach the entry
-        // while this waits, and its outcome must not be missed.
         let watcher = nextWatcher
         nextWatcher += 1
         watchers[watcher] = Watcher(key: key, outcome: nil)
@@ -565,16 +526,12 @@ public actor Outbox<Item: Sendable> {
         return note(settled, for: stored.key)
     }
 
-    /// What an entry's attempts came to, before it is reported.
     private enum Settled {
         case delivered(attempts: Int)
         case discarded(DiscardReason, attempts: Int)
         case failed(any Error, attempts: Int)
         case kept(attempts: Int)
 
-        /// Whether a run goes no further: an entry that did not leave the queue
-        /// for a reason of its own stops it under `.stopAtFirst`, so a later
-        /// entry cannot overtake it.
         func stopsARun(under mode: DeliveryPolicy.FailureMode) -> Bool {
             switch self {
             case .delivered, .discarded: false
@@ -583,8 +540,6 @@ public actor Outbox<Item: Sendable> {
         }
     }
 
-    /// One entry's whole delivery: expiry, decoding, the attempts under
-    /// `retry`, and the acknowledgement (or discard) they call for.
     private func attempt(
         _ stored: Stored, using deliver: (Entry) async throws -> DeliveryResult
     ) async throws -> Settled {
@@ -609,9 +564,6 @@ public actor Outbox<Item: Sendable> {
         var attempts = 0
         let result: DeliveryResult
         do {
-            // The entry's key is the attempts' key: a keyed `perform`
-            // inside `deliver` derives its own from it, the same on every
-            // attempt and every relaunch (design/22, Keys).
             result = try await retry(
                 policy.schedule, idempotencyKey: stored.key, budget: policy.budget, classify: policy.classify,
                 label: "outbox"
@@ -622,9 +574,6 @@ public actor Outbox<Item: Sendable> {
         } catch let cancellation as CancellationError {
             throw cancellation
         } catch where Task.isCancelled {
-            // `retry` cancelled during its backoff rethrows the last
-            // attempt's error, not `CancellationError`. The entry did not
-            // fail: the run was cancelled, and it stays pending.
             throw CancellationError()
         } catch {
             return .failed(error, attempts: attempts)
@@ -641,8 +590,6 @@ public actor Outbox<Item: Sendable> {
         }
     }
 
-    /// Records a settled entry in a run's report, as events, and for any
-    /// ``deliver(_:using:)`` waiting on it.
     private func note(_ settled: Settled, for key: IdempotencyKey, in report: inout DeliveryReport) {
         switch settled {
         case .delivered: report.delivered.append(key)
@@ -685,11 +632,6 @@ public actor Outbox<Item: Sendable> {
         return outcome
     }
 
-    // MARK: One at a time
-
-    /// How many ``deliver(_:using:)`` calls are waiting their turn: for the
-    /// tests, which must know a call has met the delivery in progress before
-    /// they let it finish.
     var waitingDeliveries: Int {
         turn.withLock { turn in
             guard case .held(let queue) = turn.holder else { return 0 }
@@ -697,7 +639,6 @@ public actor Outbox<Item: Sendable> {
         }
     }
 
-    /// Takes the turn if nobody holds it; a run that finds it taken gives up.
     private func takeTurnIfFree() -> Bool {
         turn.withLock { turn in
             guard case .free = turn.holder else { return false }
@@ -706,7 +647,6 @@ public actor Outbox<Item: Sendable> {
         }
     }
 
-    /// Takes the turn, waiting behind whoever holds it and whoever asked first.
     private func takeTurn() async throws {
         let id = turn.withLock { turn -> UInt64 in
             defer { turn.nextID += 1 }
@@ -715,9 +655,6 @@ public actor Outbox<Item: Sendable> {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 let immediate = turn.withLock { turn -> Result<Void, CancellationError>? in
-                    // Checked under the lock the cancellation handler takes: a
-                    // cancel that came first is seen here, one that comes after
-                    // finds the waiter queued.
                     if Task.isCancelled { return .failure(CancellationError()) }
                     switch turn.holder {
                     case .free:
@@ -745,7 +682,6 @@ public actor Outbox<Item: Sendable> {
         }
     }
 
-    /// Hands the turn to the first waiter, or frees it.
     private func endTurn() {
         let next = turn.withLock { turn -> CheckedContinuation<Void, any Error>? in
             guard case .held(var queue) = turn.holder, !queue.isEmpty else {
@@ -773,9 +709,6 @@ public actor Outbox<Item: Sendable> {
         settled.add(key)
     }
 
-    /// Folds the pending entries into a snapshot once the log is long. A
-    /// failure here loses nothing (the log is still complete), so it is
-    /// reported, not thrown: the delivery run's result matters more.
     private func compactIfNeeded() {
         guard journal.byteCount > compactionThreshold else { return }
         let snapshot = Self.encodeSnapshot(pending.entries, settled: settled.isRemembering ? settled.keys : nil)
@@ -794,8 +727,6 @@ public actor Outbox<Item: Sendable> {
     }
 }
 
-// MARK: - Record formats
-
 extension Outbox {
     enum Record {
         case enqueue(IdempotencyKey, [UInt8], enqueuedAt: Int64?)
@@ -810,17 +741,12 @@ extension Outbox {
         return bytes
     }
 
-    /// `0x01 | keyLength:u8 | key | item`, or, for an entry that carries the
-    /// time it was enqueued, `0x03 | keyLength:u8 | key | enqueuedAt:i64 | item`
-    /// (milliseconds since 1970). The first is what every release has written
-    /// and reads; the second is written only under ``DeliveryPolicy/expiry``.
     static func enqueueRecord(key: IdempotencyKey, item: [UInt8], enqueuedAt: Int64? = nil) throws(StoreError) -> [UInt8] {
         let key = try keyBytes(key)
         guard let enqueuedAt else { return [0x01, UInt8(key.count)] + key + item }
         return [0x03, UInt8(key.count)] + key + littleEndian(UInt64(bitPattern: enqueuedAt)) + item
     }
 
-    /// `0x02 | keyLength:u8 | key`
     static func acknowledgeRecord(key: IdempotencyKey) throws(StoreError) -> [UInt8] {
         let key = try keyBytes(key)
         return [0x02, UInt8(key.count)] + key
@@ -845,17 +771,6 @@ extension Outbox {
         }
     }
 
-    /// `count:u32 | (sequence:u64 | keyLength:u8 | key | itemLength:u32 | item)*`,
-    /// or, when any entry carries the time it was enqueued, the same with the
-    /// top bit of `count` set and each entry's `enqueuedAt:i64` (`Int64.min`
-    /// for none) after its `sequence`. The first is what every release has
-    /// written; the second only appears under ``DeliveryPolicy/expiry``.
-    ///
-    /// An outbox that remembers settled keys sets bit 30 of `count` and
-    /// writes them after the entries, oldest first:
-    /// `settledCount:u32 | (keyLength:u8 | key)*`. A release before this one
-    /// reads the flag as part of the count, finds the bytes too short for
-    /// that many entries, and refuses the snapshot as `.corrupt`.
     static func encodeSnapshot(_ entries: [Stored], settled: [IdempotencyKey]?) -> [UInt8] {
         let stamped = entries.contains { $0.enqueuedAt != nil }
         let flags = (stamped ? Self.stampedFlag : 0) | (settled != nil ? Self.rememberedFlag : 0)
@@ -869,8 +784,6 @@ extension Outbox {
         if let settled {
             bytes += littleEndian(UInt32(settled.count))
             for key in settled {
-                // Every key was checked at 255 bytes or fewer when its entry
-                // was enqueued.
                 let utf8 = Array(key.rawValue.utf8)
                 bytes += [UInt8(utf8.count)] + utf8
             }
@@ -881,23 +794,17 @@ extension Outbox {
     private static var stampedFlag: UInt32 { 0x8000_0000 }
     private static var rememberedFlag: UInt32 { 0x4000_0000 }
 
-    /// Whole milliseconds in `time` (since 1970, for a wall-clock reading).
     static func milliseconds(_ time: Duration) -> Int64 {
         let parts = time.components
         return parts.seconds &* 1000 &+ parts.attoseconds / 1_000_000_000_000_000
     }
 
-    /// Whether an entry enqueued at `enqueuedAt` is `maxAge` old at `now`
-    /// (both wall-clock milliseconds). A clock that has gone backwards makes an
-    /// entry younger, never expired.
     static func isExpired(enqueuedAt: Int64, now: Int64, maxAge: Duration) -> Bool {
         let (age, overflow) = now.subtractingReportingOverflow(enqueuedAt)
         guard !overflow, age >= 0 else { return false }
         return Duration.milliseconds(age) >= maxAge
     }
 
-    /// The entries of a snapshot, and the settled keys it remembers (none
-    /// for one written by an outbox that does not remember).
     static func decodeSnapshot(_ bytes: [UInt8], path: String) throws(StoreError) -> (entries: [Stored], settled: [IdempotencyKey]) {
         func corrupt() -> StoreError {
             StoreError(kind: .corrupt, operation: "outbox snapshot", path: path, detail: "malformed")
@@ -949,18 +856,11 @@ extension Outbox {
     }
 }
 
-// MARK: - Settled keys
-
 extension Outbox {
-    /// The keys of the last `capacity` entries to settle, in settlement
-    /// order, found in constant time: a queue that forgets its oldest.
     struct SettledKeys {
         let capacity: Int
-        /// Every key added and not yet forgotten, oldest first from `head`;
-        /// a key removed or added again since leaves a stale slot, skipped.
         private var order: [IdempotencyKey] = []
         private var head = 0
-        /// Each remembered key's index in `order`.
         private var positions: [IdempotencyKey: Int] = [:]
 
         init(capacity: Int) {
@@ -971,7 +871,6 @@ extension Outbox {
 
         func contains(_ key: IdempotencyKey) -> Bool { positions[key] != nil }
 
-        /// The remembered keys, oldest first.
         var keys: [IdempotencyKey] {
             order[head...].enumerated().compactMap { offset, key in positions[key] == head + offset ? key : nil }
         }
@@ -985,7 +884,6 @@ extension Outbox {
                 if positions[oldest] == head { positions[oldest] = nil }
                 head += 1
             }
-            // Squeeze out what has been forgotten once it outweighs the rest.
             if head > 64, head > order.count / 2 {
                 let live = keys
                 order = live

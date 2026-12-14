@@ -117,8 +117,6 @@ extension Finding {
 }
 
 extension String {
-    /// Trims spaces and tabs only. `trimmingCharacters` would pull in
-    /// Foundation for something this small.
     func trimmingSpaces() -> String {
         var slice = self[...]
         while let first = slice.first, first == " " || first == "\t" { slice = slice.dropFirst() }

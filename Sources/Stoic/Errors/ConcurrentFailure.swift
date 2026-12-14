@@ -32,9 +32,7 @@ public struct ConcurrentFailure<Failure: Error>: Error, CustomStringConvertible 
 public protocol Defect: Error {}
 
 extension Error {
-    /// Whether this error is a ``Defect``.
     var isDefect: Bool { self is any Defect }
 
-    /// Whether this error is a cancellation: never a failure, never retried.
     var isCancellation: Bool { self is CancellationError }
 }

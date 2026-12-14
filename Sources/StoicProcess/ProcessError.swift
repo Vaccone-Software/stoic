@@ -34,7 +34,6 @@ extension ProcessError: Retryable {
         switch self {
         case .inputFull: .retry
         case .couldNotStart(_, let errno), .couldNotPrepare(_, let errno):
-            // Out of processes or descriptors for a moment.
             errno == EAGAIN || errno == EMFILE || errno == ENFILE ? .retry : .stop
         case .pipeForDetached, .inputClosed: .stop
         }

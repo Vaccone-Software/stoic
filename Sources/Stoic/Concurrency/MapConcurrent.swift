@@ -34,7 +34,6 @@ public nonisolated(nonsending) func mapConcurrent<C: Collection, R: Sendable, Fa
 ) async throws(PolicyError<Failure>) -> [R] where C.Element: Sendable {
     let map = await boundedMap(Array(elements), limit: limit, stopOnFailure: true, transform: transform)
     if let first = map.failures.first {
-        // The event is bounded: past a handful the extra errors are only counted.
         let others = map.failures.dropFirst().prefix(8).enumerated().map { offset, failure in
             Event.Field("also_\(offset + 1)", .error(failure))
         }
@@ -48,8 +47,6 @@ public nonisolated(nonsending) func mapConcurrent<C: Collection, R: Sendable, Fa
     var values: [R] = []
     values.reserveCapacity(map.outcomes.count)
     for outcome in map.outcomes {
-        // Anything but a success here is the caller's cancellation: an
-        // element it left unstarted, or one whose failure it caused.
         guard case .success(let value)? = outcome else {
             throw .rejected(Rejection(.cancelled, label: label).attributingDeadline())
         }
@@ -79,25 +76,17 @@ public nonisolated(nonsending) func mapConcurrentResults<C: Collection, R: Senda
     var outcomes: [Result<R, Failure>] = []
     outcomes.reserveCapacity(map.outcomes.count)
     for outcome in map.outcomes {
-        // Unstarted elements (nil) can only be a cancelled caller's.
         guard let outcome else { throw Rejection(.cancelled, label: label).attributingDeadline() }
         outcomes.append(outcome)
     }
     return outcomes
 }
 
-/// What the engine of both maps saw.
 private struct BoundedMap<R, Failure: Error> {
-    /// One slot per element: `nil` for an element that never ran because
-    /// an earlier one failed or the caller was cancelled, or (when stopping
-    /// on failure) whose failure the caller's cancellation caused.
     var outcomes: [Result<R, Failure>?]
-    /// When stopping on failure: the failure that stopped the map, then
-    /// those of the others as they wound down, cancellations left out.
     var failures: [Failure] = []
 }
 
-/// The engine of both maps.
 private nonisolated(nonsending) func boundedMap<Element: Sendable, R: Sendable, Failure: Error>(
     _ elements: [Element],
     limit: Int,
@@ -130,17 +119,12 @@ private nonisolated(nonsending) func boundedMap<Element: Sendable, R: Sendable, 
         for _ in 0..<min(limit, elements.count) { startNext() }
         while let (index, outcome) = await group.next() {
             if stopped {
-                // Draining: cancelled work's outcome is not reported, but a
-                // failure of its own is.
                 if case .failure(let failure) = outcome, !containsCancellation(failure) {
                     map.failures.append(failure)
                 }
                 continue
             }
             if stopOnFailure, case .failure(let failure) = outcome {
-                // A cancelled caller's children fail because it was
-                // cancelled: that is its cancellation, not their failure.
-                // Its children are cancelled already; none starts again.
                 if Task.isCancelled { continue }
                 stopped = true
                 map.failures.append(failure)

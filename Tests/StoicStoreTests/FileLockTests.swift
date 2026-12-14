@@ -8,7 +8,6 @@ import Testing
 struct FileLockTests {
     struct Boom: Error {}
 
-    /// Awaits `task` and returns the rejection reason it threw, if it threw one.
     func rejection(of task: Task<Void, any Error>) async -> Rejection.Reason? {
         do {
             try await task.value
@@ -22,7 +21,7 @@ struct FileLockTests {
     func aSecondLockOnTheSamePathIsRefusedUntilTheFirstReleases() throws {
         let dir = try TempDirectory()
         let first = FileLock(path: dir.file("a.lock"))
-        let second = FileLock(path: dir.file("a.lock"))   // separate descriptor: conflicts like another process
+        let second = FileLock(path: dir.file("a.lock"))
         #expect(try first.tryAcquire())
         #expect(first.isHeld)
         #expect(try !second.tryAcquire(), "advisory exclusion between two open files")
@@ -38,8 +37,6 @@ struct FileLockTests {
         let dir = try TempDirectory()
         let survivor = FileLock(path: dir.file("a.lock"))
         do {
-            // Never released: dropping it closes the descriptor, which is
-            // what the kernel does for a process that dies holding it.
             let doomed = FileLock(path: dir.file("a.lock"))
             #expect(try doomed.tryAcquire())
             #expect(try !survivor.tryAcquire())
@@ -55,7 +52,7 @@ struct FileLockTests {
         #expect(throws: StoreError.self) { try lock.tryAcquire() }
         #expect(lock.isHeld, "the first hold is untouched")
         try lock.release()
-        try lock.release()   // harmless
+        try lock.release()
     }
 
     @Test(.failureMode("design/15", "another process holds the lock"), .timeLimit(.minutes(1)))
@@ -73,7 +70,7 @@ struct FileLockTests {
         await clock.waitForSleepers(count: 1)
         #expect(!waiter.isHeld, "polling, not blocking")
         await clock.advance(by: .milliseconds(25))
-        await clock.waitForSleepers(count: 1)   // tried again, still held, asleep again
+        await clock.waitForSleepers(count: 1)
         #expect(!waiter.isHeld)
         try holder.release()
         await clock.advance(by: .milliseconds(25))
@@ -111,7 +108,7 @@ struct FileLockTests {
         let clock = TestClock()
         let task = Task {
             try await withTestAmbient(clock: clock) {
-                try await waiter.acquire()   // no timeout: only cancellation ends it
+                try await waiter.acquire()
             }
         }
         await clock.waitForSleepers(count: 1)
@@ -128,7 +125,6 @@ struct FileLockTests {
         let dir = try TempDirectory()
         let lock = FileLock(path: dir.file("a.lock"))
         let task = Task {
-            // Wait to be cancelled, then ask for a lock that is free.
             while !Task.isCancelled { await Task.yield() }
             try await lock.acquire()
         }
@@ -197,13 +193,12 @@ struct FileLockTests {
         #expect(try second.tryAcquire())
         #expect(try !first.tryAcquire())
 
-        disk.crash()   // the process died: its open files, and their locks, are gone
+        disk.crash()
         let after = FileLock(path: "/app/a.lock", fileSystem: disk)
         #expect(try after.tryAcquire())
     }
 }
 
-/// A file system that implements none of the optional operations.
 private struct NoLocksFileSystem: FileSystem {
     func open(_ path: String, mode: OpenMode) throws(StoreError) -> OpenFile { OpenFile(rawValue: 3) }
     func read(_ file: OpenFile, at offset: Int, count: Int) throws(StoreError) -> [UInt8] { [] }
@@ -262,7 +257,7 @@ struct JournalLockTests {
     func aFailedOpenGivesTheLockBack() throws {
         let dir = try TempDirectory()
         try AtomicFile().write(bytes("snapshot"), to: dir.file("j.log.snapshot"))
-        try flipBit(in: dir.file("j.log.snapshot"), at: 24)   // corrupt: open throws .corrupt
+        try flipBit(in: dir.file("j.log.snapshot"), at: 24)
         let options = Journal.Options(crossProcessLock: true)
         let error = #expect(throws: StoreError.self) { try Journal.open(at: dir.file("j.log"), options: options) }
         #expect(error?.kind == .corrupt)

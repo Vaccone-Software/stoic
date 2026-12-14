@@ -46,8 +46,6 @@ public struct SchemaGenerator<Value: Sendable>: Sendable {
         self.configuration = configuration
     }
 
-    // MARK: Valid values
-
     /// A valid sample, drawn from `generator`.
     public func sample<R: RandomNumberGenerator>(using generator: inout R) throws(GenerationFailure) -> Sample<Value> {
         var maker = ValueMaker(random: SplitMix64(seed: generator.next()), configuration: configuration)
@@ -101,10 +99,6 @@ public struct SchemaGenerator<Value: Sendable>: Sendable {
         return found
     }
 
-    /// The same, for the transforms that are a Codable leaf
-    /// (``Schema/codable(_:examples:decoding:encoding:)``): a typed value
-    /// refuses almost any JSON a generator draws, so for them examples are
-    /// not an improvement but the only way to generate anything.
     var codableLeavesWithoutExamples: [String] {
         var found: [String] = []
         var seen: Set<String> = []
@@ -136,8 +130,6 @@ public struct SchemaGenerator<Value: Sendable>: Sendable {
         }
     }
 
-    // MARK: Shrinking
-
     /// Simpler versions of `sample` that the schema accepts, simplest first.
     public func shrink(_ sample: Sample<Value>) -> [Sample<Value>] {
         var found: [Sample<Value>] = []
@@ -164,8 +156,6 @@ public struct SchemaGenerator<Value: Sendable>: Sendable {
         }
         return current
     }
-
-    // MARK: Invalid documents
 
     /// Every minimal violation `document` admits, in a stable order.
     ///

@@ -1,7 +1,4 @@
 // expect-error: type 'ByDevice' does not conform to protocol 'PermissionPolicy'
-//
-// Nor can a permission policy take an attested request as its principal:
-// a policy's principals carry principal evidence (design/29).
 import Stoic
 import StoicAttestation
 

@@ -4,7 +4,6 @@ import Testing
 
 @Suite("Inactivity", .timeLimit(.minutes(1)))
 struct InactivityTests {
-    /// Lets work that is ready to run run.
     func settle() async {
         for _ in 0..<50 { await Task.yield() }
     }
@@ -42,10 +41,10 @@ struct InactivityTests {
         await clock.advance(by: .seconds(6))
         let mark = clock.totalSleeps
         inactivity.poke()
-        await clock.advance(by: .seconds(4))   // 10: the first wait ends, sees the poke, sleeps again
+        await clock.advance(by: .seconds(4))
         await clock.waitForSleepers(newerThan: mark)
         #expect(!done.value)
-        await clock.advance(by: .seconds(5))   // 15: still a second short of 6 + 10
+        await clock.advance(by: .seconds(5))
         await settle()
         #expect(!done.value)
         await clock.advance(by: .seconds(1))
@@ -57,8 +56,6 @@ struct InactivityTests {
     func sleepIsNotSilence() async {
         let clock = TestClock()
         await withTestAmbient(clock: clock) {
-            // Made with no clock: the ambient liveness clock, which a
-            // sleeping machine does not advance; the wall clock jumps.
             let inactivity = Inactivity(after: .seconds(600), label: "session")
             clock.jumpWallClock(by: .seconds(3600))
             #expect(!inactivity.isQuiet)
@@ -77,7 +74,7 @@ struct InactivityTests {
         await clock.waitForSleepers(count: 1)
         await clock.advance(by: .seconds(10))
         #expect(await eventually { spells.value.count == 1 })
-        await clock.advance(by: .seconds(60))   // the same spell, longer: nothing new
+        await clock.advance(by: .seconds(60))
         await settle()
         #expect(spells.value == [.seconds(10)])
         let mark = clock.totalSleeps
@@ -90,13 +87,6 @@ struct InactivityTests {
         #expect(StoicTest.events.events(named: "inactivity.quiet").count == 2)
     }
 
-    /// A poke that lands as the watcher turns from one spell to wait for
-    /// the next is heard. 0.9.0 read whether the spell had been reported and
-    /// registered for the next poke in two steps, and a poke between them was
-    /// lost: the watcher waited for another poke, and the quiet that followed
-    /// was never reported (75 of 2,000 rounds on an M-series Mac). Raced on
-    /// real threads; a correct round always reaches the clock, a lost one
-    /// never does, so the first lost round ends the test.
     @Test(.stoic(seed: 7), .failureMode("design/34", "a poke lands as a watcher turns to wait for one"))
     func aPokeAsTheWatcherTurnsToTheNextSpellIsHeard() async throws {
         for round in 0..<500 {
@@ -114,7 +104,6 @@ struct InactivityTests {
             await clock.waitForSleepers(count: 1)
             await clock.advance(by: .seconds(10))
             #expect(await eventually { first.value == .seconds(10) })
-            // The watcher turns to the next spell as the work pokes, on two threads.
             turn.mutate { $0 = true }
             await Task.detached { inactivity.poke() }.value
             let heard = await eventually { clock.sleeperCount == 1 }
@@ -173,12 +162,6 @@ struct InactivityTests {
         #expect(await spells.value == 0)
     }
 
-    /// A poke made before the waiter has registered is not its next poke,
-    /// so the test pokes until the waiter hears one: a fixed number of
-    /// yields was not enough on a three-core CI runner, the one poke came
-    /// first, and the test waited for another forever (0.9.0's release run
-    /// hung on it). Bounded, and a waiter that hears nothing is not awaited,
-    /// so it can fail but never hang.
     @Test(.stoic(seed: 6))
     func aPokeWakesThoseWaitingForOne() async throws {
         let clock = TestClock()
@@ -190,8 +173,6 @@ struct InactivityTests {
         }
         let wasHeard = await eventually { inactivity.poke(); return heard.value }
         #expect(wasHeard, "no poke reached the waiter")
-        // Awaited only once it has heard: a waiter that never does is left
-        // cancelled, so a lost wake-up fails the test instead of hanging it.
         waiting.cancel()
         if wasHeard { try await waiting.value }
     }

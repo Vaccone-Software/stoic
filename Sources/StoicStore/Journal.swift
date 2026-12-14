@@ -216,15 +216,11 @@ public final class Journal: Sendable {
         var lastSequence: UInt64
         var snapshot: Snapshot?
         var poison: StoreError?
-        /// Damage skipped in the middle of the log at open, still in the file
-        /// until a compaction cuts it.
         var corruption: [Corruption]
     }
 
     private let state: Mutex<State>
-    /// The cross-process lock, held from `open` until `close` (or deinit).
     private let lock: FileLock?
-    /// Says to ``remove(at:fileSystem:)`` that this journal is open.
     private let registration: JournalRegistration
 
     private var snapshotPath: String { path + ".snapshot" }
@@ -240,17 +236,12 @@ public final class Journal: Sendable {
     }
 
     deinit {
-        // A journal dropped without `close()` still releases its descriptor.
-        // Nothing can be reported from a deinit, and every record is already
-        // durable (append syncs before returning), so a failed close loses nothing.
         if let file = state.withLock({ $0.file }) {
             do throws(StoreError) {
                 try fileSystem.close(file)
             } catch {}  // stoic:allow(swallowed-error): nothing can be reported from a deinit (see above)
         }
     }
-
-    // MARK: Opening
 
     /// Opens the journal at `path`, repairing a torn tail and finishing an
     /// interrupted compaction.
@@ -298,7 +289,6 @@ public final class Journal: Sendable {
         }
     }
 
-    /// Opens with `lock` (already held, or `nil`); releases it if the open fails.
     private static func open(
         at path: String, fileSystem: any FileSystem, options: Options, holding lock: FileLock?
     ) throws(StoreError) -> Journal {
@@ -308,7 +298,6 @@ public final class Journal: Sendable {
             do throws(StoreError) {
                 try lock?.release()
             } catch {
-                // The open's failure is the one worth reporting.
             }
             throw error
         }
@@ -324,14 +313,13 @@ public final class Journal: Sendable {
         let created = try !fileSystem.exists(path)
         let file = try fileSystem.open(path, mode: .readWriteCreate)
         do throws(StoreError) {
-            if created { try fileSystem.syncDirectory(directory) }   // the name is part of the data
+            if created { try fileSystem.syncDirectory(directory) }
 
             let size = try fileSystem.size(of: file)
             let contents = try fileSystem.read(file, at: 0, count: size)
             let through = snapshot?.through ?? 0
             let scan = Journal.scan(contents, maxRecordSize: options.maxRecordSize, after: through)
             if let first = scan.corruption.first, options.middleDamage == .refuse {
-                // Before anything is changed, not even a torn tail cut.
                 throw StoreError(
                     kind: .corrupt, operation: "open", path: path,
                     detail: "\(first.length) bytes at offset \(first.offset) fail verification with intact records after them (\(scan.corruption.count) such stretches, \(scan.corruption.reduce(0) { $0 + $1.lostRecords }) records lost); the file was left untouched"
@@ -358,8 +346,6 @@ public final class Journal: Sendable {
             var inLog = scan.records
             let stale = inLog.prefix { $0.sequence <= through }.count
             if stale == inLog.count, stale > 0 {
-                // Every record is covered by the snapshot: a compaction stopped
-                // between writing the snapshot and truncating the log. Finish it.
                 try fileSystem.truncate(file, to: 0)
                 try fileSystem.fullSync(file)
                 end = 0
@@ -370,8 +356,6 @@ public final class Journal: Sendable {
                 records: inLog.count - (end == 0 ? 0 : stale), corruption: scan.corruption, lostSnapshot: lostSnapshot
             )
             if lostSnapshot {
-                // Accepted: later opens no longer refuse. A crash before the
-                // removal is durable only means the next open is asked again.
                 try fileSystem.remove(path + Self.lostSnapshotSuffix)
                 try fileSystem.syncDirectory(directory)
             }
@@ -385,7 +369,6 @@ public final class Journal: Sendable {
             do throws(StoreError) {
                 try fileSystem.close(file)
             } catch {
-                // The open failed for another reason; report that one.
             }
             throw error
         }
@@ -393,12 +376,6 @@ public final class Journal: Sendable {
 
     static let lostSnapshotSuffix = ".snapshot-lost"
 
-    /// Whether the snapshot was lost and `options` accept that; throws if it
-    /// was lost and they do not.
-    ///
-    /// A corrupt snapshot is found here, and the tombstone recording its loss
-    /// is made durable *before* the snapshot is quarantined: a crash between
-    /// the two leaves both, never a journal that opens as if it had none.
     private static func checkLostSnapshot(at path: String, fileSystem: any FileSystem, options: Options) throws(StoreError) -> Bool {
         let snapshotPath = path + ".snapshot"
         let tombstone = path + lostSnapshotSuffix
@@ -433,20 +410,12 @@ public final class Journal: Sendable {
         return Snapshot(through: readLittleEndian(stored.bytes, at: 0), bytes: Array(stored.bytes[8...]))
     }
 
-    // MARK: Framing
+    static let headerSize = 16
 
-    static let headerSize = 16   // length, crc, sequence
-
-    /// The top two bits of `length` tie the records of a batch together:
-    /// `more` on every record but the last, `joined` on every record but the
-    /// first. A record appended alone has neither, which is the format every
-    /// earlier release wrote, so their logs read as they always did.
     static let moreFlag: UInt32 = 1 << 31
     static let joinedFlag: UInt32 = 1 << 30
     static let lengthMask: UInt32 = joinedFlag - 1
 
-    /// The largest payload the format can frame: `length` (payload and
-    /// sequence) has 30 bits.
     static let largestPayload = Int(lengthMask) - 8
 
     static func frame(_ payload: [UInt8], sequence: UInt64, more: Bool = false, joined: Bool = false) -> [UInt8] {
@@ -459,28 +428,19 @@ public final class Journal: Sendable {
         return lengthBytes + littleEndian(crc.value) + body
     }
 
-    /// What a scan of the log found.
     struct Scan {
-        /// The intact records, in order, with damaged stretches between them skipped.
         var records: [Record] = []
-        /// Where the last intact record ends. Whatever follows is a torn tail.
         var validEnd = 0
-        /// Damaged stretches with intact records after them.
         var corruption: [Corruption] = []
     }
 
-    /// One frame that verified.
     private struct Frame {
         let record: Record
         let end: Int
-        /// More records of its batch follow it.
         let more: Bool
-        /// It is not the first record of its batch.
         let joined: Bool
     }
 
-    /// A frame is intact when it fits, is within the size limit, has a valid
-    /// checksum and carries a sequence number above `previous`.
     private static func intactFrame(
         in bytes: [UInt8], at offset: Int, after previous: UInt64, maxRecordSize: Int
     ) -> Frame? {
@@ -501,50 +461,13 @@ public final class Journal: Sendable {
         )
     }
 
-    /// The intact records of `bytes`, where the last one ends, and the
-    /// damaged stretches skipped between them.
-    ///
-    /// A bad frame is either a **torn tail** (a crash cut the last write, or
-    /// left a hole of zeros), or **damage in the middle** (a flipped bit, a
-    /// bad sector) with records after it. They are told apart by looking
-    /// ahead: if some later offset holds an intact frame, the stretch up to it
-    /// is damage, skipped, and the scan carries on there; if none does, the
-    /// bad frame and everything after it is a tail, and `validEnd` stops
-    /// before it. A flipped bit in the *last* record is therefore a tail,
-    /// which no format without a marker could tell from a crash.
-    ///
-    /// The format has no sync marker, so "intact frame" is the only signal:
-    /// a length that fits, a CRC-32C that matches, a sequence above the last.
-    /// A candidate must also be *plausible*: the records missing between it
-    /// and the last good one (the gap in sequence numbers) must fit in the
-    /// bytes skipped, at no fewer than `headerSize` each. That rejects a
-    /// framed record that happens to sit inside a damaged payload, unless its
-    /// sequence number is also just right (see design/15).
-    ///
-    /// **A batch is all or nothing, unless a later one proves it was kept.**
-    /// A batch's records are one write, and a crash may keep any of its pages
-    /// and not others, so its records are held back until its last one (the
-    /// one without `more`) verifies. A batch cut short by a bad frame with no
-    /// later batch after it is a torn tail, dropped whole: a crash during a
-    /// batch never leaves part of it. A later batch is proof the damaged one
-    /// was acknowledged (appends are serial, each synced before the next
-    /// begins), so then the damage is in the middle and every record of the
-    /// damaged batch that verifies is kept, as for single records.
-    ///
-    /// - Parameter through: The last sequence a snapshot covers, which the
-    ///   first record's gap is measured from.
     static func scan(_ bytes: [UInt8], maxRecordSize: Int, after through: UInt64 = 0) -> Scan {
         var scan = Scan()
         var offset = 0
-        // The last record committed, and the batch being read.
         var committed: UInt64 = 0
         var batch: [Record] = []
         var batchStart = 0
-        // Damage skipped just before the batch being read: it counts only if
-        // the batch completes.
         var damageBeforeBatch: Corruption?
-        // Inside a damaged batch that a later one (starting here) proves was
-        // acknowledged: its intact records count as they come.
         var salvageUntil: Int?
 
         func commit(_ records: [Record], end: Int) {
@@ -555,10 +478,6 @@ public final class Journal: Sendable {
             committed = records.last!.sequence
         }
 
-        /// The nearest offset in `range` holding an intact frame (one that
-        /// starts a batch, if `batchStart`) whose gap in sequence numbers fits
-        /// the bytes skipped since `damageStart`, and the records that gap says
-        /// were lost.
         func plausible(in range: ClosedRange<Int>, damageStart: Int, batchStart: Bool) -> (offset: Int, lost: Int, baseline: UInt64)? {
             let baseline = max(committed, through)
             for probe in range where probe + headerSize <= bytes.count {
@@ -591,11 +510,8 @@ public final class Journal: Sendable {
                     continue
                 }
             }
-            // Damage, or the tail. Without a later batch to prove otherwise,
-            // it is the tail, and a batch being read goes with it.
             let damageStart = batch.isEmpty ? (damageBeforeBatch?.offset ?? offset) : batchStart
             guard let proof = plausible(in: (offset + 1)...bytes.count, damageStart: damageStart, batchStart: true) else { break }
-            // The batch being read was acknowledged: what of it verified stays.
             var stretchStart = damageStart
             if !batch.isEmpty {
                 commit(batch, end: offset)
@@ -604,8 +520,6 @@ public final class Journal: Sendable {
             } else {
                 damageBeforeBatch = nil
             }
-            // Resume at the nearest record that verifies, joined or not, up to
-            // the batch that proved the damage is in the middle.
             guard let resume = plausible(in: (offset + 1)...proof.offset, damageStart: stretchStart, batchStart: false) else { break }
             damageBeforeBatch = Corruption(
                 offset: stretchStart, length: resume.offset - stretchStart, lostRecords: resume.lost,
@@ -616,8 +530,6 @@ public final class Journal: Sendable {
         }
         return scan
     }
-
-    // MARK: Appending
 
     /// Appends one record and returns its sequence number, after the record is
     /// on stable storage.
@@ -677,8 +589,6 @@ public final class Journal: Sendable {
         }
     }
 
-    /// Frames, writes and syncs `payloads` (not empty, already validated) at
-    /// the journal's end, under its lock.
     private func write(_ payloads: [[UInt8]], to file: OpenFile, state: inout State) throws(StoreError) -> [UInt64] {
         var bytes: [UInt8] = []
         var sequences: [UInt64] = []
@@ -697,10 +607,6 @@ public final class Journal: Sendable {
         do throws(StoreError) {
             try fileSystem.fullSync(file)
         } catch {
-            // The failed sync dropped this write from durability, but readers
-            // can still see it. Cut it back before poisoning, or reopen would
-            // commit bytes no later sync can make durable, and the next append
-            // could zero-fill a hole where they were.
             rollBack(file, to: state.end, state: &state)
             if state.poison == nil {
                 state.poison = StoreError(
@@ -715,7 +621,6 @@ public final class Journal: Sendable {
         return sequences
     }
 
-    /// Cuts the file back to `end`. If even that fails, the journal's end is unknown.
     private func rollBack(_ file: OpenFile, to end: Int, state: inout State) {
         do throws(StoreError) {
             try fileSystem.truncate(file, to: end)
@@ -732,8 +637,6 @@ public final class Journal: Sendable {
         return file
     }
 
-    // MARK: Reading
-
     /// The snapshot and every record after it, read back from the file.
     ///
     /// - Throws: `.corrupt` if the file no longer verifies: it was damaged
@@ -749,8 +652,6 @@ public final class Journal: Sendable {
         let bytes = try fileSystem.read(file, at: 0, count: state.end)
         let through = state.snapshot?.through ?? 0
         let scan = Journal.scan(bytes, maxRecordSize: options.maxRecordSize, after: through)
-        // What open found and skipped is known and reported; anything else is
-        // damage that appeared since.
         guard scan.validEnd == state.end, scan.corruption == state.corruption else {
             let first = scan.corruption.first { !state.corruption.contains($0) }
             throw StoreError(
@@ -766,8 +667,6 @@ public final class Journal: Sendable {
 
     /// The size of the log file in bytes; a signal for when to compact.
     public var byteCount: Int { state.withLock { $0.end } }
-
-    // MARK: Compacting
 
     /// Replaces the log with a snapshot. `fold` receives the current replay
     /// (snapshot and records) and returns the bytes of the new snapshot; it
@@ -796,8 +695,6 @@ public final class Journal: Sendable {
             let current = try replay(file, state: state)
             let through = state.lastSequence
             guard let bytes = fold(current, through) else { return false }
-            // The truncation below destroys the damaged bytes; keep a copy of
-            // the log first, so what could not be read is at least not gone.
             let saved = state.corruption.isEmpty ? nil : try saveDamagedLog(file, end: state.end)
             try AtomicFile(fileSystem: fileSystem).write(littleEndian(through) + bytes, to: snapshotPath)
             state.snapshot = Snapshot(through: through, bytes: bytes)
@@ -805,9 +702,6 @@ public final class Journal: Sendable {
                 try fileSystem.truncate(file, to: 0)
                 try fileSystem.fullSync(file)
             } catch {
-                // The snapshot is durable and covers every record, so the log
-                // is merely stale; but whether the truncation reached the disk
-                // is unknown.
                 state.poison = StoreError(kind: .poisoned, operation: "compact", path: path, detail: "truncating the log failed (\(error)); reopen")
                 throw error
             }
@@ -823,8 +717,6 @@ public final class Journal: Sendable {
         }
     }
 
-    /// Writes the log as it stands, damage and all, to `<path>.corrupt-N`
-    /// (the next free N), durably, and returns where.
     private func saveDamagedLog(_ file: OpenFile, end: Int) throws(StoreError) -> String {
         let contents = try fileSystem.read(file, at: 0, count: end)
         let directory = StorePath.directory(of: path)
@@ -846,8 +738,6 @@ public final class Journal: Sendable {
     /// Releases the file, and the cross-process lock if it holds one.
     /// Further calls throw.
     public func close() throws(StoreError) {
-        // Closed as far as `remove(at:)` is concerned even if the descriptor
-        // fails to close: nothing here uses the file again.
         defer { registration.release() }
         try state.withLock { (state) throws(StoreError) in
             guard let file = state.file else { return }

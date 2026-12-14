@@ -21,7 +21,6 @@ private struct SignUpFull: Error, Presentable {
     }
 }
 
-/// An app error that wraps a Stoic one, and decides how it reads.
 private struct SyncFailed: Error, Presentable {
     let underlying: any Error
     var presentation: Presentation {
@@ -29,7 +28,6 @@ private struct SyncFailed: Error, Presentable {
     }
 }
 
-/// An error that carries a server's own reference.
 private struct ServerSaid: Error, Presentable {
     let reference: SupportReference
     var presentation: Presentation {
@@ -45,8 +43,6 @@ private func operationError(
     return OperationError(stop: stop, outcome: outcome, last: last, attempts: 2, safety: safety, idempotencyKey: nil)
 }
 
-/// design/31's table as data: every Stoic error, the key and recovery it
-/// presents as. A changed row is a reviewed diff.
 @Suite("Presenting failures", .stoic())
 struct PresentationTests {
     struct Row: Sendable, CustomStringConvertible {
@@ -141,7 +137,6 @@ struct PresentationTests {
         Row(name: "ReconcileError.holdChanged", error: ReconcileError.holdChanged, key: "stoic.lifecycle.conflict", recovery: .tryAgain),
     ]
 
-    /// Every way a Stoic layer can carry an error to the screen.
     static let wrappers: [(name: String, wrap: @Sendable (any Error) -> any Error)] = [
         ("bare", { $0 }),
         ("Report", { Report($0).adding(Report.Frame("saving the commitment")) }),
@@ -353,7 +348,6 @@ struct PresentationTests {
     @Test func aSelfWrappingChainEndsAtTheGenericWords() throws {
         var error: any Error = Opaque()
         for _ in 0..<100 { error = Report(PolicyError<any Error>.failed(error)) }
-        // Kept out of the macros, which would describe the whole chain.
         let key = error.presented()?.message.key
         #expect(key == "stoic.failure")
     }

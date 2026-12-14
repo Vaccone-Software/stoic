@@ -88,7 +88,6 @@ struct HTTPPrivacyTests {
                 for field in event.fields {
                     let text = field.description
                     for secret in Self.secrets where text.contains(secret) {
-                        // The query string is the one place a secret may appear, and only as a private field.
                         #expect(event.name == "http.request" && field.key == "query" && field.privacy == .private, "\(event)")
                     }
                 }

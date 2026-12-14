@@ -80,9 +80,6 @@ public final class FakeBackgroundScheduler: BackgroundTaskScheduling {
     }
 }
 
-/// Identity of the calling thread. A handler installed from the unstructured
-/// task the job schedules runs on some other thread, so it cannot pass for
-/// one installed before `launch` returns.
 private func currentThreadID() -> UInt64 {
     #if canImport(Darwin)
     var id: UInt64 = 0
@@ -105,7 +102,6 @@ public final class FakeBackgroundTask: BackgroundTaskHandle {
     public let identifier: String
     private let expiresImmediately: Bool
     private let state = Mutex(State())
-    /// The thread inside `launch`, while that call is on the stack.
     private let launchThread = Mutex<UInt64?>(nil)
 
     /// - Parameters:

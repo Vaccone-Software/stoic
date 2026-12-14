@@ -35,8 +35,6 @@ struct SealedFileTests {
         }
     }
 
-    // MARK: Round trip
-
     @Test(.failureMode("design/24", "a file is written and read back"))
     func aWrittenFileReadsBackAndIsNotPlaintextOnDisk() throws {
         let disk = try Self.disk()
@@ -65,7 +63,6 @@ struct SealedFileTests {
         let custom = SealedFile(keyring: ring, fileSystem: disk, options: .init(newFileMode: 0o640))
         try custom.write(Self.old, to: "/d/other", context: Self.context)
         #expect(try disk.permissions(of: "/d/other") == 0o640)
-        // A replacement keeps the mode of what it replaces, as AtomicFile does.
         try Self.plant(bytes("x"), at: "/d/wide", on: disk, mode: 0o644)
         try file.write(Self.old, to: "/d/wide", context: Self.context)
         #expect(try disk.permissions(of: "/d/wide") == 0o644)
@@ -81,8 +78,6 @@ struct SealedFileTests {
         #expect((attributes[.posixPermissions] as? NSNumber)?.uint16Value == 0o600)
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["notes"])
     }
-
-    // MARK: Previous generations
 
     @Test(.failureMode("design/24", "a previous generation is kept"))
     func aPreviousGenerationIsSealedToo() throws {
@@ -104,7 +99,7 @@ struct SealedFileTests {
         let file = SealedFile(keyring: ring, fileSystem: disk, options: .init(keepPrevious: true))
         try file.write(Self.old, to: Self.path, context: Self.context)
         try file.write(Self.new, to: Self.path, context: Self.context)
-        try disk.remove(Self.path)         // the instant between the demotion and the rename
+        try disk.remove(Self.path)
         #expect(try file.read(Self.path, context: Self.context) == Self.old)
     }
 
@@ -123,28 +118,21 @@ struct SealedFileTests {
         #expect(disk.files == before, "nothing renamed, quarantined or removed")
     }
 
-    // MARK: Failures are told apart, and nothing is touched
-
     @Test(.failureMode("design/24", "a file is plaintext, altered, cut, or sealed under a key that is gone"))
     func eachFailureIsItsOwnKindAndTheFileIsLeftAsItIs() throws {
         let disk = try Self.disk()
         let (ring, custody) = try makeRing()
         let file = SealedFile(keyring: ring, fileSystem: disk)
 
-        // Plaintext.
         try Self.plant(Self.old, at: "/d/plain", on: disk)
-        // Altered.
         try file.write(Self.old, to: "/d/altered", context: Self.context)
         var altered = try #require(disk.contents(of: "/d/altered"))
         altered[40] ^= 1
         try disk.remove("/d/altered")
         try Self.plant(altered, at: "/d/altered", on: disk)
-        // Cut.
         let sealed = try Sealing.seal(Self.old, context: Self.context, key: ring.current)
         try Self.plant(Array(sealed.prefix(20)), at: "/d/cut", on: disk)
-        // Moved to another context: the same file, read as another object.
         try file.write(Self.old, to: "/d/moved", context: Self.context)
-        // Sealed under a key the ring never held.
         try Self.plant(try Sealing.seal(Self.old, context: Self.context, key: .generate()), at: "/d/stranger", on: disk)
 
         let before = disk.files
@@ -161,7 +149,6 @@ struct SealedFileTests {
         #expect(failure("/d/moved", SealContext("app.notes", "n2")) == .tampered)
         if case .unknownKey? = failure("/d/stranger") {} else { Issue.record("a stranger's key is unknown") }
 
-        // The key is lost with its custody: the data is intact, the key is not.
         let rebuilt = try Keyring.open(name: "other", custody: InMemoryKeyCustody(), ifMissing: .create).keyring
         let afterLoss = SealedFile(keyring: rebuilt, fileSystem: disk)
         do throws(SealedStoreError) { _ = try afterLoss.read("/d/moved", context: Self.context) } catch {
@@ -197,15 +184,12 @@ struct SealedFileTests {
             if case .store(let store) = error { #expect(store.kind == .diskFull) } else { Issue.record("\(error)") }
         }
         #expect(try file.read(Self.path, context: Self.context) == Self.old)
-        // A lost directory sync is durabilityUnknown, with the new contents in place.
         disk.inject(EIO, on: .syncDirectory)
         do throws(SealedStoreError) { try file.write(Self.new, to: Self.path, context: Self.context) } catch {
             if case .store(let store) = error { #expect(store.kind == .durabilityUnknown) } else { Issue.record("\(error)") }
         }
         #expect(try file.read(Self.path, context: Self.context) == Self.new)
     }
-
-    // MARK: Crash consistency
 
     @Test(.failureMode("design/24", "the process dies at any instruction of a write"), arguments: [false, true])
     func aWriteIsOldOrNewNeverTornNeverPlaintext(keepPrevious: Bool) throws {
@@ -249,19 +233,16 @@ struct SealedFileTests {
         }
     }
 
-    // MARK: Adopting plaintext
-
     @Test(.failureMode("design/24", "a plaintext file is adopted"))
     func adoptingSealsInPlaceAndLeavesNoPlaintextCopy() throws {
         let disk = try Self.disk()
         let (ring, _) = try makeRing()
-        // keepPrevious on: adoption must not keep the plaintext as a generation.
         let file = SealedFile(keyring: ring, fileSystem: disk, options: .init(keepPrevious: true))
         try Self.plant(Self.old, at: Self.path, on: disk)
         try Self.plant(bytes("OLDER-PLAINTEXT-MARKER generation"), at: Self.path + ".previous", on: disk)
         try Self.plant(bytes("STALE-PLAINTEXT-MARKER temporary"), at: Self.path + ".tmp", on: disk)
 
-        #expect(throws: SealedStoreError.self) { try file.read(Self.path, context: Self.context) }   // reports notSealed first
+        #expect(throws: SealedStoreError.self) { try file.read(Self.path, context: Self.context) }
         #expect(try file.adopt(path: Self.path, context: Self.context) == .adopted)
 
         #expect(try file.read(Self.path, context: Self.context) == Self.old)
@@ -310,7 +291,6 @@ struct SealedFileTests {
                     let leaked = filesHolding(bytes("PLAINTEXT-MARKER"), on: disk)
                     guard leaked.isEmpty else { return "adopt had returned, and plaintext is in \(leaked)" }
                 }
-                // Recovery is calling it again, and it must finish the job.
                 _ = try file.adopt(path: Self.path, context: Self.context)
                 guard try file.read(Self.path, context: Self.context) == Self.old else { return "after a rerun the value is not the plaintext" }
                 let after = filesHolding(bytes("PLAINTEXT-MARKER"), on: disk)
@@ -336,8 +316,6 @@ struct SealedFileTests {
         #expect(try manager.contentsOfDirectory(atPath: dir.file("real")) == ["notes"], "the plaintext previous generation beside the target is gone")
         #expect(try file.read(dir.file("links/notes"), context: Self.context) == Self.old)
     }
-
-    // MARK: Events
 
     @Test(.failureMode("design/24", "a key, error or event is printed, logged or reflected over"))
     func eventsCarryNoPlaintextKeyOrContextId() async throws {

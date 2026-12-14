@@ -52,8 +52,6 @@ struct MigrationOperationTests {
     }
 
     @Test func aMoveWithOnePathInsideTheOtherIsRefusedWhereItIsDeclared() async {
-        // `a` to `a.b` put the value inside itself and then deleted it with
-        // its old place: `{"a": {"x": 1}}` became `{}`.
         await #expect(processExitsWith: .failure) { _ = Migration.Operation.move("a", to: "a.b") }
         await #expect(processExitsWith: .failure) { _ = Migration.Operation.move("a.b", to: "a") }
         await #expect(processExitsWith: .failure) {
@@ -73,7 +71,6 @@ struct MigrationOperationTests {
         let result = try run(
             [.setIfAbsent("a", 9), .setIfAbsent("b", 9), .setIfAbsent("n.m", "x")], on: #"{"a": 1}"#)
         #expect(result == json(#"{"a": 1, "b": 9, "n": {"m": "x"}}"#))
-        // An explicit null is a value: it is not replaced.
         #expect(try run([.setIfAbsent("a", 9)], on: #"{"a": null}"#) == json(#"{"a": null}"#))
     }
 
@@ -196,16 +193,11 @@ struct VersionedObjectTests {
     }
 
     @Test(.failureMode("design/06", "a default changed between releases")) func pinDefaultKeepsTheValueAnOldDocumentMeant() {
-        // Version 1's default speed was 600 and a sparse v1 file omits it.
-        // Version 4's default is 1200: without the pin the user's speed
-        // would silently double.
         let old = decode(Prefs.schema, #"{"version": 1}"#)
         #expect(old.value?.scrollSpeed == 600)
         #expect(Prefs().scrollSpeed == 1200)
-        // The same omission in a current document means the current default.
         #expect(decode(Prefs.schema, #"{"version": 4}"#).value?.scrollSpeed == 1200)
         #expect(decode(Prefs.schema, #"{"version": 2}"#).value?.scrollSpeed == 1200)
-        // An explicit value is never touched by the pin.
         #expect(decode(Prefs.schema, #"{"version": 1, "scroll_speed": 1200}"#).value?.scrollSpeed == 1200)
     }
 
@@ -272,9 +264,6 @@ struct VersionedObjectTests {
             #expect(result.value == nil, "\(text)")
             #expect(result.issues.locations == ["$.version \(code)"], "\(text): \(result.issues.locations)")
         }
-        // 4.0 is the current version in a spelling an `Int` field refuses,
-        // so the version, read before every field, refuses it too, and
-        // suggests `4`; `.lenient` reads it with a warning.
         let strict = decode(Prefs.schema, #"{"version": 4.0}"#)
         #expect(strict.issues.locations == ["$.version type_mismatch"])
         #expect(strict.issues.first?.suggestions == ["4"])
@@ -321,9 +310,7 @@ struct VersionedObjectTests {
         let result = decode(Prefs.schema, text)
         let error = result.errors[0]
         #expect(error.path.description == "$.scrollSpeed")
-        // The object's range, not the line of `scroll_speed`, which no longer names the field.
         #expect(error.source?.start.line == 1)
-        // Without a migration positions stay exact.
         let current = decode(Prefs.schema, "{\n  \"version\": 4,\n  \"scrollSpeed\": 5\n}")
         #expect(current.errors[0].source?.start.line == 3)
     }
@@ -347,7 +334,7 @@ struct VersionedObjectTests {
 
     @Test func lenientDecodingMigratesAndRepairs() {
         let result = decode(Prefs.schema, #"{"version": 1, "scroll_speed": 5, "mode": "fast"}"#, .lenient)
-        #expect(result.value?.scrollSpeed == 1200)  // out of range: repaired to the default
+        #expect(result.value?.scrollSpeed == 1200)
         #expect(result.value?.mode == .turbo)
         #expect(result.issues.map(\.severity).filter { $0 == .repaired }.count == 1)
         #expect(result.issues.map(\.code).filter { $0 == .migrated }.count == 3)
@@ -443,15 +430,12 @@ struct TimeCapsuleTests {
             let version = try #require(JSONParser().parseValue(fixture.bytes).object?["version"]?.number?.int64)
             #expect(result.errors.isEmpty, "\(fixture.release): \(result.issues)")
             #expect(result.value == PrefsCapsule.expected[fixture.release.description], "\(fixture.release)")
-            // Nothing but migration notices.
             #expect(result.issues.allSatisfy { $0.code == .migrated }, "\(fixture.release)")
             #expect(result.issues.count == 4 - Int(version), "\(fixture.release)")
         }
     }
 
     @Test func everyVersionTheSchemaCanReadHasADocumentInTheCapsule() throws {
-        // The reminder to record a release when it changes the format: this
-        // fails the moment the history grows without a fixture.
         guard case .object(let node) = Prefs.schema.node, let versioning = node.versioning else { return fail("node") }
         let kept = Set(try PrefsCapsule.set().fixtures.compactMap { fixture in
             (try? JSONParser().parseValue(fixture.bytes))?.object?["version"]?.number?.int64.map(Int.init)
@@ -548,7 +532,6 @@ struct MigrationChainCheckTests {
     }
 
     @Test func aStepThatWritesAnInvalidValueIsCaught() {
-        // The old document had no size; the migration pins one the schema refuses.
         let report = schema([.from(1, to: 2, .pinDefault("size", 9999))]).migrationChainCheck()
         #expect(!report.isClean)
         #expect(report.steps[0].failures.count == 30)
@@ -587,7 +570,6 @@ struct MigrationChainCheckTests {
         #expect(report.steps[0].gaps.count == 1)
         #expect(report.steps[0].gaps[0].contains("old"))
         let covered = schema([.from(1, to: 2, .delete("old", example: 5))]).migrationChainCheck()
-        // The old document now has `old`, which the migration removes.
         #expect(covered.isClean)
         #expect(covered.steps[0].gaps.isEmpty)
     }

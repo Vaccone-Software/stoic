@@ -57,8 +57,6 @@ public struct Pipeline: Policy {
         self.stages = stages
     }
 
-    /// Where a stage belongs, outermost first, or `nil` for a policy that may
-    /// stand anywhere.
     private static func rank(of stage: any Policy) -> (rank: Int, name: String)? {
         switch stage {
         case is Retrying: (0, "Retrying")
@@ -69,7 +67,6 @@ public struct Pipeline: Policy {
         }
     }
 
-    /// The stages in order, a nested pipeline's written in place.
     private static func flattened(_ stages: [any Policy]) -> [any Policy] {
         stages.flatMap { stage -> [any Policy] in
             if let pipeline = stage as? Pipeline { return flattened(pipeline.stages) }
@@ -212,9 +209,6 @@ public struct Retrying: Policy {
     public nonisolated(nonsending) func execute<R, Failure: Error>(
         _ operation: nonisolated(nonsending) () async throws(Failure) -> R
     ) async throws(PolicyError<Failure>) -> R {
-        // The classifier sees the operation's own error, not the PolicyError
-        // a pipeline wraps it in, so the stage decides the same way alone and
-        // in a pipeline (and as a breaker's recordWhen would).
         let typed = classify.unwrapping(to: Failure.self)
         do throws(RetryStopped<Failure>) {
             if let attemptTimeout {
@@ -234,9 +228,6 @@ public struct Retrying: Policy {
         }
     }
 
-    /// What the stage throws for a stop: a rejection when retrying was
-    /// refused (the caller left, the deadline or the budget ran out), the
-    /// operation's own error otherwise.
     private func policyError<Failure>(for stop: RetryStopped<Failure>) -> PolicyError<Failure> {
         switch stop.reason {
         case .cancelled:

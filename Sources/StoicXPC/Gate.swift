@@ -1,12 +1,6 @@
 #if os(macOS)
 internal import Synchronization
 
-/// A value set once, which any number of tasks wait for, each able to leave.
-///
-/// The first `open` wins. A waiter that is cancelled leaves at once with
-/// `nil`, and the gate forgets it; the others keep waiting. A run's handshake
-/// and its end are gates: many calls wait on each, and each call's own
-/// deadline decides how long.
 final class Gate<Value: Sendable>: Sendable {
     private struct State {
         var value: Value?
@@ -18,7 +12,6 @@ final class Gate<Value: Sendable>: Sendable {
 
     init() {}
 
-    /// Sets the value if it is not set yet. Returns whether this call set it.
     @discardableResult
     func open(_ value: Value) -> Bool {
         let waiters = state.withLock { state -> [CheckedContinuation<Value?, Never>]? in
@@ -32,12 +25,10 @@ final class Gate<Value: Sendable>: Sendable {
         return true
     }
 
-    /// The value, if set.
     var value: Value? {
         state.withLock { $0.value }
     }
 
-    /// The value, once set; `nil` if the waiting task is cancelled first.
     func wait() async -> Value? {
         let id = state.withLock { state in
             defer { state.nextWaiter += 1 }

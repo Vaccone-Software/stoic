@@ -5,14 +5,9 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// design/31's failure modes for `Live`: phases, loading, freshness,
-/// subscriptions, combinations, joins and permissions. On the main actor,
-/// on a test clock, against scripted operations; without SwiftUI.
 @Suite("Live values")
 @MainActor
 struct LiveTests {
-    // MARK: Loading
-
     @Test(.failureMode("design/31", "a Live is never read"))
     func aLiveNobodyReadsNeverLoads() async throws {
         try await onLiveTime { clock, _ in
@@ -105,7 +100,6 @@ struct LiveTests {
             await clock.advance(by: .seconds(600))
             _ = live.phase
             #expect(script.calls == 1, "every redraw would hit a failing endpoint")
-            // invalidate() lets the next read load again.
             live.invalidate()
             _ = live.phase
             await live.waitForLoad()
@@ -138,7 +132,7 @@ struct LiveTests {
             await script.wait(.calls, 1)
             live.refresh()
             await until { live.phase == .fresh(2) }
-            gate.open()   // the old load answers after the new one landed
+            gate.open()
             await script.wait(.finished, 2)
             await events.wait(for: "slot.superseded_late")
             #expect(live.phase == .fresh(2), "never replaced by the older answer")
@@ -158,7 +152,7 @@ struct LiveTests {
             await clock.advance(by: .seconds(1))
             await until { live.current == .stale(1, refreshing: false) }
             #expect(script.calls == 1, "off screen, it does no work")
-            _ = live.phase   // on screen again
+            _ = live.phase
             await until { live.current == .fresh(2) }
             #expect(script.urgencies == [.interactive, .utility], "the person already sees a value")
         }
@@ -207,9 +201,6 @@ struct LiveTests {
         }
     }
 
-    // MARK: Subscriptions
-
-    /// A subscription a test feeds element by element, and ends or fails.
     final class Feed: Sendable {
         let stream: AsyncThrowingStream<Int, any Error>
         let continuation: AsyncThrowingStream<Int, any Error>.Continuation
@@ -236,10 +227,9 @@ struct LiveTests {
             await until { live.current == .fresh(2) }
             feeds[0].continuation.finish(throwing: Lost())
             await until { live.current == .stale(2, refreshing: true) }
-            await clock.advance(by: .seconds(1))   // re-established a second after the last began
+            await clock.advance(by: .seconds(1))
             feeds[1].continuation.yield(3)
             await until { live.current == .fresh(3) }
-            // It fails again, and establishing it fails for good.
             feeds[1].continuation.finish(throwing: Lost())
             await until { live.current == .stale(3, refreshing: true) }
             await clock.advance(by: .seconds(1))
@@ -260,10 +250,10 @@ struct LiveTests {
             feeds[0].continuation.yield(1)
             feeds[0].continuation.finish()
             await until { live.current == .stale(1, refreshing: false) }
-            _ = live.phase   // the next read subscribes again…
+            _ = live.phase
             await until { live.current == .stale(1, refreshing: true) }
             #expect(established.value == 1, "…no sooner than a second after the last began")
-            feeds[1].continuation.yield(5)   // buffered until it is subscribed to
+            feeds[1].continuation.yield(5)
             await clock.advance(by: .seconds(1))
             await until { live.current == .fresh(5) }
             #expect(established.value == 2)
@@ -360,8 +350,6 @@ struct LiveTests {
         }
     }
 
-    /// Blocks its thread: a fault point cannot await, and a delay would end
-    /// at the old subscription's cancellation, before the new one began.
     private final class HoldBegan: FaultPolicy {
         enum Stage { case off, armed, held, released, passed }
         let arrived = TestGate()
@@ -443,8 +431,6 @@ struct LiveTests {
         }
     }
 
-    // MARK: Combinations
-
     @Test(.failureMode("design/31", "one input of a combination is refreshing"))
     func aRefreshingInputKeepsTheLastSnapshotUncomputed() async throws {
         try await onLiveTime { _, _ in
@@ -486,7 +472,7 @@ struct LiveTests {
             _ = await signUp.run()
             #expect(roster.phase == .stale(["ana"], refreshing: false), "both stale together")
             await until { roster.phase == .stale(["ana"], refreshing: true) }
-            attendeesGate.open()   // the new attendees land first
+            attendeesGate.open()
             await until { list.current == .fresh(["ana", "ben"]) }
             #expect(roster.phase == .stale(["ana"], refreshing: true), "never the new attendees beside the old minors")
             minorsGate.open()
@@ -522,8 +508,6 @@ struct LiveTests {
             #expect(four.loadedAt == TestClock.wallClockStart)
         }
     }
-
-    // MARK: Joins
 
     struct Attendee: Sendable, Equatable { let email: String; let name: String }
     struct Minor: Sendable, Equatable { let email: String; let isMinor: Bool }
@@ -563,8 +547,6 @@ struct LiveTests {
             #expect(event["repeated"]?.description == "2")
         }
     }
-
-    // MARK: Permissions
 
     enum EditEvent: Permission {
         typealias Subject = String
@@ -629,7 +611,6 @@ struct LiveTests {
         try await onLiveTime { clock, _ in
             let decisions = Script<PermissionDecision>(.value(.allow))
             let refresh = Script<Void>(.value(()), .failure(Refused()))
-            // No freshFor: its own timer would make the failed value stale again.
             let canEdit = Self.permission(decisions, refresh: refresh, freshFor: nil)
             await until { if case .granted = canEdit.check() { true } else { false } }
             await clock.advance(by: .seconds(30))
@@ -653,7 +634,7 @@ struct LiveTests {
             let canEdit = Self.permission(decisions)
             await until { if case .granted = canEdit.check() { true } else { false } }
             canEdit.invalidate()
-            _ = canEdit.check()   // on screen: the read refreshes it
+            _ = canEdit.check()
             await until { canEdit.current.isRefreshing }
             guard case .granted = canEdit.check() else { Issue.record("a stale grant still grants: the server checks again"); return }
             gate.open()
@@ -669,11 +650,9 @@ extension Live.Phase {
     }
 }
 
-/// A counter shared by test tasks.
 final class SendableCounter: Sendable {
     private let count = Mutex(0)
 
-    /// The value before this call, then counts it.
     func next() -> Int {
         count.withLock { value in
             defer { value += 1 }

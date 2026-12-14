@@ -82,8 +82,6 @@ public enum AppAttestRequestFormat {
         Array(SHA256.hash(data: Array(base.utf8)))
     }
 
-    /// Whether every byte of `value` is visible ASCII (or a space inside),
-    /// which every component must be: anything else cannot be signed.
     static func isSignable(_ value: String) -> Bool {
         value.utf8.allSatisfy { $0 >= 0x20 && $0 < 0x7F }
     }

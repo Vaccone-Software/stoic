@@ -75,7 +75,6 @@ public final class XPCHost: Sendable {
 
     let policy: XPCHostPolicy
 
-    /// The context the host was made in, for its handlers and events.
     let ambient: Ambient
 
     private struct InFlight {
@@ -84,14 +83,9 @@ public final class XPCHost: Sendable {
         let overdueAt: AnyClock.Instant?
     }
 
-    /// Whether the service is working, idle or leaving. The idle timer,
-    /// once armed, stays armed across busy spells: it looks again when it
-    /// wakes.
     private enum Activity {
         case busy(timerArmed: Bool)
-        /// Nothing in flight and nothing held, since `since`.
         case idle(since: AnyClock.Instant, timerArmed: Bool)
-        /// Decided to exit: every request is refused "exiting".
         case exiting
 
         var isExiting: Bool {
@@ -125,7 +119,6 @@ public final class XPCHost: Sendable {
         let id: UInt64
     }
 
-    /// One method's handler, its types erased.
     private struct Handler: Sendable {
         let start: @Sendable (_ message: any HostMessage, _ header: WireHeader, _ session: HostSession, _ host: XPCHost) -> Void
     }
@@ -141,8 +134,6 @@ public final class XPCHost: Sendable {
         self.policy = policy
         self.ambient = Ambient.current
     }
-
-    // MARK: Declaring
 
     /// Answers `method` with `handler`.
     ///
@@ -186,8 +177,6 @@ public final class XPCHost: Sendable {
     public func hold(_ reason: String) {
         state.withLock { state in
             state.holds.insert(reason)
-            // Not idle while it is held: the idle period starts again at the
-            // release.
             state.markBusy()
         }
     }
@@ -199,8 +188,6 @@ public final class XPCHost: Sendable {
         settleIfIdle()
     }
 
-    // MARK: Running
-
     /// Listens as the bundled service `service` (the service's own bundle
     /// identifier by default) and never returns: the process ends through
     /// the policy's `exit`, when the app asks, when idle, or when the
@@ -209,7 +196,6 @@ public final class XPCHost: Sendable {
         SystemListener.run(self, service: service ?? Bundle.main.bundleIdentifier ?? "")
     }
 
-    /// Serves under `runtime`: the system's process, or a simulated one.
     func attach(_ runtime: HostRuntime) {
         state.withLock { $0.runtime = runtime }
         report("xpc.host_started", .info, label: nil, [
@@ -218,7 +204,6 @@ public final class XPCHost: Sendable {
         settleIfIdle()
     }
 
-    /// A session opened.
     func openSession() -> HostSession {
         state.withLock { state in
             defer { state.nextSession += 1 }
@@ -226,7 +211,6 @@ public final class XPCHost: Sendable {
         }
     }
 
-    /// A session ended: its client left. Its handlers are cancelled.
     func sessionEnded(_ session: HostSession) {
         let tasks = state.withLock { state in
             state.inFlight.filter { $0.key.session == session.id }.map(\.value.task)
@@ -234,10 +218,6 @@ public final class XPCHost: Sendable {
         for task in tasks { task.cancel() }
     }
 
-    // MARK: Messages
-
-    /// One message from a client, on the listener's queue: decoded and
-    /// dispatched at once, never awaited here.
     func receive(_ message: any HostMessage, on session: HostSession) {
         let header: WireHeader
         do {
@@ -255,8 +235,6 @@ public final class XPCHost: Sendable {
                     .init("expected", .string(build), privacy: .public), .init("found", .string(client), privacy: .public),
                 ])
             }
-            // An exiting service still says who it is: the peer may have to
-            // kill it if it lingers.
             let welcome = Welcome(pid: runtimePID, build: build)
             message.reply(Answer<Welcome, XPCEmpty>(status: exiting ? .exiting : .welcome, reply: welcome))
         case .call:
@@ -296,8 +274,6 @@ public final class XPCHost: Sendable {
         message.reply(Answer<XPCEmpty, XPCEmpty>(status: status, detail: detail))
     }
 
-    /// Runs one request in its own task, under its caller's budget, and
-    /// answers it once.
     private func start(
         _ header: WireHeader, method: String, session: HostSession, message: any HostMessage,
         _ work: @escaping @Sendable (XPCRequestContext) async -> any Encodable & Sendable
@@ -307,14 +283,9 @@ public final class XPCHost: Sendable {
         let key = RequestKey(session: session.id, id: header.id)
         let overdueAt = budget.map { ambient.livenessClock.now.advanced(by: $0).advanced(by: policy.watchdogGrace) }
         let ambient = ambient
-        // Admitted under the lock that decides an exit, so a request is
-        // either refused "exiting" or in flight when the decision is made:
-        // never accepted by a process that has already decided to go.
         let admitted = state.withLock { state -> (admitted: Bool, runtime: HostRuntime?) in
             guard !state.activity.isExiting else { return (false, nil) }
             state.markBusy()
-            // A task of the host's: the handler runs under its caller's budget
-            // and in the host's context, and inherits nothing else.
             let task = Task.owned(in: ambient) {
                 let answer: any Encodable & Sendable
                 if let budget {
@@ -340,8 +311,6 @@ public final class XPCHost: Sendable {
         settleIfIdle()
     }
 
-    /// The process is gone (simulated): its handlers stop, and nothing
-    /// new starts.
     func processEnded() {
         let tasks = state.withLock { state in
             state.activity = .exiting
@@ -350,10 +319,6 @@ public final class XPCHost: Sendable {
         for task in tasks { task.cancel() }
     }
 
-    // MARK: The watchdog
-
-    /// Exits if a handler has run past its budget and the grace. The
-    /// runtime calls it from a queue of its own.
     func checkWatchdog() {
         let now = ambient.livenessClock.now
         let overdue = state.withLock { state -> (method: String, by: Duration)? in
@@ -371,10 +336,6 @@ public final class XPCHost: Sendable {
         ])
     }
 
-    // MARK: Idle exit
-
-    /// Starts the idle period if the service is idle, and the timer that
-    /// ends it if none runs.
     private func settleIfIdle() {
         guard let idleExit = policy.idleExit else { return }
         let arm = state.withLock { state -> Bool in
@@ -394,8 +355,6 @@ public final class XPCHost: Sendable {
         Task.owned(in: ambient) { await self.idleTimer(idleExit) }
     }
 
-    /// Waits out the idle period, which activity puts off; exits if it
-    /// ends with the service still idle.
     private func idleTimer(_ idleExit: Duration) async {
         while true {
             let wakeAt = state.withLock { state -> AnyClock.Instant? in
@@ -418,20 +377,12 @@ public final class XPCHost: Sendable {
         }
     }
 
-    // MARK: Exit
-
-    /// Decides to exit, once: from here every request is refused
-    /// "exiting", and the runtime ends the process. With `ifIdleFor`, only
-    /// if the service has been idle that long, decided under the same lock
-    /// that admits requests. Returns whether this call decided it.
     @discardableResult
     private func exit(_ code: Int32, event: EventName, level: Event.Level, fields: [Event.Field], ifIdleFor idle: Duration? = nil) -> Bool {
         let now = ambient.clock.now
         let runtime = state.withLock { state -> HostRuntime? in
             guard !state.activity.isExiting else { return nil }
             if let idle {
-                // Not idle (long enough): the timer looks again, or disarms
-                // if the idle period has not started.
                 guard case .idle(let since, _) = state.activity, since.advanced(by: idle) <= now else { return nil }
             }
             state.activity = .exiting
@@ -450,7 +401,6 @@ public final class XPCHost: Sendable {
     }
 }
 
-/// One client session, as the host sees it.
 final class HostSession: Sendable {
     let id: UInt64
     private let build = Mutex<String?>(nil)
@@ -459,7 +409,6 @@ final class HostSession: Sendable {
         self.id = id
     }
 
-    /// The client's build, if it said one that is not the service's.
     var clientBuild: String? {
         build.withLock { $0 }
     }
@@ -469,25 +418,17 @@ final class HostSession: Sendable {
     }
 }
 
-/// A message a host received: decoded on the listener's queue, answered
-/// once, from anywhere.
 protocol HostMessage: Sendable {
     func decode<T: Decodable>(_ type: T.Type) throws -> T
     var expectsReply: Bool { get }
-    /// Answers the message; a second answer is ignored.
     func reply(_ answer: some Encodable & Sendable)
 }
 
-/// What a host runs under: the system's process, or a simulated one.
 struct HostRuntime: Sendable {
-    /// The process's pid.
     let pid: Int32
 
-    /// Ends the process, off any queue a request holds.
     let exit: @Sendable (Int32) -> Void
 
-    /// Arranges for ``XPCHost/checkWatchdog()`` to run by `instant` on the
-    /// liveness clock. The system's runtime checks on a timer instead.
     let watch: @Sendable (AnyClock.Instant) -> Void
 }
 #endif

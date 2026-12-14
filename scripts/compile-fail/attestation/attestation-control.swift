@@ -1,5 +1,3 @@
-// The control for the attestation fixtures: StoicAttestation's public API,
-// used as intended, compiles with the Attestation trait.
 import Stoic
 import StoicAttestation
 

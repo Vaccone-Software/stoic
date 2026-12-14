@@ -11,8 +11,6 @@ import Testing
 
 @Suite("App Attest: the request format")
 struct AppAttestRequestFormatTests {
-    /// design/29's worked example, computed independently when the contract
-    /// was drafted (`openssl dgst -sha256`) and again for this test.
     @Test func theWorkedExampleHasItsPinnedHash() throws {
         let body = Array(#"{"event":"e42","at":"site"}"#.utf8)
         let nonce = Array(try #require(Data(base64Encoded: "AQIAAAGabxssAAABAgMEBQYHCAkKCwwNDg+goaKjpKWmp6ipqqusra6v")))
@@ -35,8 +33,6 @@ struct AppAttestRequestFormatTests {
         #expect(AppAttestRequestFormat.contentDigest(of: []) == AppAttestRequestFormat.emptyBodyDigest)
     }
 
-    /// The signer is held to the vectors the server's verifier is held to
-    /// (StoicAttestationTests/Vectors/app-attest-v1.json).
     @Test func theSignerBuildsTheCommittedVectorsBases() throws {
         struct Vector: Decodable {
             let name, method, authority, path, query, body, nonce, base, clientDataHash: String
@@ -62,7 +58,6 @@ struct AppAttestRequestFormatTests {
                 idempotencyKey: vector.idempotencyKey, keyID: file.keyID, nonce: Array(try #require(Data(base64Encoded: vector.nonce))))
             #expect(base == vector.base, "\(vector.name)")
             #expect(Data(AppAttestRequestFormat.clientDataHash(of: base)).base64EncodedString() == vector.clientDataHash)
-            // And from an HTTPRequest, as the authenticator builds it.
             var components = URLComponents()
             components.scheme = "https"
             components.host = vector.authority
@@ -109,8 +104,6 @@ struct AppAttestRequestFormatTests {
 
 @Suite("App Attest: the authenticator")
 struct AppAttestAuthenticatorTests {
-    // MARK: Signing
-
     @Test func aPostIsSignedWithItsStatementAndAGetIsNot() async throws {
         let rig = await AttestedRig()
         rig.scriptEnrolment()
@@ -142,7 +135,6 @@ struct AppAttestAuthenticatorTests {
         rig.transport.on(.post("/v1/check-ins", json: [:]), respond: [.status(503), .status(201)])
         let task = await rig.run { rig.start(.post("/v1/check-ins", json: [:]), key: IdempotencyKey(rawValue: "k1")) }
         await rig.run {
-            // The attempt's own timeout is a sleeper too: wait for the failure, then its backoff.
             await eventually { rig.events.events(named: "retry.attempt_failed").count == 1 && rig.clock.sleeperCount == 1 }
             _ = await rig.clock.advanceToNextDeadline()
         }
@@ -181,8 +173,6 @@ struct AppAttestAuthenticatorTests {
         #expect(rig.sent(to: "/v1/check-ins").isEmpty)
     }
 
-    // MARK: Unsupported
-
     @Test(.failureMode("design/29", "the device cannot attest (a Mac, the simulator, an extension, older hardware)"))
     func anUnsupportedDeviceDeclaresOrFailsAsTheAppChose() async throws {
         let simulator = AppAttestPlatform(isSimulator: true, isMac: false, isAppExtension: false, isWatch: false)
@@ -200,8 +190,6 @@ struct AppAttestAuthenticatorTests {
         #expect(error.neverReachedBackend && error.retryDecision == .stop)
         #expect(failing.transport.requestCount == 0, "nothing sent")
     }
-
-    // MARK: The server's answers
 
     static func refusal(_ code: String, challenge: String? = nil) -> ScriptedTransport.Step {
         var headers: HTTPHeaders = ["WWW-Authenticate": #"AppAttest error="\#(code)""#]
@@ -323,7 +311,6 @@ struct AppAttestAuthenticatorTests {
         rig.transport.on(.post("/v1/check-ins", json: [:]), respond: [], then: .status(201))
         let requests = await rig.run { (0..<20).map { _ in rig.start(.post("/v1/check-ins", json: [:])) } }
         await rig.run {
-            // Every request waiting, and the device's delay asleep beside the enrolment's timeout.
             await eventually { await rig.attester.enrolmentWaiters == 20 }
             await eventually { rig.service.calls(.attestKey).count == 1 && rig.clock.sleeperCount == 2 }
             await rig.clock.advance(by: .seconds(1))
@@ -333,8 +320,6 @@ struct AppAttestAuthenticatorTests {
         #expect(rig.sent(to: "/app-attest/keys").count == 1)
         #expect(Set(rig.sent(to: "/v1/check-ins").compactMap(assertion)).count == 20, "each its own assertion")
     }
-
-    // MARK: The wire protocol
 
     @Test func theEnrolmentServerSpeaksTheWireProtocol() async throws {
         let rig = await AttestedRig()

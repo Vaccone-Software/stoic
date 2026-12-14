@@ -111,7 +111,7 @@ public nonisolated(nonsending) func withSpan<R, Failure: Error>(
 
     let parent = Span.current?.context
     var generator = ambient.random.generator(discriminator: ambient.random.nextDraw(), fileID: fileID, line: line)
-    let id = SpanID(rawValue: generator.next() | 1)   // never zero, the "no span" value of most backends
+    let id = SpanID(rawValue: generator.next() | 1)
     let context = SpanContext(traceID: parent?.traceID ?? id, id: id, parentID: parent?.id)
     let clock = ambient.clock
     let started = clock.now
@@ -146,7 +146,6 @@ public nonisolated(nonsending) func withSpan<R, Failure: Error>(
 }
 
 extension Span {
-    /// The fields that identify the span, first in both of its events.
     fileprivate var headFields: [Event.Field] {
         var fields: [Event.Field] = [
             .init("span", .string(context.id.description), privacy: .public),

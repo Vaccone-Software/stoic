@@ -107,7 +107,7 @@ public nonisolated(nonsending) func race<R: Sendable, Failure: Error>(
             case .failure(let failure) where winner == nil:
                 failures.append(failure)
             case .failure:
-                break   // a cancelled loser's fallout is not a failure
+                break
             }
         }
         return (winner, failures)
@@ -120,10 +120,7 @@ public nonisolated(nonsending) func race<R: Sendable, Failure: Error>(
         ], fileID: fileID, line: line))
         return outcome.value
     }
-    // A cancelled caller's racers end because it was cancelled, which is
-    // not every racer failing: the error passes through, unreported.
     if Task.isCancelled { throw failures[0] }
-    // The event is bounded: past a handful the extra errors are only counted.
     let others = failures.dropFirst().prefix(8).enumerated().map { offset, failure in
         Event.Field("also_\(offset + 1)", .error(failure))
     }

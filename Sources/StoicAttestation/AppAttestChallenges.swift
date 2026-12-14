@@ -88,8 +88,6 @@ public struct AppAttestChallenges: Sendable {
     }
 
     static func make(_ purpose: AppAttestChallengePurpose, issued: Moment, id: [UInt8], key: SymmetricKey) -> [UInt8] {
-        // Clamped to what 8 bytes of milliseconds since 1970 hold: a clock
-        // before 1970 or past the year 292 million writes its bound.
         let (seconds, attoseconds) = issued.sinceEpoch.components
         let whole = min(max(seconds, 0), Int64.max / 1000 - 1)
         let milliseconds = UInt64(whole * 1000 + max(0, attoseconds) / 1_000_000_000_000_000)
@@ -121,10 +119,6 @@ public struct AppAttestChallenges: Sendable {
         return CheckedChallenge(id: Array(bytes[10..<26]), purpose: purpose, issued: issued, expires: expires)
     }
 
-    /// Equality of two tags in time that does not depend on where they
-    /// differ: both are MAC'd under a fresh random key and the MACs compared
-    /// by swift-crypto's constant-time check, so neither the tag nor its
-    /// prefix leaks through timing.
     static func constantTimeEqual(_ lhs: [UInt8], _ rhs: [UInt8]) -> Bool {
         guard lhs.count == rhs.count else { return false }
         let key = SymmetricKey(size: .bits256)

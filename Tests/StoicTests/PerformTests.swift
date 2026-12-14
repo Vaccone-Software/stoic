@@ -3,15 +3,8 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// `perform`: the deadline, the retry loop and its classifier, and what an
-/// error says about the backend's side (design/22).
-///
-/// Each test declares its own backend: names are process-wide (design/22,
-/// State), so two tests never share one by accident.
 @Suite("Perform")
 struct PerformTests {
-    // MARK: Deadline
-
     @Test(.failureMode("design/22", "the caller set no deadline"))
     func theDefaultDeadlineApplies() async throws {
         let backend = Backend.remote("perform.default-deadline")
@@ -19,7 +12,6 @@ struct PerformTests {
         let run = try await simulated { _ in
             await withUrgency(.interactive) { await performing(download, Script([.hang])) }
         }
-        // A long interactive call to a remote backend: three times 10 s.
         #expect(run.elapsed == .seconds(30))
         #expect(run.value.error?.stopName == "deadline_exceeded")
         #expect(run.value.error?.attempts == 1)
@@ -49,7 +41,6 @@ struct PerformTests {
                 (await performing(store, Script([.hang])), await performing(model, Script([.hang])))
             }
         }
-        // 2 s for the store, then 30 s for the model, both at interactive.
         #expect(run.elapsed == .seconds(32))
         #expect(run.value.0.error?.stopName == "deadline_exceeded")
         #expect(run.value.1.error?.stopName == "deadline_exceeded")
@@ -60,16 +51,12 @@ struct PerformTests {
         let transfer = Backend.remote("perform.slow-long").idempotent("transfer", length: .long)
         let run = try await simulated { _ in
             await withUrgency(.interactive) {
-                // 25 s: far past the brief attempt timeout (4 s), inside the
-                // long deadline (30 s).
                 await performing(transfer, Script([.after(.seconds(25), .succeed)]))
             }
         }
         #expect(run.value.success == 1)
         #expect(run.elapsed == .seconds(25))
     }
-
-    // MARK: Repeat safety
 
     @Test(.failureMode("design/22", "a .notRepeatable operation fails after reaching the backend"))
     func aNonRepeatableFailureAfterReachingTheBackendIsNotRepeated() async throws {
@@ -82,8 +69,6 @@ struct PerformTests {
         #expect(declined.outcome == .executed)
         #expect(declined.attempts == 1)
         #expect(declined.last is Permanent)
-        // A transient failure would be retried for any other operation; this
-        // one may have acted, so it is not, and the outcome is unknown.
         let lost = try #require(run.value.1.error)
         #expect(lost.stopName == "failed")
         #expect(lost.attempts == 1)
@@ -103,7 +88,7 @@ struct PerformTests {
             await withUrgency(.utility) { await performing(send, failing) }
         }
         let error = try #require(exhausted.value.error)
-        #expect(error.attempts == 4)   // the utility schedule's attempts
+        #expect(error.attempts == 4)
         #expect(error.outcome == .notExecuted)
         #expect(error.stopName == "failed")
     }
@@ -142,8 +127,6 @@ struct PerformTests {
         #expect(containsDefect(error))
     }
 
-    // MARK: Keys
-
     @Test(.failureMode("design/22", "a .keyed operation is repeated"))
     func everyAttemptOfAKeyedOperationSendsOneKey() async throws {
         let charge = Backend.remote("perform.keyed-repeated").keyed("charge")
@@ -173,7 +156,6 @@ struct PerformTests {
         let charge = Backend.remote("perform.keyed-unread").keyed("charge")
         let script = Script([.fail(Transient())], readsKey: false)
         let events = RecordingInstrumentation()
-        // Under withTestAmbient the event fails the test: it is a bug.
         await withKnownIssue {
             let result = await withTestAmbient(clock: TestClock(), events: events) {
                 await performing(charge, script)
@@ -219,8 +201,6 @@ struct PerformTests {
         #expect(run.value.1 == 1)
     }
 
-    // MARK: Device conditions
-
     @Test(.failureMode("design/22", "the device is under thermal pressure"))
     func delaysStretchOnlyWhereNobodyWaits() async throws {
         let fetch = Backend.remote("perform.thermal").readOnly("fetch")
@@ -246,8 +226,6 @@ struct PerformTests {
         #expect(zip(patient, stretched).contains { $1 > $0 })
     }
 
-    // MARK: Cancellation
-
     @Test(.failureMode("design/22", "the caller is cancelled during a brief keyed attempt"))
     func aBriefKeyedAttemptFinishesShieldedWhenItsCallerIsCancelled() async throws {
         let charge = Backend.remote("perform.keyed-shielded").keyed("charge")
@@ -268,7 +246,6 @@ struct PerformTests {
                 }
             }
         }
-        // The attempt sleeps; its timer (4 s) and the deadline wait too.
         await clock.waitForSleepers(count: 2)
         task.cancel()
         await clock.advance(by: .seconds(1))
@@ -276,7 +253,7 @@ struct PerformTests {
         #expect(finished.value)
         #expect(error.stopName == "cancelled")
         #expect(error.attempts == 1)
-        #expect(error.outcome == .executed)   // what it answered
+        #expect(error.outcome == .executed)
     }
 
     @Test func otherAttemptsAreCancelledAtOnce() async throws {
@@ -308,9 +285,6 @@ struct PerformTests {
                 }
             }
         }
-        // The backoff after the first attempt failed: the only sleep under a
-        // second. The attempt's own timer may never have begun, or still be
-        // asleep, so counting sleeps cannot say whether the backoff has.
         await waitUntil("the backoff never began") { clock.pendingDeadlines.contains { $0.offset < .seconds(1) } }
         task.cancel()
         let (result, before, after) = await task.value
@@ -318,8 +292,6 @@ struct PerformTests {
         #expect(error.stopName == "cancelled")
         #expect(error.attempts == 1)
         #expect(clock.now.offset == .zero)
-        // The token spent on the retry came back; the first attempt's
-        // deposit stays.
         #expect(abs(after - (before + 0.2)) < 0.0001)
     }
 }

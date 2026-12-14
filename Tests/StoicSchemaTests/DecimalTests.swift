@@ -4,7 +4,6 @@ import StoicSchema
 import StoicTesting
 import Testing
 
-/// A price list: amounts as numbers, one as text too, one bounded.
 struct Prices: Sendable, Equatable {
     var total = Decimal(0)
     var tax = Decimal(0)
@@ -24,7 +23,6 @@ private func decimal(_ text: String) -> Decimal? {
 @Suite("Decimals")
 struct DecimalSchemaTests {
     @Test func digitsAreKeptThatADoubleCouldNotHold() throws {
-        // 0.1 + 0.2 style traps: these numbers have no exact Double.
         #expect(decimal("0.1") == Decimal(string: "0.1"))
         #expect(decimal("19.99") == Decimal(string: "19.99"))
         #expect(decimal("12345678901234567890.123456789") == Decimal(string: "12345678901234567890.123456789"))
@@ -32,7 +30,6 @@ struct DecimalSchemaTests {
         let big = "99999999999999999999999999999999999999"
         let value = try #require(decimal(big))
         #expect("\(value)" == big)
-        // The text is what was sent, so the digits survive a round trip.
         #expect(Schema<Decimal>.decimal().encode(value) == JSONValue.number(try #require(JSONNumber(lexeme: big))))
     }
 
@@ -66,7 +63,6 @@ struct DecimalSchemaTests {
         #expect(schema.decode(.string("12.50")).value == Decimal(string: "12.5"))
         #expect(schema.decode(.string("-1e2")).value == Decimal(-100))
         #expect(schema.decode(12.5).value == Decimal(string: "12.5"))
-        // Still written as a number.
         #expect(schema.encode(Decimal(string: "12.5")!) == JSONValue.number(JSONNumber(lexeme: "12.5")!))
         #expect(schema.decode(.bool(true)).issues.map(\.code) == [.typeMismatch])
     }
@@ -100,7 +96,6 @@ struct DecimalSchemaTests {
             #expect(result.value == nil, "\(text)")
             #expect(result.issues.map(\.code) == [.outOfRange], "\(text)")
         }
-        // Trailing zeros are not digits.
         #expect(decimal("1.000000000000000000000000000000000000000") == Decimal(1))
     }
 

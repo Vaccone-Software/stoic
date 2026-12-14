@@ -4,12 +4,8 @@ import StoicTesting
 @testable import StoicTime
 import Testing
 
-/// `ZoneRulesSweep` is deprecated (design/30) and forwards to `VersionSweep`,
-/// which these test so that they compile without the deprecation warning.
 @Suite("Zone rules sweep")
 struct SweepTests {
-    /// The app's upcoming events: a June meeting in New York (moved by
-    /// `2026b`), a March one in Kolkata (never moved), and one in the past.
     private static func upcoming() throws -> [String: ZonedDateTime] {
         [
             "standup": try ZonedDateTime(Zones.date(2027, 6, 1), Zones.time(9, 0), in: Zones.newYork),
@@ -24,16 +20,12 @@ struct SweepTests {
         let events = RecordingInstrumentation()
         try await onTestTime(rules, events: events) {
             var stored = try Self.upcoming()
-            // The first run: nothing swept yet, so it sweeps under 2026a,
-            // where nothing moves.
             var sweep = VersionSweep()
             #expect(sweep.isDue)
             let first = await sweep.run(values: { stored }) { _ in Issue.record("nothing moved under the same rules") }
             #expect(first?.summary == "none → 2026a: given 3, moved 0, unresolved 0")
             #expect(sweep.lastSweptVersion == "2026a" && !sweep.isDue)
 
-            // An OS update between launches: the sweep, persisted with the
-            // app's settings, comes back and finds a new version.
             let persisted = try JSONDecoder().decode(VersionSweep.self, from: JSONEncoder().encode(sweep))
             #expect(persisted == sweep)
             abolishDaylightSaving2027(rules)
@@ -51,7 +43,6 @@ struct SweepTests {
             #expect(stored["retro"]?.moment == Zones.moment("2025-06-01T14:00:00Z"), "the past one is final")
             #expect(sweep.lastSweptVersion == "2026b")
 
-            // The same launch, or the next, under the same rules: nothing.
             let third = await sweep.run(values: { stored }) { _ in Issue.record("swept twice") }
             #expect(third == nil)
         }
@@ -111,9 +102,6 @@ struct SweepTests {
         }
     }
 
-    /// The sweep refreshes each value by the policy it was made with: the
-    /// second 01:30 of an overlap is still the second after a rule change
-    /// that keeps the overlap and moves its instants.
     @Test(.failureMode("design/26", "the sweep refreshes a value made with a policy"))
     func theSweepKeepsTheOccurrenceEachValueWasMadeWith() async throws {
         let rules = Zones.rules()
@@ -131,7 +119,6 @@ struct SweepTests {
             #expect(moved["second"]?.resolution == .overlap(chose: .later))
             #expect(moved["second"]?.moment == Zones.moment("2027-11-07T07:30:00Z"))
 
-            // A policy given overrides each value's own.
             var again = VersionSweep(lastSweptVersion: "2026a")
             await again.run(resolving: .earlier, values: { values }) { moved = $0 }
             #expect(moved["second"]?.moment == Zones.moment("2027-11-07T05:30:00Z"))

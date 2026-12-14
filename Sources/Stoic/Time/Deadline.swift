@@ -49,8 +49,6 @@ public struct Deadline: Sendable, CustomStringConvertible {
         other.isEarlier(than: self) ? other : self
     }
 
-    /// Whether `self` comes strictly before `other`: whether installing it
-    /// under `other` would narrow anything. Compared as ``earlier(_:)`` does.
     func isEarlier(than other: Deadline) -> Bool {
         if clock.isSameClock(as: other.clock) {
             return instant < other.instant
@@ -58,7 +56,6 @@ public struct Deadline: Sendable, CustomStringConvertible {
         return remaining < other.remaining
     }
 
-    /// `self`, narrowed by the deadline already in force.
     var narrowedByCurrent: Deadline {
         Deadline.current.map(earlier) ?? self
     }

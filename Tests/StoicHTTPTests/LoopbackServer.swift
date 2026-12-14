@@ -7,18 +7,7 @@ import Darwin
 import Glibc
 #endif
 
-/// A minimal HTTP/1.1 server on the loopback interface, for the tests that
-/// need a real TCP connection: whether a transport that stops reading really
-/// makes the server wait, and what a connection that dies mid-body leaves a
-/// reader. A `URLProtocol` stub cannot say either: it hands the session its
-/// bytes whatever the session decides about reading.
-///
-/// It serves one handler for every connection: the handler gets the request's
-/// path and headers, and writes whatever it likes, bytes at a time, with
-/// blocking sends (which is what makes a stalled reader visible: the send
-/// does not return). Nothing leaves the machine.
 final class LoopbackServer: Sendable {
-    /// One accepted connection, as the handler sees it.
     struct Connection: Sendable {
         let method: String
         let path: String
@@ -26,8 +15,6 @@ final class LoopbackServer: Sendable {
         fileprivate let descriptor: Int32
         fileprivate let server: LoopbackServer
 
-        /// Sends all of `bytes`, blocking while the peer's window is closed.
-        /// Returns `false` when the peer has gone.
         func write(_ bytes: [UInt8]) -> Bool {
             var sent = 0
             while sent < bytes.count {
@@ -48,7 +35,6 @@ final class LoopbackServer: Sendable {
             return true
         }
 
-        /// The status line and headers of a response.
         func writeHead(_ status: Int = 200, _ headers: [String: String] = [:]) -> Bool {
             var text = "HTTP/1.1 \(status) OK\r\n"
             for (name, value) in headers { text += "\(name): \(value)\r\n" }
@@ -69,9 +55,7 @@ final class LoopbackServer: Sendable {
     private let listener: Int32
     private let state = Mutex(State())
 
-    /// Bytes the server has sent so far, over every connection.
     var bytesWritten: Int { state.withLock { $0.written } }
-    /// How many sends found the peer gone.
     var peerGoneCount: Int { state.withLock { $0.peerGone } }
     var acceptedCount: Int { state.withLock { $0.accepted } }
 
@@ -79,7 +63,7 @@ final class LoopbackServer: Sendable {
         #if canImport(Darwin)
         let stream = SOCK_STREAM
         #else
-        let stream = Int32(SOCK_STREAM.rawValue)   // Glibc's is an enum
+        let stream = Int32(SOCK_STREAM.rawValue)
         #endif
         let listener = socket(AF_INET, stream, 0)
         guard listener >= 0 else { throw POSIXError(.EIO) }
@@ -127,7 +111,6 @@ final class LoopbackServer: Sendable {
         }.start()
     }
 
-    /// Stops accepting; connections already served finish their handlers.
     func stop() {
         shutdown(listener, Int32(SHUT_RDWR))
         close(listener)

@@ -7,8 +7,6 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// Made-up time for a wait that blocks a thread: each pause advances it, and may
-/// do something while "waiting" (the other writer lets go). Nothing sleeps.
 final class FakeTime: Sendable {
     private struct State {
         var now = Duration.zero
@@ -38,7 +36,6 @@ final class FakeTime: Sendable {
     }
 }
 
-/// The synchronous update that waits for the other writer's lock by blocking its thread.
 @Suite("Settings store: blocking update")
 struct BlockingUpdateTests {
     static let path = HandEditedTests.path
@@ -60,7 +57,7 @@ struct BlockingUpdateTests {
         let time = FakeTime()
         let settings = try Self.settings(disk, time: time)
         time.whenPausing { count in
-            if count == 1 { try? HandEditedTests.place(#"{"version": 2, "speed": 700, "lode": "tool"}"#, on: disk) }   // the tool's edit
+            if count == 1 { try? HandEditedTests.place(#"{"version": 2, "speed": 700, "lode": "tool"}"#, on: disk) }
             if count == 3 { try? tool.release() }
         }
 
@@ -130,7 +127,6 @@ struct BlockingUpdateTests {
         try #require(try tool.tryAcquire())
         let time = FakeTime()
         let settings = try Self.settings(disk, time: time)
-        // The task is cancelled while it waits (from inside the wait, so nothing races).
         time.whenPausing { _ in unsafe withUnsafeCurrentTask { task in unsafe task?.cancel() } }
         let task = Task { try settings.blockingUpdate { $0.speed = 900 } }
         await #expect(throws: CancellationError.self) { try await task.value }
@@ -138,7 +134,6 @@ struct BlockingUpdateTests {
         #expect(disk.contents(of: Self.path) == before)
         try tool.release()
 
-        // And one that was cancelled before it began does not take a free lock and write.
         let cancelled = Task { () throws -> LodePrefs in
             unsafe withUnsafeCurrentTask { task in unsafe task?.cancel() }
             return try settings.blockingUpdate { $0.speed = 900 }
@@ -169,7 +164,6 @@ struct BlockingUpdateTests {
         #expect(try HandEditedTests.open(disk).value.speed == 900)
     }
 
-    /// The real wait, on the real monotonic clock: it ends at the timeout, not before and not long after.
     @Test(.failureMode("design/18", "a synchronous update has to wait for the other writer's lock"))
     func theRealWaitEndsAtTheTimeout() throws {
         let disk = try HandEditedTests.disk()

@@ -1,7 +1,5 @@
 public import StoicJSON
 
-// MARK: - Booleans, numbers, strings
-
 extension Schema where Value == Bool {
     /// `true` or `false`, and nothing else: not `"true"`, not `1`.
     public static var bool: Schema<Bool> {
@@ -71,8 +69,6 @@ extension Schema {
                         state.typeMismatch(expected: "an integer", found: json)
                         return nil
                     }
-                    // 1.0 or 1e2: a whole number in a spelling that says "not
-                    // an integer".
                     guard state.isLenient else {
                         let canonical = number.integralInt64.map { String($0) } ?? number.integralUInt64.map { String($0) }
                         state.typeMismatch(expected: "an integer", found: json, hints: canonical.map { [$0] } ?? [])
@@ -133,8 +129,6 @@ extension Schema where Value == Double {
                     return nil
                 }
                 guard state.apply(constraints, to: json) else { return nil }
-                // Up to fifteen significant digits survive a Double unchanged,
-                // so only a longer lexeme can have been rounded across a bound.
                 if !constraints.isEmpty, number.lexeme.utf8.count > 15, let received = JSONNumber(value),
                     !state.received(.number(received), from: json, keeps: constraints)
                 {
@@ -175,13 +169,6 @@ extension Schema where Value == String {
 }
 
 extension JSONNumber {
-    /// Whether a whole number is changed by passing through a `Double`.
-    ///
-    /// Integers that fit 64 bits are judged exactly, in binary: 2^62 is
-    /// held exactly and 2^53 + 1 is not. A whole number too big for that
-    /// (`1e22`, or thirty digits) is judged by whether its shortest decimal
-    /// survives the trip, which is what its writer would call "the same
-    /// number".
     fileprivate var losesDigitsAsDouble: Bool {
         if let value = integralInt64 { return Double(exactly: value) == nil }
         if let value = integralUInt64 { return Double(exactly: value) == nil }
@@ -194,8 +181,6 @@ extension String {
         JSONValue.string(self).encodedString(style: .compact)
     }
 }
-
-// MARK: - Any JSON
 
 extension Schema where Value == JSONValue {
     /// Any JSON value, passed through untouched: for a field whose shape
@@ -276,8 +261,6 @@ extension Schema where Value == JSONValue {
     }
 }
 
-// MARK: - Enumerations
-
 extension Schema where Value: RawRepresentable & CaseIterable, Value.RawValue == String {
     /// A string that names a case of `type`, by raw value.
     ///
@@ -343,8 +326,6 @@ extension Schema where Value: RawRepresentable & CaseIterable, Value.RawValue ==
     }
 }
 
-// MARK: - Optional
-
 extension Schema {
     /// A value that may be `nil`.
     ///
@@ -384,8 +365,6 @@ extension Schema {
             absent: { .some(nil) })
     }
 }
-
-// MARK: - Recursion
 
 extension Schema {
     /// A schema defined in terms of itself, for recursive types:

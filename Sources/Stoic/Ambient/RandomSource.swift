@@ -18,11 +18,6 @@ public struct RandomSource: Sendable, Hashable, CustomStringConvertible {
 
     private let kind: Kind
 
-    /// Counts the draws made through this source, for callers that need a
-    /// discriminator of their own (``IdempotencyKey/random(fileID:line:)``).
-    /// It belongs to the source, not to the process, so a seeded test starts
-    /// at zero however many keys other tests drew. Copies of a source share
-    /// it; two `seeded(_:)` calls do not.
     private let draws = DrawCounter()
 
     private init(kind: Kind) {
@@ -45,7 +40,6 @@ public struct RandomSource: Sendable, Hashable, CustomStringConvertible {
         RandomSource(kind: .seeded(seed))
     }
 
-    /// The next value of this source's own draw counter: 1, 2, 3, …
     func nextDraw() -> UInt64 {
         draws.next()
     }
@@ -112,8 +106,6 @@ public struct RandomGenerator: RandomNumberGenerator, Sendable {
             var system = SystemRandomNumberGenerator()
             return system.next()
         case .splitMix(let current):
-            // SplitMix64 (Steele, Lea and Flood, 2014): small, fast, and
-            // statistically sound for jitter; not for cryptography.
             let advanced = current &+ 0x9E37_79B9_7F4A_7C15
             state = .splitMix(advanced)
             var z = advanced
@@ -124,8 +116,6 @@ public struct RandomGenerator: RandomNumberGenerator, Sendable {
     }
 }
 
-/// FNV-1a, 64-bit. `Hasher` is seeded per process, so it cannot derive
-/// streams that must be identical across runs; this can.
 struct StableHash {
     private(set) var value: UInt64 = 0xCBF2_9CE4_8422_2325
 

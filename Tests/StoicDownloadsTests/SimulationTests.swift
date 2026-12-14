@@ -7,12 +7,8 @@ import StoicStore
 import StoicTesting
 import Testing
 
-/// A download against a server that cuts, stalls, refuses, ignores ranges and
-/// changes its file, under the simulation's seeded scheduler and virtual time:
-/// whatever happens, what the destination holds is the exact bytes or nothing.
 @Suite("Downloads under simulation", .timeLimit(.minutes(5)))
 struct DownloadSimulationTests {
-    /// One scripted answer, chosen at random.
     static func step(_ choice: Int, good: [UInt8], bad: [UInt8], random: inout RandomGenerator) -> Step {
         let size = good.count
         func offset() -> Int { Int.random(in: 0...size, using: &random) }
@@ -40,7 +36,6 @@ struct DownloadSimulationTests {
             let bad = fileBytes(size, seed: sim.seed &+ 5_000)
             let upsets = Int.random(in: 0...6, using: &random)
             var script = (0..<upsets).map { _ in Self.step(Int.random(in: 0...9, using: &random), good: good, bad: bad, random: &random) }
-            // What the server settles on: the right file, mostly; sometimes the wrong one for good.
             let settles = Int.random(in: 0..<10, using: &random) < 8
             script.append(.serving(Resource(settles ? good : bad, etag: settles ? "\"v1\"" : "\"v2\""), chunkSize: 800))
 
@@ -60,7 +55,6 @@ struct DownloadSimulationTests {
                 failure = error
             }
 
-            // Whatever happened, the destination is the file or nothing: never the wrong bytes.
             let placed = disk.contents(of: modelPath)
             if let outcome {
                 try #require(placed == good, "a success placed the wrong bytes (seed \(sim.seed))")
@@ -80,7 +74,6 @@ struct DownloadSimulationTests {
     }
 
     @Test func aSimulatedDownloadRunsTheSameWayTwice() async throws {
-        // A seed is the whole story: the same seed takes the same path.
         func run() async throws -> Int {
             try await simulate(seed: 42) { sim in
                 var random = Ambient.current.random.generator()

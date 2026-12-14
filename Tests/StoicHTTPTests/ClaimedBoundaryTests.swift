@@ -3,11 +3,8 @@ import StoicSchema
 import StoicTesting
 import Testing
 
-/// A boundary decodes through its schema and wraps what it decoded as a claim
-/// (design/28, Writing down): shape is checked first, provenance after.
 @Suite("Claims at a boundary")
 struct ClaimedBoundaryTests {
-    /// The boundary: bytes in, a well-formed claim out, or the schema's issues.
     static func receive(_ body: String) -> Result<Claimed<User>, ValidationFailure> {
         Result { () throws(ValidationFailure) in
             Claimed(try User.schema.decode(body, warnings: { _ in }))

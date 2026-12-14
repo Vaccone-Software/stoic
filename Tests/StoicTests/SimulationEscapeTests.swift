@@ -10,12 +10,8 @@ struct EscapeScenarioError: Error, CustomStringConvertible {
     var description: String { "the scenario's own error" }
 }
 
-/// Work that leaves a simulation must be visible: reported on the run, and
-/// recorded as a test issue unless the caller allows it (design/12).
 @Suite("Simulation escapes")
 struct SimulationEscapeTests {
-    /// Runs `body`, which is expected to record issues, and returns their
-    /// messages. The issues are known, so the test itself stays green.
     static func recordedIssues(_ body: () async throws -> Void) async rethrows -> [String] {
         let messages = Mutex<[String]>([])
         try await withKnownIssue(isIntermittent: true) {
@@ -27,15 +23,9 @@ struct SimulationEscapeTests {
         return messages.withLock { $0 }
     }
 
-    /// Escaped work runs on real threads, and the machine may be busy: the
-    /// first thing from outside has longer than the default fifty
-    /// milliseconds to arrive.
     static let patient = SimulationLimits(stall: .seconds(10), quietStall: .seconds(5))
 
-    // MARK: A clean run
-
     @Test func aRunInsideTheSimulationIsDeterministicAndRecordsNothing() async throws {
-        // No allowEscapes: an issue here would fail the test.
         let run = try await simulate(seed: 4) { _ in
             try await Ambient.sleep(for: .seconds(5))
             return await withTaskGroup(of: Int.self) { group in
@@ -62,12 +52,7 @@ struct SimulationEscapeTests {
         #expect(run.isDeterministic)
     }
 
-    // MARK: Unstructured work that sleeps on the simulation's clock
-
     @Test(.timeLimit(.minutes(1))) func anUnstructuredTaskThatSleepsOnTheAmbientClockNoLongerStalls() async throws {
-        // It used to stall every time: the task registers its sleeper from
-        // another thread, the driver found none a moment earlier and waited
-        // out its patience. The default 50 ms patience, then the long one.
         for limits in [SimulationLimits.standard, SimulationLimits(quietStall: .seconds(1))] {
             for seed in 0..<8 as Range<UInt64> {
                 let run = try await simulate(seed: seed, limits: limits, allowEscapes: true) { _ in
@@ -99,7 +84,6 @@ struct SimulationEscapeTests {
         let message = issues.first ?? ""
         #expect(message.contains("simulation with seed 1"))
         #expect(message.contains("work escaped the simulation"))
-        // The likely causes, and the fix.
         #expect(message.contains("unstructured Task"))
         #expect(message.contains("Task.detached"))
         #expect(message.contains("DispatchQueue"))
@@ -109,8 +93,6 @@ struct SimulationEscapeTests {
         #expect(message.contains("Ambient.sleep(for:)"))
         #expect(message.contains("allowEscapes: true"))
     }
-
-    // MARK: Other escapes
 
     @Test func aDetachedTaskOnARealClockIsReported() async throws {
         let run = try await simulate(seed: 0, limits: Self.patient, allowEscapes: true) { _ in
@@ -179,25 +161,14 @@ struct SimulationEscapeTests {
         #expect(run.report.description.contains("nothing escaped"))
     }
 
-    // MARK: The executor outlives an enqueue from outside
-
-    /// Holds one enqueue from another thread open between "the job is
-    /// queued" and "the driver is signalled".
     private final class Window: Sendable {
         let published = Atomic<Bool>(false)
         let armed = Atomic<Bool>(true)
-        /// Signalled once the body has suspended, so the thread resumes it
-        /// from outside rather than before it has waited.
         let suspended = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
         let finished = DispatchSemaphore(value: 0)
     }
 
-    /// A thread that is not the driver hands the executor its last job, and
-    /// is slow to signal: the driver runs the job, the body ends, the run is
-    /// over and its executor released, all inside that call. It used to
-    /// signal the freed executor (a heap-use-after-free under Address
-    /// Sanitizer, seen once in tens of thousands of runs under load).
     @Test func theExecutorOutlivesTheEnqueueThatHandsItsLastJobToTheDriver() async throws {
         let window = Window()
         let run = try await simulate(seed: 3, limits: Self.patient, allowEscapes: true) { _ in
@@ -210,9 +181,6 @@ struct SimulationEscapeTests {
                     window.release.wait()
                 }
             }
-            // Keeps the driver running jobs, so it finds the one from outside
-            // without anyone signalling it. It first runs when the body has
-            // suspended.
             let spinner = Task(executorPreference: executor) {
                 window.suspended.signal()
                 while !window.published.load(ordering: .acquiring) { await Task.yield() }
@@ -229,7 +197,6 @@ struct SimulationEscapeTests {
         }
         #expect(run.value == 1)
         window.release.signal()
-        // The enqueue goes on to signal; the test ends only after it has.
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             DispatchQueue.global().async {
                 window.finished.wait()
@@ -237,8 +204,6 @@ struct SimulationEscapeTests {
             }
         }
     }
-
-    // MARK: Many seeds
 
     @Test func manySeedsRecordOneIssueNotOnePerSeed() async throws {
         let issues = try await Self.recordedIssues {
@@ -256,8 +221,6 @@ struct SimulationEscapeTests {
             try await Task.sleep(for: .milliseconds(1))
         }
     }
-
-    // MARK: Failures print
 
     @Test func aFailureKindCanBePrinted() async throws {
         let threw = await #expect(throws: SimulationFailure.self) {

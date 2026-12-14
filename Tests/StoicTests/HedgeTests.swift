@@ -9,7 +9,6 @@ struct HedgeTests {
         case cancelled(Int)
     }
 
-    /// Everything a hedged test observes about its attempts.
     final class Log: Sendable {
         private let state = SendableBox((started: [Int](), running: 0, cancelled: [(attempt: Int, cause: CancellationCause?)](), elapsed: [Int: Duration]()))
         func began(_ attempt: Attempt) {
@@ -26,8 +25,6 @@ struct HedgeTests {
         func elapsed(_ attempt: Int) -> Duration? { state.value.elapsed[attempt] }
     }
 
-    /// An attempt that sleeps on the clock for `duration` from when it was
-    /// started, then returns `value` or throws.
     func nap(
         _ attempt: Attempt, _ duration: Duration, clock: TestClock, log: Log, returning value: String? = nil
     ) async throws(HedgeError) -> String {
@@ -79,18 +76,15 @@ struct HedgeTests {
         let events = RecordingInstrumentation()
         let log = Log()
         let task = runHedge(clock: clock, events: events) { attempt throws(HedgeError) in
-            // The first attempt is slow; the hedge is quick.
             try await self.nap(attempt, attempt.number == 1 ? .seconds(10) : .milliseconds(30), clock: clock, log: log, returning: "attempt \(attempt.number)")
         }
-        await clock.waitForSleepers(count: 2)   // attempt 1 and the hedge timer
+        await clock.waitForSleepers(count: 2)
         await clock.advance(by: .milliseconds(100))
-        await clock.waitForSleepers(count: 2)   // attempts 1 and 2
+        await clock.waitForSleepers(count: 2)
         await clock.advance(by: .milliseconds(30))
         #expect(await task.value == .success("attempt 2"))
-        // Hedge's own timing: attempt 2 starts at 100 ms and needs 30 ms.
         #expect(log.started == [1, 2] || log.started == [2, 1])
         #expect(log.elapsed(2) == .milliseconds(100))
-        // Awaited: by the time hedge returned, the loser had finished.
         #expect(log.running == 0)
         #expect(log.cancelled == [1])
         #expect(log.causes == [.superseded])
@@ -114,9 +108,9 @@ struct HedgeTests {
             try await self.nap(attempt, attempt.number == 1 ? .milliseconds(150) : .seconds(10), clock: clock, log: log, returning: "attempt \(attempt.number)")
         }
         await clock.waitForSleepers(count: 2)
-        await clock.advance(by: .milliseconds(100))   // the hedge starts
-        await clock.waitForSleepers(count: 2)         // attempt 1 and 2 (no third: maxAttempts is 2)
-        await clock.advance(by: .milliseconds(50))    // attempt 1 finishes
+        await clock.advance(by: .milliseconds(100))
+        await clock.waitForSleepers(count: 2)
+        await clock.advance(by: .milliseconds(50))
         #expect(await task.value == .success("attempt 1"))
         #expect(log.cancelled == [2])
         #expect(log.running == 0)
@@ -134,7 +128,6 @@ struct HedgeTests {
                 do throws(HedgeError) {
                     return try await hedge(.idempotent, after: .milliseconds(100)) { attempt throws(HedgeError) in
                         if attempt.number == 1 {
-                            // Cannot be cancelled, but can see that it was.
                             await withTaskCancellationHandler {
                                 await gate.wait()
                             } onCancel: {
@@ -153,8 +146,8 @@ struct HedgeTests {
         }
         await clock.waitForSleepers(count: 1)
         await clock.advance(by: .milliseconds(100))
-        await waitUntil { loserCancelled.value }   // the hedge has a winner and has cancelled the loser
-        #expect(await holdsThroughout { !returned.value })   // but the loser is still running, so hedge has not returned
+        await waitUntil { loserCancelled.value }
+        #expect(await holdsThroughout { !returned.value })
         gate.open()
         #expect(await task.value == "hedge")
         #expect(returned.value)
@@ -170,9 +163,6 @@ struct HedgeTests {
         }
         await clock.waitForSleepers(count: 2)
         await clock.advance(by: .milliseconds(100))
-        // No sleep follows the refusal, and attempt 1 is asleep already, so
-        // the refusal itself is what to wait for; the clock must not move
-        // before it, or attempt 1 could finish first and the hedge never ask.
         #expect(await eventually { events.names.contains("hedge.budget_exhausted") })
         #expect(log.started == [1])
         await clock.advance(by: .milliseconds(400))
@@ -213,14 +203,13 @@ struct HedgeTests {
         let events = RecordingInstrumentation()
         let log = Log()
         let task = runHedge(clock: clock, events: events) { attempt throws(HedgeError) in
-            // Attempt 1 fails at 500 ms; attempt 2 starts at 100 ms and fails at 200 ms.
             try await self.nap(attempt, attempt.number == 1 ? .milliseconds(500) : .milliseconds(100), clock: clock, log: log)
         }
         await clock.waitForSleepers(count: 2)
         await clock.advance(by: .milliseconds(100))
         await clock.waitForSleepers(count: 2)
-        await clock.advance(by: .milliseconds(100))   // attempt 2 fails; attempt 1 still runs
-        await waitUntil { events.events(named: "hedge.attempt_failed").count == 1 }   // hedge has consumed it
+        await clock.advance(by: .milliseconds(100))
+        await waitUntil { events.events(named: "hedge.attempt_failed").count == 1 }
         #expect(log.running == 1)
         await clock.advance(by: .milliseconds(300))
         #expect(await task.value == .failure(.failed(2)))
@@ -236,10 +225,10 @@ struct HedgeTests {
             try await self.nap(attempt, .milliseconds(40), clock: clock, log: log)
         }
         await clock.waitForSleepers(count: 2)
-        await clock.advance(by: .milliseconds(40))   // fails before the hedge delay
+        await clock.advance(by: .milliseconds(40))
         #expect(await task.value == .failure(.failed(1)))
-        #expect(log.started == [1])               // failure is retry's business
-        #expect(clock.sleeperCount == 0)          // and the hedge timer was cancelled
+        #expect(log.started == [1])
+        #expect(clock.sleeperCount == 0)
         #expect(events.names == ["hedge.attempt_failed", "hedge.all_failed"])
     }
 
@@ -252,15 +241,15 @@ struct HedgeTests {
         }
         await clock.waitForSleepers(count: 2)
         await clock.advance(by: .milliseconds(100))
-        await clock.waitForSleepers(count: 3)          // two attempts and the next timer
+        await clock.waitForSleepers(count: 3)
         #expect(log.started.sorted() == [1, 2])
         await clock.advance(by: .milliseconds(100))
-        await clock.waitForSleepers(count: 3)          // three attempts, no timer
+        await clock.waitForSleepers(count: 3)
         #expect(log.started.sorted() == [1, 2, 3])
         #expect(log.elapsed(3) == .milliseconds(200))
-        await clock.advance(by: .seconds(5))           // far past any further delay
+        await clock.advance(by: .seconds(5))
         #expect(log.started.count == 3)
-        await clock.advance(to: .init(offset: .seconds(10)))   // attempt 1 is due; 2 and 3 are not
+        await clock.advance(to: .init(offset: .seconds(10)))
         #expect(await task.value == .success("attempt 1"))
         #expect(log.cancelled == [2, 3])
     }
@@ -284,8 +273,6 @@ struct HedgeTests {
     }
 
     @Test(.failureMode("design/10", "a hedge could not finish before the deadline")) func noHedgeStartsThatCouldNotFinishBeforeTheDeadline() async {
-        // The hedge is due at 100 ms with 50 ms left: an attempt as slow as
-        // the first (still running after 100 ms) would end after the deadline.
         let clock = TestClock()
         let events = RecordingInstrumentation()
         let log = Log()
@@ -303,9 +290,7 @@ struct HedgeTests {
             }
         }
         await clock.waitForSleepers(count: 2)
-        await clock.advance(by: .milliseconds(100))   // 50 ms left: too little for a hedge
-        // No sleep follows the skip, and attempt 1 is asleep already, so the
-        // skip itself is what to wait for; the clock must not move before it.
+        await clock.advance(by: .milliseconds(100))
         #expect(await eventually { events.names.contains("hedge.deadline_skip") })
         #expect(log.started == [1])
         #expect(events.events(named: "hedge.deadline_skip").first?.duration("remaining") == .milliseconds(50))
@@ -316,8 +301,6 @@ struct HedgeTests {
 
     @Test(.timeLimit(.minutes(1)), .failureMode("design/10", "a retry runs inside a hedged attempt"))
     func aRetryInsideAHedgedAttemptMakesOneAttempt() async {
-        // The retry's backoff would look like slowness, and the hedge would
-        // answer it with a copy that retries in full too.
         let clock = TestClock()
         let events = RecordingInstrumentation()
         let calls = SendableBox(0)
@@ -364,19 +347,16 @@ struct HedgeTests {
             try await self.nap(attempt, .seconds(1), clock: clock, log: log, returning: "once")
         }
         await clock.waitForSleepers(count: 1)
-        #expect(clock.sleeperCount == 1)   // no hedge timer
+        #expect(clock.sleeperCount == 1)
         await clock.advance(by: .seconds(1))
         #expect(await task.value == .success("once"))
     }
-
-    // MARK: - Model
 
     @Test func theWinnerAndTheFailureMatchAModelOverRandomTimelines() async {
         for seed in 1...60 as ClosedRange<UInt64> {
             var generator = RandomSource.seeded(seed).generator()
             let maxAttempts = Int.random(in: 2...5, using: &generator)
             let delay = 100
-            // Distinct end times that never coincide with a tick or each other.
             var ends: Set<Int> = []
             var plan: [(duration: Int, succeeds: Bool)] = []
             for index in 0..<maxAttempts {
@@ -388,7 +368,6 @@ struct HedgeTests {
                 plan.append((duration, Int.random(in: 0..<3, using: &generator) == 0))
             }
 
-            // The model: events in time order, tracking what runs.
             enum Kind { case tick(Int), end(Int) }
             var timeline: [(time: Int, kind: Kind)] = []
             for index in 1..<maxAttempts { timeline.append((index * delay, .tick(index))) }
@@ -439,8 +418,6 @@ struct HedgeTests {
                 await clock.waitForSleepers(count: step.sleepersBefore)
                 await clock.advance(to: .init(offset: .milliseconds(step.time)))
                 if step.failsHere {
-                    // Completion order is the order the hedge consumes results in,
-                    // so let it consume this failure before time moves again.
                     failuresConsumed += 1
                     await waitUntil("seed \(seed): failure \(failuresConsumed) never consumed") {
                         events.events(named: "hedge.attempt_failed").count == failuresConsumed

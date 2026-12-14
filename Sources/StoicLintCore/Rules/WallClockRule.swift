@@ -1,21 +1,6 @@
 #if STOIC_LINT
 import SwiftSyntax
 
-/// Reading the device's clock, calendar or zone directly: `Date()`,
-/// `Date.now`, `Calendar.current`, `TimeZone.current` (and their
-/// `autoupdatingCurrent` twins).
-///
-/// Each is a hidden input. A test cannot control it, so code that reads
-/// "now" or "today" this way does something different on every run and on
-/// every machine, and a test of it waits for real time or is not written.
-/// And each answers a question the code did not say: `Date()` used as
-/// "when did it happen" is a `Moment`, which the ambient wall clock gives
-/// (`Moment.now`); "which day is it" needs a place, which `Calendar.current`
-/// supplies silently from the device (design/26).
-///
-/// Exempt: `Sources/StoicTime/Foundation`, which is the one place Stoic reads
-/// the system's zone (the seam the rest goes through). Test code is not
-/// exempt: a test that reads today's date is the flaky test this rule is for.
 final class WallClockReadRule: RuleVisitor {
     private static let seamDirectory = "/Sources/StoicTime/Foundation/"
 
@@ -25,7 +10,6 @@ final class WallClockReadRule: RuleVisitor {
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         guard !isExempt, node.arguments.isEmpty, !node.hasClosure else { return .visitChildren }
-        // `Date()` and `NSDate()`, `Foundation.Date()`, and `Date.init()`.
         var name = Self.typeName(node.calledExpression)
         if name == nil, let member = node.calledExpression.as(MemberAccessExprSyntax.self),
             member.declName.baseName.tokenKind == .keyword(.`init`), let base = member.base
@@ -66,7 +50,6 @@ final class WallClockReadRule: RuleVisitor {
         return .visitChildren
     }
 
-    /// `Date` for `Date` or `Foundation.Date`; nil for anything else.
     private static func typeName(_ expression: ExprSyntax) -> String? {
         if let name = expression.referencedName { return name }
         if let member = expression.as(MemberAccessExprSyntax.self), member.base?.referencedName == "Foundation" {

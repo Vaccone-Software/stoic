@@ -2,19 +2,8 @@
 import StoicTesting
 import Testing
 
-/// design/03: "Model-based tests for AsyncSemaphore against a reference FIFO
-/// model under random arrivals, cancellations and deadlines; invariant:
-/// permits in use + available = capacity, at every step."
-///
-/// The driver applies one random operation at a time to the real semaphore
-/// and to a model that is a few lines of arrays, then waits until the real
-/// thing has settled and compares the two. Operations are sequential, so the
-/// order tasks reach the queue is known and FIFO can be checked exactly; the
-/// scheduler still decides when each woken task runs, which is why the
-/// comparison waits for the state to converge instead of reading it once.
 @Suite("AsyncSemaphore: reference model")
 struct SemaphoreModelTests {
-    /// What the semaphore must do, written as plainly as possible.
     struct Model {
         let capacity: Int
         var holders: [Int] = []
@@ -23,7 +12,6 @@ struct SemaphoreModelTests {
 
         var available: Int { capacity - holders.count }
 
-        /// A newcomer never overtakes a waiter, even when a permit is free.
         mutating func arrive(_ id: Int, deadline: Duration?) {
             if available > 0, queue.isEmpty {
                 holders.append(id)
@@ -33,7 +21,6 @@ struct SemaphoreModelTests {
             }
         }
 
-        /// The permit passes directly to the head of the queue.
         mutating func release(_ id: Int) {
             holders.removeAll { $0 == id }
             if !queue.isEmpty {
@@ -54,7 +41,6 @@ struct SemaphoreModelTests {
         case rejected(Rejection.Reason)
     }
 
-    /// One task asking for a permit, and what it has seen so far.
     final class Client: Sendable {
         let id: Int
         let gate = TestGate()
@@ -65,8 +51,6 @@ struct SemaphoreModelTests {
 
         let done = SendableBox(false)
 
-        /// What the task got. A task the model says is finished but the
-        /// semaphore never answered fails the test instead of hanging it.
         var outcome: Outcome {
             get async {
                 if await !eventually(within: .seconds(5), { done.value }) {
@@ -108,8 +92,6 @@ struct SemaphoreModelTests {
             return converged
         }
 
-        /// After a divergence nothing can be trusted: release everything so
-        /// the test ends with its failure instead of hanging on it.
         func abandon() {
             for client in clients.values {
                 client.gate.open()
@@ -123,7 +105,7 @@ struct SemaphoreModelTests {
             for step in 0..<(60 * testScale) {
                 let choice = Int.random(in: 0..<12, using: &generator)
                 switch choice {
-                case 0..<4:   // arrive, sometimes with a deadline
+                case 0..<4:
                     let id = clients.count
                     let client = Client(id: id)
                     clients[id] = client
@@ -148,23 +130,23 @@ struct SemaphoreModelTests {
                             }
                         }
                     }
-                case 4..<7 where !model.holders.isEmpty:   // a holder finishes
+                case 4..<7 where !model.holders.isEmpty:
                     let id = model.holders.randomElement(using: &generator)!
                     trace.append("release \(id)")
                     clients[id]!.gate.open()
                     #expect(await clients[id]!.outcome == .completed, "holder \(id) must finish normally")
                     model.release(id)
-                case 7..<9 where !model.queue.isEmpty:   // a waiter is cancelled
+                case 7..<9 where !model.queue.isEmpty:
                     let id = model.queue.randomElement(using: &generator)!
                     trace.append("cancel waiter \(id)")
                     clients[id]!.task.value!.cancel()
                     #expect(await clients[id]!.outcome == .rejected(.cancelled), "waiter \(id) cancelled while queued")
                     model.leave(id)
-                case 9 where !model.holders.isEmpty:   // cancelling a granted task changes nothing
+                case 9 where !model.holders.isEmpty:
                     let id = model.holders.randomElement(using: &generator)!
                     trace.append("cancel holder \(id)")
                     clients[id]!.task.value!.cancel()
-                case 10..<12:   // time passes: queued waiters whose deadline passed leave
+                case 10..<12:
                     let step = Duration.seconds(Int.random(in: 1...8, using: &generator))
                     now += step
                     trace.append("advance to \(now)")
@@ -182,15 +164,12 @@ struct SemaphoreModelTests {
                     diverged = true
                     break
                 }
-                // Invariants that hold at every settled step.
                 #expect(semaphore.availablePermits + model.holders.count == capacity, "permits in use + available = capacity")
                 #expect(semaphore.availablePermits == 0 || semaphore.waiterCount == 0, "a free permit with a waiter is a lost wakeup")
             }
 
             if diverged { abandon() }
 
-            // Quiescence: finish every holder (each hand-off wakes the next
-            // waiter), then cancel what remains. Nothing may be left behind.
             while !diverged, let id = model.holders.first {
                 clients[id]!.gate.open()
                 _ = await clients[id]!.outcome
@@ -205,9 +184,6 @@ struct SemaphoreModelTests {
         }
     }
 
-    /// No settling between operations: arrivals, cancellations, deadlines and
-    /// the clock race each other as the scheduler pleases. What must hold
-    /// regardless is the part of the contract that does not depend on order.
     @Test(.stoic(seed: 202), .timeLimit(.minutes(1)), arguments: Array(0..<6))
     func chaosNeverExceedsCapacityNorLosesAWakeup(round: Int) async {
         var generator = Ambient.current.random.generator(discriminator: UInt64(round))
@@ -218,7 +194,7 @@ struct SemaphoreModelTests {
         let inside = SendableBox((now: 0, peak: 0))
         let finished = SendableBox(0)
         var tasks: [Task<Outcome, Never>] = []
-        var mayBeRejected = Set<Int>()   // cancelled or given a deadline
+        var mayBeRejected = Set<Int>()
 
         await withAmbient({ $0.clock = clock.erased }) {
             for index in 0..<count {
@@ -242,7 +218,6 @@ struct SemaphoreModelTests {
                     finished.mutate { $0 += 1 }
                     return outcome
                 })
-                // Interleave disturbances with the arrivals.
                 switch Int.random(in: 0..<6, using: &generator) {
                 case 0:
                     let victim = Int.random(in: 0...index, using: &generator)
@@ -256,7 +231,7 @@ struct SemaphoreModelTests {
                     break
                 }
             }
-            await clock.advance(by: .seconds(10))   // every remaining deadline passes
+            await clock.advance(by: .seconds(10))
 
             let drained = await eventually(within: .seconds(10)) { finished.value == count }
             if !drained {

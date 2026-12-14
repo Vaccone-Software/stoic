@@ -27,8 +27,6 @@ public struct SwiftLogInstrumentation: Instrumentation {
         self.includePrivate = includePrivate
     }
 
-    /// A span's duration as plain seconds, which a log backend can sort and
-    /// sum; every other value as it describes itself.
     private func describe(_ field: Event.Field, in event: Event) -> String {
         if event.name == "span.ended", case .duration(let duration) = field.value {
             let parts = duration.components

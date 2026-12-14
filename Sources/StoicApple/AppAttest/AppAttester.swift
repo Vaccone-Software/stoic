@@ -51,19 +51,14 @@ public actor AppAttester {
         case idle(lastFailure: AppAttestError?)
         case enrolling(EnrolmentFlight, work: Task<Void, Never>)
         case enrolled(AppAttestKeyID)
-        /// Past `until`, it reads as `idle(lastFailure:)`.
         case heldOff(until: AnyClock.Instant, error: AppAttestError, lastFailure: AppAttestError?)
-        /// `generateKey` or `generateAssertion` said `featureUnsupported`.
         case unsupported
     }
 
     private var phase = Phase.idle(lastFailure: nil)
     private var lastLeftWork: Task<Void, Never>?
     private var reportedUnsupported = false
-    /// Keys this process found dead: a record naming one is not trusted.
     private var deadKeys: Set<String> = []
-    /// The first request challenge an enrolment returned, for the
-    /// authenticator, with when it arrived.
     private var firstRequestChallenge: (challenge: AppAttestChallenge, arrived: AnyClock.Instant)?
 
     /// - Parameters:
@@ -97,7 +92,6 @@ public actor AppAttester {
         }
     }
 
-    /// The decision ``availability`` records (design/29, Unsupported).
     static func availability(isSupported: Bool, platform: AppAttestPlatform) -> AppAttestAvailability {
         if platform.isSimulator { return .unsupported(.simulator) }
         if platform.isMac, !isSupported { return .unsupported(.mac) }
@@ -119,17 +113,13 @@ public actor AppAttester {
         }
     }
 
-    /// Returns once the work of the enrolment last left has ended, for tests.
     func leftEnrolmentEnded() async {
         await lastLeftWork?.value
     }
 
-    /// The callers waiting on the enrolment in flight, for tests.
     var enrolmentWaiters: Int {
         if case .enrolling(let flight, _) = phase { flight.waiterCount } else { 0 }
     }
-
-    // MARK: The key
 
     /// The enrolled key, enrolling one if needed: one enrolment, however many
     /// callers.
@@ -170,8 +160,6 @@ public actor AppAttester {
             } catch {
                 result = .failure(error)
             }
-            // The device does not observe cancellation: a caller cancelled
-            // during the call leaves when it ends.
             if Task.isCancelled { throw Self.leaving() }
             switch result {
             case .success(let assertion):
@@ -249,11 +237,8 @@ public actor AppAttester {
         }
     }
 
-    // MARK: Enrolment
-
     private func beginEnrolment() -> EnrolmentFlight {
         let flight = EnrolmentFlight()
-        // The task waits for this actor, so it cannot finish before the phase names it.
         let work = Task.owned(in: ambient) { [self] in
             let (outcome, holdOff) = await self.enrol(flight)
             await self.finish(flight, outcome, holdOff: holdOff)
@@ -273,9 +258,6 @@ public actor AppAttester {
         flight.finish(outcome)
     }
 
-    /// Moves to `next`. An enrolment in flight is left: its work is
-    /// cancelled, can no longer touch the record, and its waiters get what
-    /// `next` says.
     private func move(to next: Phase) {
         let before = phase
         phase = next
@@ -285,8 +267,6 @@ public actor AppAttester {
         flight.finish(.failure(error))
     }
 
-    /// What `flight`'s waiters get once the attester has left it, or `nil`
-    /// while it is still the enrolment in flight.
     private func left(_ flight: EnrolmentFlight) -> AppAttestError? {
         switch phase {
         case .enrolling(let current, _) where current === flight: nil
@@ -300,8 +280,6 @@ public actor AppAttester {
         if let error = left(flight) { throw error }
     }
 
-    /// One enrolment, from the phase on record, within its timeout, and the
-    /// hold-off it ended in, if any.
     private func enrol(_ flight: EnrolmentFlight) async -> (EnrolmentFlight.Outcome, EnrolmentProgress.HoldOff?) {
         let clock = ambient.clock
         let started = clock.now
@@ -325,7 +303,6 @@ public actor AppAttester {
             }
             return (.success(enrolled.key), nil)
         case .failure(let failure):
-            // A refusal is the answer, whatever else ended the steps: phase and waiters agree.
             let error = holdOff?.error ?? failure
             if reported {
                 AppAttestEvents.enrolmentFailed(error, account: account, retryIn: holdOff.map { clock.now.duration(to: $0.until) })
@@ -334,8 +311,6 @@ public actor AppAttester {
         }
     }
 
-    /// The steps of design/29's Enrolment, each written before the next, and
-    /// each written only while `flight` is the enrolment in flight.
     private func steps(of flight: EnrolmentFlight, until deadline: AnyClock.Instant, progress: EnrolmentProgress)
         async throws(AppAttestError) -> EnrolmentProgress.Enrolled
     {
@@ -349,14 +324,10 @@ public actor AppAttester {
         let backoffStarted = ambient.clock.now
         var systemFailures = 0
         func done(_ key: String) -> EnrolmentProgress.Enrolled {
-            // It replaced one if it is not the key on record when it began,
-            // or if this process found a key dead (whose record went with it).
             EnrolmentProgress.Enrolled(
                 key: AppAttestKeyID(base64: key), keysTried: max(keysTried, 1),
                 replaced: startingKey.map { $0 != key } ?? !deadKeys.isEmpty)
         }
-        /// Writes `next`, unless its key was discarded meanwhile: then
-        /// nothing is written, and the steps begin again from a new key.
         func save(_ next: AppAttestRecord.Stage) throws(AppAttestError) -> AppAttestRecord.Stage? {
             try stillIn(flight)
             if let key = next.key, deadKeys.contains(key) { return nil }
@@ -409,9 +380,6 @@ public actor AppAttester {
                 stage = try save(next)
 
             case .attesting(let key, let challenge, let arrived):
-                // Measured by the wall clock from the arrival on record: the
-                // record outlives the process. A wrong clock costs at worst a
-                // server refusal of an expired challenge.
                 if arrived.duration(to: ambient.wallClock.now) > challenge.lifetime {
                     let next = AppAttestRecord.Stage.attesting(key: key, challenge: try await enrolmentChallenge(), at: ambient.wallClock.now)
                     stage = try save(next)
@@ -432,15 +400,10 @@ public actor AppAttester {
                 case .failure(let error):
                     switch DeviceCheckFailure(error) {
                     case .invalidKey:
-                        // Spent: already attested (a crash after `attestKey`),
-                        // or rejected. A new key, within keysPerEnrolment.
                         try erase()
                         stage = nil
                     case .serverUnavailable:
                         progress.unreachable()
-                        // The same key and hash, after the backoff, while the
-                        // enrolment lasts; past the challenge's lifetime the
-                        // loop replaces the challenge and keeps the key.
                         guard let delay = backoff.next(elapsed: backoffStarted.duration(to: ambient.clock.now)),
                               ambient.clock.now.advanced(by: delay) < deadline else { throw .serviceUnavailable }
                         AppAttestEvents.serviceUnavailable(account: account, retryIn: delay)
@@ -470,8 +433,6 @@ public actor AppAttester {
                 } catch {
                     switch error {
                     case .refused(let code) where code == "challenge_expired" || code == "challenge_used":
-                        // The attestation names that challenge, and the key
-                        // cannot be attested again: a new key.
                         try erase()
                         stage = nil
                         continue
@@ -527,8 +488,6 @@ public actor AppAttester {
         }
     }
 
-    // MARK: State
-
     private func requireSupport() throws(AppAttestError) {
         if case .unsupported(let reason) = availability { throw .unsupported(reason) }
         if case .unsupported = phase { throw .unsupported(.device) }
@@ -542,7 +501,6 @@ public actor AppAttester {
         }
     }
 
-    /// The device's key is gone: forget it if it is still the current key.
     private func invalidate(_ key: AppAttestKeyID) throws(AppAttestError) {
         guard !deadKeys.contains(key.base64) else { return }
         deadKeys.insert(key.base64)
@@ -555,29 +513,20 @@ public actor AppAttester {
         if case .enrolled(key) = phase { phase = .idle(lastFailure: nil) }
     }
 
-    /// When a refusal made now ends, by the monotonic clock: nothing is
-    /// enrolled until ``AppAttestPolicy/refusedRetryAfter`` has passed.
     private func refusalEnds() -> AnyClock.Instant {
         ambient.clock.now.advanced(by: policy.refusedRetryAfter)
     }
 
-    /// Writes a refusal on the record, for the next launch to honour.
     private func writeRefusal(code: String) throws(AppAttestError) {
         try write(.refused(code: code, until: ambient.wallClock.now + policy.refusedRetryAfter))
     }
 
-    // MARK: The record
-
-    /// The record on file, or `nil`: none, one that does not decode or lacks
-    /// what its phase needs, or one naming a key this process found dead.
-    /// A locked store throws, and is never a reason to generate a key.
     private func readRecord() throws(AppAttestError) -> AppAttestRecord.Stage? {
         guard let stage = try storedRecord() else { return nil }
         if let key = stage.key, deadKeys.contains(key) { return nil }
         return stage
     }
 
-    /// The record as stored, whatever key it names; `nil` as for ``readRecord()``.
     private func storedRecord() throws(AppAttestError) -> AppAttestRecord.Stage? {
         let data: Data?
         do throws(SecretStoreError) {
@@ -586,8 +535,6 @@ public actor AppAttester {
             throw .keychain(error)
         }
         guard let data else { return nil }
-        // A record that does not decode is no record: its key cannot be used
-        // without the rest, and the next write replaces it.
         let decoded: AppAttestRecord
         do {
             decoded = try JSONDecoder().decode(AppAttestRecord.self, from: data)
@@ -597,8 +544,6 @@ public actor AppAttester {
         return decoded.stage
     }
 
-    /// Deletes the record if it is `key`'s: a record another enrolment wrote
-    /// since is not this key's to delete.
     private func deleteRecord(ifItNames key: AppAttestKeyID) throws(AppAttestError) {
         if try storedRecord()?.key == key.base64 { try deleteRecord() }
     }
@@ -620,13 +565,11 @@ public actor AppAttester {
         }
     }
 
-    /// What a caller that leaves gets: its deadline, or its cancellation.
     private static func leaving() -> AppAttestError {
         CancellationCause.current == .deadline || Deadline.current?.hasPassed == true ? .timedOut : .cancelled
     }
 }
 
-/// What the steps of one enrolment have learnt, for its timeout to report.
 final class EnrolmentProgress: Sendable {
     struct Enrolled: Sendable {
         var key: AppAttestKeyID
@@ -634,16 +577,12 @@ final class EnrolmentProgress: Sendable {
         var replaced: Bool
     }
 
-    /// No enrolment until `until` (monotonic): each call fails with `error`.
     struct HoldOff: Sendable {
         var until: AnyClock.Instant
         var error: AppAttestError
     }
 
     private struct State {
-        /// The last call to Apple's service could not reach it: a timeout
-        /// then is Apple's service being unavailable, not the enrolment
-        /// being slow.
         var unavailable = false
         var holdOff: HoldOff?
     }
@@ -658,7 +597,6 @@ final class EnrolmentProgress: Sendable {
     var timedOut: AppAttestError { state.withLock { $0.unavailable } ? .serviceUnavailable : .timedOut }
 }
 
-/// The platform facts ``AppAttester/availability`` is decided from.
 struct AppAttestPlatform: Sendable {
     var isSimulator: Bool
     var isMac: Bool
@@ -686,7 +624,6 @@ struct AppAttestPlatform: Sendable {
     }
 }
 
-/// How a DeviceCheck call failed, as design/29's table reads it.
 enum DeviceCheckFailure {
     case systemFailure, unsupported, invalidInput, invalidKey, serverUnavailable, other
 
@@ -702,8 +639,6 @@ enum DeviceCheckFailure {
             }
             return
         }
-        // Another domain: Foundation's table (design/05) says whether it is
-        // transient; a transient one is retried as a system failure is.
         if let error = error as? URLError {
             self = error.retryDecision == .stop ? .other : .systemFailure
         } else if let error = error as? POSIXError {
@@ -714,8 +649,6 @@ enum DeviceCheckFailure {
     }
 }
 
-/// The attester's events (design/29, Events). Accounts are private; key ids,
-/// challenges, attestations and assertions are never recorded.
 enum AppAttestEvents {
     static let label = "app-attest"
 

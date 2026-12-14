@@ -3,7 +3,6 @@ import StoicSchema
 import StoicTesting
 import Testing
 
-/// One entry of a feed.
 struct Entry: Sendable, Equatable {
     var name: String
     var size: Int
@@ -15,7 +14,6 @@ struct Entry: Sendable, Equatable {
     }
 }
 
-/// A response in which one bad element must not cost the others.
 struct Feed: Sendable, Equatable {
     var ids: [Int]
     var entries: [Entry]

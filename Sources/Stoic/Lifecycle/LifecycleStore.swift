@@ -184,15 +184,11 @@ extension LifecycleStore {
         return record.read(at: await moment(for: now))
     }
 
-    /// `change` returning `nil` means nothing to commit: the record is
-    /// returned as it is.
     private func update(
         _ id: ID, attempts: Int,
         change: (Definition.Record) throws(Definition.Refusal) -> Definition.Change?
     ) async throws(LifecycleUpdateError<Definition, Failure>) -> Definition.Record {
         precondition(attempts >= 1, "update needs at least one attempt")
-        // Loaded once; after a conflict, the store's current record is the
-        // one to make the change from again.
         var latest: Definition.Record?
         var loaded = false
         for attempt in 1...attempts {

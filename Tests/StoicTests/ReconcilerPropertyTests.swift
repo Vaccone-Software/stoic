@@ -3,12 +3,6 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// Convergence as a property (design/30, Testing): from any derived state,
-/// under any interleaving of injected failures and crashes, repeated passes
-/// reach the truth; no pass removes anything when the truth could not be
-/// read; no pass removes more than the guard allows without a confirmation
-/// that names its hold. And the harness is shown to catch reconcilers built
-/// with each guarantee switched off.
 @Suite("Reconciler convergence")
 struct ReconcilerPropertyTests {
     @Test func everySeedConvergesAndNoPassIsUnsafe() async throws {
@@ -20,9 +14,6 @@ struct ReconcilerPropertyTests {
         #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")
     }
 
-    /// The safety properties on a starved scheduler: timers fire early, while
-    /// work is still runnable, so deadlines land in the middle of reads and
-    /// writes.
     @Test func noPassIsUnsafeWhenDeadlinesLandMidWrite() async throws {
         var failures: [String] = []
         for seed in 0..<UInt64(200 * testScale) {
@@ -32,8 +23,6 @@ struct ReconcilerPropertyTests {
         #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")
     }
 
-    /// Each defect must be caught by some seed: a harness that passes a broken
-    /// reconciler proves nothing.
     @Test(arguments: [
         ("removes on a failed truth read", ReconcilerFaults.removesOnFailedTruthRead),
         ("treats an empty truth as true", ReconcilerFaults.treatsEmptyTruthAsTrue),
@@ -49,24 +38,12 @@ struct ReconcilerPropertyTests {
         #expect(caught != nil, "the harness never caught a reconciler that \(name)")
     }
 
-    // MARK: The harness
-
-    /// One explored run: the first safety violation, or a failure to converge,
-    /// as words; `nil` when the run was clean.
-    ///
-    /// Convergence is checked with timers that fire only when everything
-    /// sleeps: with early timers a pass's deadline can land in the middle of
-    /// any write, as on a starved CPU, every pass can be cut short, and
-    /// "within 5 passes" would measure the scheduler. With `converges: false`
-    /// the run has early timers and only the safety properties are checked.
     static func explore(seed: UInt64, faults: ReconcilerFaults, converges: Bool = true) async throws -> String? {
         try await simulate(seed: seed, faults: .standard, schedule: SimulationSchedule(.portfolio, earlyTimers: !converges)) { _ in
             await Exploration(seed: seed, faults: faults, converges: converges).run()
         }.value
     }
 
-    /// Where a crash happens: a side call of the pass in flight, which the
-    /// sides' interceptor cancels it at.
     final class CrashSwitch: Sendable {
         private struct State {
             var at: Int?
@@ -89,9 +66,6 @@ struct ReconcilerPropertyTests {
         }
     }
 
-    /// One seed's run: a truth of 0 to 60 keys, a derived side that overlaps
-    /// it, misses keys, has extra keys and holds wrong values, and a fault
-    /// script over the first 20 passes.
     final class Exploration: Sendable {
         let faults: ReconcilerFaults
         let converges: Bool
@@ -116,7 +90,6 @@ struct ReconcilerPropertyTests {
                 default: break
                 }
             }
-            // Mostly a few extra keys; sometimes many, past the guard.
             let extras = draw(0..<4) == 0 ? draw(0..<40) : draw(0..<6)
             for index in 0..<extras { derived[key(100 + index)] = draw(0..<4) }
             self.truth = Side(truth, label: "truth")
@@ -136,12 +109,9 @@ struct ReconcilerPropertyTests {
             Reconciler(SideSync(truth: truth, derived: derived), every: .fixed(.seconds(900)), policy: policy, clock: nil, faults: faults)
         }
 
-        /// What the harness knows of one reconciler: the measure a scoped
-        /// pass's guard uses, and a confirmation the next full pass may use.
         struct Knowledge {
             var lastFullDerived = 0
             var confirmed: Set<String>?
-            /// An outside write since a full pass last read both sides.
             var outsideWrite = false
         }
 
@@ -155,7 +125,6 @@ struct ReconcilerPropertyTests {
             for _ in 0..<20 {
                 let crashAt = await script()
                 if draw(0..<6) == 0 {
-                    // Two passes asked for at once: they must queue.
                     for _ in 0..<8 { await derived.inject(.slow(.milliseconds(draw(1..<300)))) }
                     let both = reconciler
                     async let one = Self.result(both, .all)
@@ -170,8 +139,6 @@ struct ReconcilerPropertyTests {
                 let outcome = await pass(reconciler, scope: scope, crashAt: crashAt, knowledge: &knowledge)
                 if let violation = outcome.violation { return violation }
                 if outcome.crashed {
-                    // A crash: a fresh reconciler over the same sides, keeping
-                    // nothing of the old one.
                     reconciler = fresh()
                     knowledge = Knowledge(outsideWrite: true)
                 }
@@ -182,13 +149,10 @@ struct ReconcilerPropertyTests {
                 }
             }
 
-            // The faults stop. With the guard confirmed where a hold stands,
-            // the derived side must equal the truth within 5 passes, and the
-            // phase must be converged.
             await useUpFaults()
             for _ in 0..<5 {
                 do {
-                    try await Ambient.sleep(for: .seconds(10))   // every key's backoff has passed
+                    try await Ambient.sleep(for: .seconds(10))
                 } catch {
                     return "cancelled"
                 }
@@ -225,7 +189,6 @@ struct ReconcilerPropertyTests {
             }
         }
 
-        /// This pass's faults; the side call at which it crashes, if it does.
         func script() async -> Int? {
             if draw(0..<8) == 0 { await truth.inject(.failRead) }
             if draw(0..<8) == 0 { await truth.inject(.readEmpty) }
@@ -243,7 +206,6 @@ struct ReconcilerPropertyTests {
             return draw(0..<6) == 0 ? draw(1..<12) : nil
         }
 
-        /// Faults the script left unused would fire after the faults stop.
         func useUpFaults() async {
             await truth.clearFaults()
             await derived.clearFaults()
@@ -254,7 +216,6 @@ struct ReconcilerPropertyTests {
             var crashed = false
         }
 
-        /// One pass, and every safety property over what it read and wrote.
         func pass(
             _ reconciler: Reconciler<String>, scope: ReconcileScope<String>, crashAt: Int?, knowledge: inout Knowledge
         ) async -> PassOutcome {
@@ -270,12 +231,9 @@ struct ReconcilerPropertyTests {
             var outcome = PassOutcome()
             if crashAt != nil, case .failure(let error) = result, error as? ReconcileError == .cancelled { outcome.crashed = true }
 
-            // The last read of each side is the reading: an attempt cut off by
-            // its own timeout is retried, and the retry's answer is the one used.
             let truthRead = await truth.reads.dropFirst(truthReads).last.map(\.result)
             let derivedRead = await derived.reads.dropFirst(derivedReads).last.map(\.result)
             let wrote = Array(await derived.writes.dropFirst(writes))
-            // No write unless both sides were read.
             guard let desired = truthRead ?? nil, let actual = derivedRead ?? nil else {
                 if !wrote.isEmpty { outcome.violation = "\(wrote.count) writes after a read that failed (\(scope))" }
                 return outcome
@@ -286,7 +244,6 @@ struct ReconcilerPropertyTests {
                 knowledge.lastFullDerived = actual.count
                 knowledge.outsideWrite = false
             }
-            // Every write is one the plan of its own pass's readings asked for.
             for write in wrote {
                 let asked = write.value.map { desired[write.key] == $0 && actual[write.key] != $0 }
                     ?? (desired[write.key] == nil && actual[write.key] != nil)
@@ -296,12 +253,10 @@ struct ReconcilerPropertyTests {
                 }
             }
             let removed = Set(wrote.filter { $0.value == nil }.map(\.key))
-            // Nothing is removed after an empty full truth read, unconfirmed.
             if scope == .all, desired.isEmpty, !actual.isEmpty, confirmed == nil, !removed.isEmpty {
                 outcome.violation = "\(removed.count) removals after an empty truth read"
                 return outcome
             }
-            // No more than the guard allows without a confirmation naming its hold.
             let measure = scope == .all ? actual.count : max(actual.count, knowledge.lastFullDerived)
             let limit = max(5, Int((0.10 * Double(measure)).rounded(.down)))
             let beyond = removed.subtracting(confirmed ?? [])
@@ -309,8 +264,6 @@ struct ReconcilerPropertyTests {
                 outcome.violation = "\(beyond.count) removals of \(measure) read, past the guard's \(limit)"
                 return outcome
             }
-            // A status that says converged was read so: a full pass reports it
-            // only from readings that agreed.
             if case .success = result, scope == .all, reconciler.status.phase == .converged, desired != actual {
                 outcome.violation = "converged after a reading that found \(desired.count) wanted and \(actual.count) held, different"
             }

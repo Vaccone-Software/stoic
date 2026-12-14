@@ -1,15 +1,5 @@
 internal import StoicJSON
 
-/// Finds every minimal violation a valid document admits, by walking the
-/// schema's node tree and the document together.
-///
-/// A violation is *minimal* when it breaks exactly one rule and nothing else
-/// follows from it: a number one step past a bound, a string one scalar too
-/// long, a key renamed by one edit. Each candidate is checked with the real
-/// constraint interpreter before it is offered, so that "exactly one issue"
-/// is a property of the mutation and not a hope. What the walk cannot make
-/// minimal (a bound whose neighbour is also not a multiple of the step) it
-/// leaves out.
 struct Mutator {
     var maker: ValueMaker
     private var checker = ConstraintChecker()
@@ -20,14 +10,8 @@ struct Mutator {
 
     private struct Context {
         var root: JSONValue
-        /// When set, replaces the location of every mutation found below:
-        /// the part of the document is one unit as far as independence goes.
         var unit: JSONPath?
-        /// The node's generic mutations (null, wrong type) were already made
-        /// by a wrapper around it.
         var genericDone = false
-        /// A number is read through a `Double`, so 2^53 + 1 is refused. Not
-        /// so below a conversion that reads the digits.
         var doubleLimits = true
     }
 
@@ -36,8 +20,6 @@ struct Mutator {
         collect(node, document, .root, Context(root: document), &found)
         return found
     }
-
-    // MARK: Construction
 
     private func make(
         _ kind: Mutation.Kind,
@@ -66,8 +48,6 @@ struct Mutator {
             kind, context, location: path, expected: [ExpectedIssue(path: issuePath ?? path, code: code)],
             summary: summary + " at \(path)", edit: { $0.replacing(path, with: value) })
     }
-
-    // MARK: The walk
 
     private mutating func collect(
         _ node: SchemaNode,
@@ -137,12 +117,6 @@ struct Mutator {
                 var found: [Mutation] = []
                 collect(transform.base, value, path, inner, &found)
                 for var mutation in found {
-                    // A number a bound moves is not refused: it is clamped, with
-                    // a warning. Whatever else it breaks (the width of a
-                    // `Double`, say) is not reached, because the clamp comes first.
-                    // The suite decodes strictly. An integer schema clamps only
-                    // an integer spelling, so a fraction stays `type_mismatch`
-                    // on either side of the bound.
                     if case .number(let number)? = mutation.document.value(at: path),
                         ClampedNumber(number, in: ranges) != nil,
                         integerType(underlying: transform.base) == nil || number.isInteger
@@ -172,9 +146,6 @@ struct Mutator {
         }
     }
 
-    // MARK: Generic
-
-    /// Whether `null` is a valid value of the node.
     static func acceptsNull(_ node: SchemaNode) -> Bool {
         switch node {
         case .optional(_, let nullable): nullable
@@ -186,7 +157,6 @@ struct Mutator {
         }
     }
 
-    /// A value of a kind the node refuses outright.
     static func wrongValue(for node: SchemaNode) -> JSONValue? {
         switch node {
         case .boolean: .number(JSONNumber(2))
@@ -203,8 +173,6 @@ struct Mutator {
         }
     }
 
-    // MARK: Enumerations
-
     private mutating func collectBadEnum(
         cases: [String],
         current: String,
@@ -219,8 +187,6 @@ struct Mutator {
                 .badEnumValue, context, at: path, with: .string(bad), expect: .notOneOf,
                 summary: "replaced the value with \"\(bad)\", which is no case"))
     }
-
-    // MARK: Integers
 
     private mutating func collectInteger(
         _ type: IntegerType,
@@ -240,9 +206,8 @@ struct Mutator {
             }
         }
 
-        /// Whether `candidate` breaks the range and nothing else.
         func breaksOnlyRange(_ candidate: Int128) -> Bool {
-            if candidate < typeLow || candidate > typeHigh { return true }  // the type's own bound is checked first
+            if candidate < typeLow || candidate > typeHigh { return true }
             let found = checker.violations(of: constraints, in: .number(JSONNumber(candidate)))
             return found.count == 1 && found[0].code == .outOfRange
         }
@@ -266,16 +231,12 @@ struct Mutator {
         out.add(replacement(
                 .wrongType, context, at: path, with: .number(JSONNumber(lexeme: "1.5") ?? JSONNumber(1)),
                 expect: .typeMismatch, summary: "replaced the integer with 1.5"))
-        // The same whole number spelt with a fraction: refused under .strict,
-        // admitted by JSON Schema's `integer`, which is why the agreement
-        // check skips it by name.
         if case .number(let current) = value, current.isInteger, let spelt = JSONNumber(lexeme: current.lexeme + ".0") {
             out.add(replacement(
                     .integralFraction, context, at: path, with: .number(spelt), expect: .typeMismatch,
                     summary: "wrote the integer as \(spelt.lexeme)"))
         }
 
-        // A value inside the range that is not a multiple of the step.
         if case .number(let current) = value, let now = current.integralInt64.map({ Int128($0) }) {
             for constraint in constraints {
                 guard case .multipleOf(let step) = constraint.kind, let whole = step.integralInt64, whole > 1 else {
@@ -294,8 +255,6 @@ struct Mutator {
             }
         }
     }
-
-    // MARK: Doubles
 
     private mutating func collectNumber(
         _ constraints: [Constraint],
@@ -337,8 +296,6 @@ struct Mutator {
                         summary: "replaced the value with \(bad.briefDescription), above its upper bound"))
             }
         }
-        // An integer a Double cannot hold exactly. (One it cannot hold at
-        // all, 1e400, is not a JSON number StoicJSON lets exist.)
         guard context.doubleLimits else { return }
         if let loss = JSONNumber(lexeme: "9007199254740993") {
             out.add(replacement(
@@ -346,8 +303,6 @@ struct Mutator {
                     summary: "replaced the value with 2^53 + 1"))
         }
     }
-
-    // MARK: Strings
 
     private mutating func collectString(
         _ constraints: [Constraint],
@@ -409,8 +364,6 @@ struct Mutator {
             }
         }
     }
-
-    // MARK: Collections
 
     private func countLimits(_ constraints: [Constraint]) -> (low: Int?, high: Int?) {
         var low: Int?
@@ -481,16 +434,10 @@ struct Mutator {
             }
         }
 
-        // Elements. Where uniqueness ties them together, one mutation of an
-        // element could duplicate another, so the array is a unit.
         var inner = context
         inner.genericDone = false
         if unique { inner.unit = context.unit ?? path }
         if lossy {
-            // A broken element is dropped with one warning, whatever was wrong
-            // with it. Dropping shortens the list, so the array is a unit
-            // when a minimum count could be crossed, and no element is
-            // broken where the list has none to spare.
             if low != nil { inner.unit = context.unit ?? path }
             guard items.count > (low ?? 0) else { return }
             for (index, item) in items.enumerated().prefix(3) {
@@ -498,7 +445,6 @@ struct Mutator {
                 var found: [Mutation] = []
                 collect(element, item, elementPath, inner, &found)
                 for var mutation in found {
-                    // A violation that is only a warning leaves the element in place.
                     if mutation.expected.contains(where: { $0.severity == .error }) {
                         mutation.expected = [ExpectedIssue(path: elementPath, code: .droppedElement, severity: .warning)]
                         mutation.isTolerated = true
@@ -556,10 +502,6 @@ struct Mutator {
         var inner = context
         inner.genericDone = false
         if lossy {
-            // A broken entry is dropped with one warning, whatever was wrong
-            // with it. Dropping shrinks the table, so it is a unit when a
-            // minimum count could be crossed, and no entry is broken where
-            // the table has none to spare.
             if low != nil { inner.unit = context.unit ?? path }
             guard entries.count > (low ?? 0) else { return }
             for member in entries.prefix(3) {
@@ -580,8 +522,6 @@ struct Mutator {
             collect(element, member.value, path.appending(key: member.key), inner, &out)
         }
     }
-
-    // MARK: Objects
 
     private mutating func collectObject(
         _ object: ObjectNode,
@@ -614,7 +554,6 @@ struct Mutator {
             {
                 let severity: Issue.Severity = object.unknownKeys == .warn ? .warning : .error
                 let typoPath = path.appending(key: typo)
-                // A field that must be present stays; the misspelling is an extra.
                 let keepOriginal = field.isRequired
                 out.add(make(
                         .typoKey, context, location: keepOriginal ? typoPath : fieldPath,
@@ -653,22 +592,18 @@ struct Mutator {
         }
     }
 
-    /// `key` with one slip: two letters swapped, one dropped, one replaced.
-    /// Nil if no slip leaves a spelling that is not already taken, or if the
-    /// key is too short for anyone to call the result a typo.
     static func typo(of key: String, avoiding taken: [String]) -> String? {
         let scalars = Array(key.unicodeScalars)
         guard scalars.count >= 4 else { return nil }
         let takenNormalized = Set(taken.map { Suggestions.normalized($0) })
         var candidates: [[Unicode.Scalar]] = []
-        // Swap the two letters in the middle: the commonest slip.
         for index in stride(from: scalars.count / 2, to: scalars.count - 1, by: 1) where scalars[index] != scalars[index + 1] {
             var swapped = scalars
             swapped.swapAt(index, index + 1)
             candidates.append(swapped)
             break
         }
-        candidates.append(Array(scalars[..<(scalars.count - 1)]))  // drop the last letter
+        candidates.append(Array(scalars[..<(scalars.count - 1)]))
         var dropped = scalars
         dropped.remove(at: scalars.count / 2)
         candidates.append(dropped)
@@ -684,8 +619,6 @@ struct Mutator {
         return nil
     }
 
-    // MARK: Unions
-
     private mutating func collectUnion(
         _ union: UnionNode,
         _ value: JSONValue,
@@ -697,12 +630,8 @@ struct Mutator {
             let entry = union.cases.first(where: { ExactKey($0.tag) == ExactKey(tag) })
         else { return }
         let tagPath = path.appending(key: union.discriminator)
-        // What follows from a bad discriminator is that the payload cannot
-        // be read, so the whole union is one unit.
         let whole = Context(root: context.root, unit: context.unit ?? path, genericDone: true)
 
-        // A union with an unknown case reads a tag it does not know as that
-        // case, and says so with a warning instead of an error.
         let unknownCode: IssueCode = union.unknownCase == nil ? .notOneOf : .unknownCase
         let unknownSeverity: Issue.Severity = union.unknownCase == nil ? .error : .warning
         out.add(make(
@@ -746,8 +675,6 @@ struct Mutator {
 }
 
 extension SchemaNode {
-    /// Whether the node is written as a JSON object, so that a wrong type is
-    /// an array rather than an object.
     var isObjectLike: Bool {
         switch self {
         case .object, .union, .dictionary: true

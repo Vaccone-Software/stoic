@@ -5,8 +5,6 @@ import Testing
 
 @testable import StoicSchema
 
-/// A document whose top level must be an object, and the two things the text
-/// entry points say about the text that a schema's value does not hold.
 @Suite("Schema.jsonObject and the text's own issues")
 struct JSONObjectTests {
     @Test(.failureMode("design/06", "a schema that wants any object meets another kind of value"))

@@ -109,8 +109,6 @@ extension Schema {
                 }
             },
             encoder: { value, state in base.encoder(encode(value), &state) },
-            // A base with a meaning for absence (an optional's nil) lends it
-            // to the transform if the conversion accepts it.
             absent: {
                 guard let absent = base.absent() else { return nil }
                 return try? decode(absent)
@@ -174,8 +172,6 @@ extension Schema {
                 swap(&context.state, &state)
                 if state.errorCount > errorsBefore { return nil }
                 guard let value else {
-                    // A decoder that gives up without saying why must still
-                    // leave an error, or the caller would take nil for success.
                     state.report(
                         .invalidValue, parameters: ["message": .string("was refused")], expected: description,
                         actual: json.briefDescription)
@@ -196,8 +192,6 @@ extension Schema {
 /// the input was text.
 public struct DecodingContext {
     var state: DecodeState
-    /// The errors the whole decode had recorded when this decoder started:
-    /// its siblings' are not its own.
     var errorsBefore = 0
 
     init() {

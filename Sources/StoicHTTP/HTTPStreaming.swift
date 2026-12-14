@@ -102,14 +102,10 @@ public final class HTTPBodyStream: AsyncSequence, Sendable {
 }
 
 extension HTTPBodyStream {
-    /// The next chunk: what the iterator does, for a holder of the stream
-    /// that is not iterating it.
     func read() async throws -> [UInt8]? {
         try await source()
     }
 
-    /// Up to `limit` bytes from the start of the body, then the transfer is
-    /// abandoned: what an error response's excerpt is made of.
     func prefix(_ limit: Int) async throws -> [UInt8] {
         var collected: [UInt8] = []
         while collected.count < limit, let chunk = try await source() {
@@ -120,7 +116,6 @@ extension HTTPBodyStream {
     }
 }
 
-/// Chunks handed out one at a time, behind a lock.
 private final class ChunkQueue: Sendable {
     private let chunks: Mutex<[[UInt8]]>
 

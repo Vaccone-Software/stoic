@@ -1,48 +1,20 @@
 #if STOIC_LINT
 import SwiftSyntax
 
-/// Blocking a thread inside async code.
-///
-/// Swift's cooperative pool has about one thread per core. A task that parks
-/// its thread in `semaphore.wait()` or `sleep(1)` takes a core's worth of the
-/// pool with it, and work that could wake it may be queued behind it: the
-/// process stalls, or deadlocks under load. None of these calls can be
-/// cancelled, bounded by a deadline, or run on a test clock either.
-///
-/// "Inside async code" is decided syntactically. A body is async when it is:
-///
-/// - an `async` function, initializer or accessor;
-/// - a method (or computed property) of an `actor`, which blocks the actor's
-///   executor even when it is synchronous (`nonisolated` members are exempt);
-/// - a closure marked `async`, or passed to something that runs it as a task
-///   (`Task { }`, `addTask { }`, `withTaskGroup`, `MainActor.run`, and
-///   Stoic's own `withTimeout`, `retry`, `withScope`, …).
-///
-/// Any other closure is treated as synchronous, even inside an async
-/// function. That misses `array.map { sleep(1) }` in an async function, and
-/// it is deliberate: `DispatchQueue.global().async { semaphore.wait() }`
-/// blocks a Dispatch thread, not the cooperative pool, and is the sanctioned
-/// way to bridge blocking code. The rule must not call the bridge a bug.
 final class BlockingInAsyncRule: RuleVisitor {
     private enum Scope {
-        /// A type body; `actor` marks an actor.
         case type(actor: Bool)
-        /// A function, initializer, accessor or closure body.
         case body(async: Bool)
     }
 
     private var scopes: [Scope] = []
-    /// Closures known to run as async work, collected as their calls are
-    /// visited (a call is always visited before its closures).
     private var asyncClosures: Set<SyntaxIdentifier> = []
 
-    /// Free functions and initializers whose closure argument runs as a task.
     private static let asyncBodyCallees: Set<String> = [
         "Task", "withTaskGroup", "withThrowingTaskGroup", "withDiscardingTaskGroup",
         "withThrowingDiscardingTaskGroup", "withTimeout", "withDeadline", "retry", "recur",
         "withScope", "withTaskScope", "race", "hedge", "mapConcurrent", "withContext",
     ]
-    /// Member calls (`group.addTask { }`, `Task.detached { }`) likewise.
     private static let asyncBodyMembers: Set<String> = [
         "addTask", "addTaskUnlessCancelled", "detached", "immediate", "withPermit",
     ]
@@ -58,8 +30,6 @@ final class BlockingInAsyncRule: RuleVisitor {
         if case .type(let isActor)? = scopes.last { return isActor }
         return false
     }
-
-    // MARK: Scopes
 
     override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
         scopes.append(.type(actor: true))
@@ -115,8 +85,6 @@ final class BlockingInAsyncRule: RuleVisitor {
     }
     override func visitPost(_ node: DeinitializerDeclSyntax) { scopes.removeLast() }
 
-    /// A computed property's accessors. Stored-property initializers run in
-    /// the same place, which is harmless: nothing there blocks.
     override func visit(_ node: AccessorBlockSyntax) -> SyntaxVisitorContinueKind {
         var isAsync = false
         if directlyInActor, let variable = node.parent?.parent?.parent?.as(VariableDeclSyntax.self) {
@@ -140,13 +108,9 @@ final class BlockingInAsyncRule: RuleVisitor {
     }
     override func visitPost(_ node: ClosureExprSyntax) { scopes.removeLast() }
 
-    /// A member of an actor is isolated to it unless `nonisolated` or
-    /// `static`.
     private func isActorIsolated(_ modifiers: DeclModifierListSyntax) -> Bool {
         !modifiers.contains(.nonisolated) && !modifiers.contains(.static) && !modifiers.contains(.class)
     }
-
-    // MARK: Calls
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         markAsyncClosures(of: node)
@@ -179,8 +143,6 @@ final class BlockingInAsyncRule: RuleVisitor {
     }
 
     private func checkFreeFunction(_ name: String, _ call: FunctionCallExprSyntax) {
-        // Stoic's bridges for threads that cannot await (design/35), known by
-        // their first label: another `runBlocking` is somebody else's.
         if name == "runBlocking" || name == "pollUntil" {
             guard call.arguments.first?.label?.text == "timeout" else { return }
             reporter.report(
@@ -192,8 +154,6 @@ final class BlockingInAsyncRule: RuleVisitor {
                     : "`await` what changes the condition, or loop on `try await Ambient.sleep(for:)` under `withTimeout`")
             return
         }
-        // The C functions take one unlabeled argument; `sleep(for:)` and
-        // friends are somebody's async API.
         guard name == "sleep" || name == "usleep", call.arguments.count == 1,
             call.arguments.first?.label == nil
         else { return }
@@ -230,7 +190,6 @@ final class BlockingInAsyncRule: RuleVisitor {
                     "`acquireBlocking` parks a thread of the cooperative pool inside async code; the holder it waits for may need that thread.",
                 fixIt: "use `try await acquire(as:timeout:)` or `withLease(as:)`")
         case "runBlocking", "pollUntil":
-            // `Stoic.runBlocking(timeout:)`, as a module is named.
             if base.referencedName == "Stoic" { checkFreeFunction(name, call) }
         case "sync":
             guard call.arguments.allSatisfy({ ["execute", "flags", nil].contains($0.label?.text) }),
@@ -247,17 +206,11 @@ final class BlockingInAsyncRule: RuleVisitor {
         }
     }
 
-    /// `wait()` and `wait(timeout:)`/`wait(wallTimeout:)`: the Dispatch
-    /// shapes. Other `wait` methods (`Process.waitUntilExit`, condition
-    /// variables) have other names or other arguments.
     private static func hasWaitArguments(_ call: FunctionCallExprSyntax) -> Bool {
         guard let first = call.arguments.first else { return true }
         return call.arguments.count == 1 && ["timeout", "wallTimeout"].contains(first.label?.text)
     }
 
-    /// Whether a receiver reads like a `DispatchSemaphore` or
-    /// `DispatchGroup`: `semaphore`, `sem`, `readySemaphore`, `group`,
-    /// `dispatchGroup`, `DispatchSemaphore(value: 0)`.
     private static func looksLikeBlockingWaiter(_ base: ExprSyntax) -> Bool {
         guard let name = base.trailingName?.lowercased() else { return false }
         return name.contains("semaphore") || name.contains("sema") || name == "sem" || name.hasSuffix("sem")

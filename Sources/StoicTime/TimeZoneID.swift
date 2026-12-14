@@ -36,7 +36,6 @@ public struct TimeZoneID: Sendable, Hashable {
         self.identifier = identifier
     }
 
-    /// A name the platform gave, used as it is.
     init(unchecked identifier: String) {
         self.identifier = identifier
     }
@@ -49,8 +48,6 @@ public struct TimeZoneID: Sendable, Hashable {
     /// scripts the rules decides it too.
     public static var device: TimeZoneID { ZoneRules.current.deviceZone }
 
-    /// The fixed offset, in seconds east of UTC, of `UTC` and of an offset
-    /// name such as `+05:30`; `nil` for a zone whose offset the rules give.
     var fixedOffset: Int? {
         if identifier == "UTC" { return 0 }
         guard let first = identifier.utf8.first, first == UInt8(ascii: "+") || first == UInt8(ascii: "-") else {
@@ -63,10 +60,6 @@ public struct TimeZoneID: Sendable, Hashable {
         return seconds
     }
 
-    /// Why `identifier` cannot name a zone, or `nil` if it can: the IANA
-    /// rules for names (parts of letters, digits, `.`, `_`, `+` and `-`,
-    /// separated by `/`, none empty, none starting with `-`, none `.` or
-    /// `..`), or an RFC 9557 offset `±hh:mm`.
     static func problem(with identifier: String) -> String? {
         if identifier.isEmpty { return "it is empty" }
         if let first = identifier.utf8.first, first == UInt8(ascii: "+") || first == UInt8(ascii: "-") {

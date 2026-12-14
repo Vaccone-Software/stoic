@@ -5,7 +5,6 @@ import StoicSchema
 import StoicTesting
 import Testing
 
-/// A request body three releases of an app sent.
 struct ReportRequest: Sendable, Equatable {
     var subject = "Attendance"
     var recipient = ""
@@ -19,7 +18,6 @@ struct ReportRequest: Sendable, Equatable {
         }
     }
 
-    /// The same request with `copies` required: a field a release left out.
     static let copiesRequired = Schema.object(ReportRequest.self) { f in
         let subject = f.field("subject", \.subject, .string(.length(1...80)), default: "Attendance")
         let recipient = f.field("recipient", \.recipient, .string(), default: "")
@@ -37,7 +35,6 @@ func fixture(_ version: String, _ name: String, _ text: String) -> Compatibility
     CompatibilityFixture(release: release(version), name: name, bytes: Array(text.utf8))
 }
 
-/// design/32's failure modes, against sets built in memory.
 @Suite("Schema compatibility")
 struct CompatibilityTests {
     static let released = CompatibilitySet(format: "report-request", fixtures: [
@@ -115,7 +112,6 @@ struct CompatibilityTests {
         let report = CompatibilityCheck(schema).report(Self.released)
         #expect(report.passed)
         #expect(!report.warnings.isEmpty)
-        // expectCompatibility with warningsFail records each as a failure.
         let folder = try Fixtures.folder(["report-request/2.3.0/typical.json": #"{"subject": "A", "recipient": "x"}"#])
         withKnownIssue {
             _ = compatibility(
@@ -126,8 +122,6 @@ struct CompatibilityTests {
 
     @Test(.failureMode("design/32", "a released payload reads, but means something else today"))
     func onlyVerifyCatchesAChangedMeaning() throws {
-        // Release 1.0.0 left scroll_speed out, which meant 600; a schema that
-        // forgot to pin the old default reads it as 1200, with no issue.
         var forgetful = Prefs.history
         forgetful[0] = .from(1, to: 2, .rename("scroll_speed", to: "scrollSpeed"))
         let schema = Schema.object(Prefs.self, default: Prefs(), unknownKeys: .reject, version: 4, migrations: forgetful) {
@@ -173,8 +167,6 @@ struct CompatibilityTests {
         #expect(finding.message.contains("lines"), "the decoder's coding path: \(finding.message)")
         #expect(finding.message.contains("amount"))
     }
-
-    // MARK: What today writes, read by older readers
 
     static let readers = CompatibilitySet(
         format: "report-request",
@@ -285,7 +277,6 @@ struct CompatibilityTests {
 
     @Test(.failureMode("design/32", "an older reader's rule cannot be stated in JSON Schema"))
     func whatJSONSchemaCannotStateIsNotCheckedAndSaysSo() {
-        // A Codable leaf exports {}: the older-reader direction checks nothing.
         struct Blob: Codable, Sendable { var n: Int }
         let set = CompatibilitySet(
             format: "blob", fixtures: [fixture("1.0.0", "a", #"{"n": 1}"#)], readers: [release("1.0.0"): Schema<Blob>.codable(Blob.self).jsonSchema()])
@@ -294,7 +285,6 @@ struct CompatibilityTests {
         let report = check.report(set)
         #expect(report.passed)
         #expect(report.warnings.map(\.code).contains("not_covered"))
-        // A reader written by another tool, with a rule the validator does not evaluate.
         let foreign = JSONValue.object(["type": "object", "dependentRequired": .object(["a": .array(["b"])])])
         let other = CompatibilitySet(format: "f", fixtures: [fixture("1.0.0", "a", #"{"subject": "A"}"#)], readers: [release("1.0.0"): foreign])
         let found = CompatibilityCheck(ReportRequest.schema()).report(other)
@@ -345,7 +335,6 @@ extension ReportRequest {
     }
 }
 
-/// Folders of fixtures in a temporary directory.
 enum Fixtures {
     static func folder(_ files: [String: String]) throws -> String {
         let root = FileManager.default.temporaryDirectory.appending(path: "stoic-compatibility-\(UUID().uuidString)")
@@ -359,7 +348,6 @@ enum Fixtures {
     }
 }
 
-/// The loader and record mode, against folders on disk.
 @Suite("Schema compatibility fixtures")
 struct CompatibilityFixtureTests {
     @Test(.failureMode("design/32", "a release folder's name is not a version"))
@@ -403,7 +391,6 @@ struct CompatibilityFixtureTests {
         #expect(typical == "{\n  \"subject\": \"Attendance\",\n  \"recipient\": \"\",\n  \"copies\": 1\n}\n", "pretty, stable bytes")
         let reader = try JSONParser().parseValue(Array(try Data(contentsOf: folder.appending(path: "_schema.json"))))
         #expect(reader == ReportRequest.schema().jsonSchema())
-        // What was recorded is what the next check reads.
         let report = CompatibilityCheck(ReportRequest.schema()).report(try loadCompatibilitySet(format: "report-request", from: root))
         #expect(report.passed)
         #expect(report.read == 1)
@@ -413,7 +400,7 @@ struct CompatibilityFixtureTests {
     func reRecordingTheSameBytesWritesNothingAndPasses() async throws {
         let root = try Fixtures.folder([:])
         withKnownIssue { _ = record(root, "2.4.0") }
-        let report = record(root, "2.4.0")   // no issue: nothing was written
+        let report = record(root, "2.4.0")
         #expect(report.findings.isEmpty)
     }
 
@@ -435,15 +422,13 @@ struct CompatibilityFixtureTests {
             recording: release, sourceLocation: #_sourceLocation)
     }
 
-    /// The capsule, moved to fixtures, passes; with one migration step's
-    /// operation deleted, it fails at the release and path that step served.
     @Test func theTimeCapsuleAsFixturesCatchesAMissingMigration() throws {
         let set = try PrefsCapsule.set()
         var check = CompatibilityCheck(Prefs.schema)
         check.verify = { fixture, value in value == PrefsCapsule.expected[fixture.release.description] ? [] : ["it read as \(value)"] }
         #expect(check.report(set).failures.isEmpty)
         var broken = Prefs.history
-        broken[1] = .from(2, to: 3, .mapEnum("mode", ["fast": "turbo"]), .delete("legacy", example: true), .setIfAbsent("network.timeoutSeconds", 30))   // the move is gone
+        broken[1] = .from(2, to: 3, .mapEnum("mode", ["fast": "turbo"]), .delete("legacy", example: true), .setIfAbsent("network.timeoutSeconds", 30))
         let schema = Schema.object(Prefs.self, default: Prefs(), unknownKeys: .reject, version: 4, migrations: broken) {
             Field("scrollSpeed", \.scrollSpeed, .double(.range(200...4000)))
             Field("mode", \.mode, .enumeration(Mode.self))
@@ -455,18 +440,12 @@ struct CompatibilityFixtureTests {
         #expect(failed.contains("1.1.0 $.hosts unknown_key"), "the releases that step served: \(failed)")
     }
 
-    /// Every way the exporter writes a document: the drafts, closed objects,
-    /// and a settings file's header beside the schema's own keys.
     static let exportOptions: [(name: String, options: JSONSchemaOptions)] = [
         ("2020-12", JSONSchemaOptions()), ("closed", JSONSchemaOptions(closesObjects: true)),
         ("draft-07", JSONSchemaOptions(draft: .draft07)), ("draft-07 closed", JSONSchemaOptions(draft: .draft07, closesObjects: true)),
         ("header", JSONSchemaOptions(extraRootProperties: ["$schema": .object(["type": "string"])])),
     ]
 
-    /// Exported, in every way the exporter writes, for each schema of every
-    /// kind the tests hold: objects (versioned, migrated, preserving, closed),
-    /// nested and recursive objects, unions, decimals, transforms and custom
-    /// leaves.
     static func exported() -> [(name: String, document: JSONValue)] {
         let schemas: [(String, (JSONSchemaOptions) -> JSONValue)] = [
             ("settings", { Settings.schema.jsonSchema(options: $0) }), ("network", { Network.schema.jsonSchema(options: $0) }),
@@ -482,16 +461,12 @@ struct CompatibilityFixtureTests {
         return schemas.flatMap { name, export in exportOptions.map { ("\(name), \($0.name)", export($0.options)) } }
     }
 
-    /// The validator covers exactly what StoicSchema exports (design/32): no
-    /// exported document holds a keyword it does not evaluate.
     @Test func theValidatorEvaluatesEveryKeywordTheExporterWrites() {
         for (name, document) in Self.exported() {
             #expect(JSONSchemaValidator(document).uncoveredKeywords.isEmpty, "\(name)")
         }
     }
 
-    /// `violations` is empty exactly when `accepts` is true, on the documents
-    /// each schema's own generator makes and mutates.
     @Test func violationsAgreeWithAcceptsOnEveryGeneratedDocument() throws {
         func agree<Value: Sendable>(_ name: String, _ schema: Schema<Value>) throws {
             let generator = SchemaGenerator(schema)
@@ -518,7 +493,6 @@ struct CompatibilityFixtureTests {
     }
 }
 
-/// SplitMix64, for the agreement check.
 struct SplitMix: RandomNumberGenerator {
     var state: UInt64
     init(seed: UInt64) { state = seed }

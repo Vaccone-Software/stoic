@@ -6,13 +6,10 @@ import Stoic
 import StoicTesting
 import Testing
 
-/// A compaction that the caller's fold declines, or that is refused or fails
-/// before it has a snapshot, changes nothing: no file, and no key.
 @Suite("SealedJournal compaction declined")
 struct SealedJournalDeclineTests {
     static let path = SealedJournalTests.path
 
-    /// A journal holding three records, and its ring in a custody that counts calls.
     static func fixture() throws -> (disk: SimulatedFileSystem, ring: Keyring, custody: InMemoryKeyCustody, journal: SealedJournal) {
         let disk = try SealedJournalTests.disk()
         let (ring, custody) = try makeRing()
@@ -46,7 +43,6 @@ struct SealedJournalDeclineTests {
         #expect(Self.stores(custody) == storesBefore, "the custody was not written")
         #expect(events.events(named: "sealed.journal_compacted").isEmpty && events.events(named: "sealed.keyring_created").isEmpty)
         #expect(events.events(named: "sealed.key_rotated").isEmpty)
-        // The journal is as it was, and still takes appends and a real compaction.
         #expect(try SealedJournalTests.items(journal.replay()) == ["record-1", "record-2", "record-3"])
         #expect(try journal.append(bytes("record-4")) == 4)
         #expect(try journal.compact(rotatingKey: rotatingKey, SealedJournalTests.fold) == true)
@@ -118,11 +114,8 @@ struct SealedJournalDeclineTests {
         } catch {
             if case .store(let store) = error { #expect(store.kind == .diskFull) } else { Issue.record("\(error)") }
         }
-        // The old keys are still held (nothing was retired), and what the
-        // rotation made sealed nothing: the documented cost of a failure after it.
         #expect(Set(ring.keyIDs).isSuperset(of: keys) && ring.keyIDs.count == keys.count + 1)
         #expect(try SealedJournalTests.items(journal.replay()) == ["record-1", "record-2", "record-3"])
-        // The next compaction with rotation shreds what both rotations left.
         #expect(try journal.compact(rotatingKey: true, SealedJournalTests.fold))
         #expect(ring.keyIDs.count == 1 && Set(ring.keyIDs).isDisjoint(with: keys))
     }

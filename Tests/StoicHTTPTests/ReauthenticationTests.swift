@@ -6,7 +6,6 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// Counts what a hook did, and holds it until the test lets it go.
 final class RenewalHook: Sendable {
     private struct State {
         var started = 0
@@ -20,7 +19,6 @@ final class RenewalHook: Sendable {
 
     struct Failure: Error {}
 
-    /// - Parameter held: Whether the hook waits for ``release()`` before it answers.
     init(held: Bool = false, result: Result<HTTPHeaders, Failure> = .success(["Authorization": "Bearer new"])) {
         state = Mutex(State(open: !held))
         self.result = result
@@ -57,7 +55,6 @@ final class RenewalHook: Sendable {
 struct HTTPReauthenticationTests {
     private static let old: HTTPHeaders = ["Authorization": "Bearer old"]
 
-    // Row: the server answers 401 and the client can reauthenticate.
     @Test(.failureMode("design/19", "the server answers 401 and the client can reauthenticate"))
     func a401RunsTheHookOnceAndTheRequestIsReplayedWithTheNewCredentials() async throws {
         let hook = RenewalHook()
@@ -71,14 +68,12 @@ struct HTTPReauthenticationTests {
             #expect(rig.events.count("http.reauthenticated") == 1)
             #expect(rig.events.events(named: "http.retry").map { $0.text("reason") } == ["status_401"])
 
-            // The renewed credentials are the client's from now on.
             _ = try await rig.start(.get("/next")).value
             #expect(rig.sentHeaders.last?["Authorization"] == "Bearer new")
             #expect(hook.started == 1)
         }
     }
 
-    // Row: ten requests get 401 at once.
     @Test(.failureMode("design/19", "ten requests get 401 at once"))
     func concurrentRequestsRefusedTogetherShareOneRunOfTheHook() async throws {
         let hook = RenewalHook(held: true)
@@ -113,7 +108,6 @@ struct HTTPReauthenticationTests {
         }
     }
 
-    // Row: the reauthentication hook fails.
     @Test(.failureMode("design/19", "the reauthentication hook fails"))
     func aFailingHookIsATypedErrorAndTheRequestIsNotReplayed() async throws {
         let hook = RenewalHook(result: .failure(.init()))
@@ -125,14 +119,12 @@ struct HTTPReauthenticationTests {
             let event = try #require(rig.events.events(named: "http.reauthenticate_failed").first)
             #expect(event.text("error") == "Failure", "the type, never the text")
 
-            // The failure is not remembered: the next 401 asks the hook again.
             rig.transport.on(.get("/again"), respond: [.status(401)])
             #expect(await rig.httpError(of: rig.start(.get("/again"))) == .reauthenticationFailed(status: 401, attempts: 1))
             #expect(hook.started == 2)
         }
     }
 
-    // Row: the replayed request gets 401 too.
     @Test(.failureMode("design/19", "the replayed request gets 401 too"))
     func aSecond401IsTheAnswerAndTheHookRunsAtMostOncePerRequest() async throws {
         let hook = RenewalHook()

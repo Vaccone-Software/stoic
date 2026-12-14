@@ -66,20 +66,18 @@ struct DocumentTests {
 
     @Test func rangeLocationsAreLineAndColumnInScalars() throws {
         let document = try #require(parseDocument(nested))
-        // Line 2 is `  "name": "café",`; the key starts at column 3.
         let key = try #require(document.keyRange(of: [.key("name")]))
         #expect(key.start.line == 2 && key.start.column == 3)
         #expect(key.end.line == 2 && key.end.column == 9)
         let name = try #require(document.range(of: [.key("name")]))
         #expect(name.start.line == 2 && name.start.column == 11)
-        #expect(name.end.column == 17)  // "café" is 6 scalars with quotes, though 7 bytes
+        #expect(name.end.column == 17)
         #expect(name.end.offset - name.start.offset == 7)
-        // The emoji line: columns count the emoji as one scalar, not four bytes.
         let host = try #require(document.range(of: [.key("hosts"), .index(1), .key("host")]))
         let port = try #require(document.range(of: [.key("hosts"), .index(1), .key("port")]))
         #expect(host.start.line == 5)
         #expect(port.start.line == 5)
-        #expect(port.start.offset - host.end.offset == 10)  // `, "port": `
+        #expect(port.start.offset - host.end.offset == 10)
         #expect(port.start.column - host.end.column == 10)
     }
 
@@ -88,7 +86,7 @@ struct DocumentTests {
         let hosts = try #require(document.range(of: [.key("hosts")]))
         #expect(hosts.start.line == 3)
         #expect(hosts.end.line == 6)
-        #expect(hosts.end.column == 4)  // just past the `]`
+        #expect(hosts.end.column == 4)
     }
 
     @Test func everyValueAndKeyOfAParsedDocumentHasARange() throws {
@@ -154,7 +152,6 @@ struct DocumentTests {
         let last = try #require(parseDocument(text, JSONParseOptions(duplicateKeys: .lastWins)))
         #expect(last.range(of: [.key("a")]).flatMap { last.text(in: $0) } == "22")
         #expect(last.keyRange(of: [.key("a")])?.start.offset == 13)
-        // The member keeps its first position; its neighbours' ranges are untouched.
         #expect(last.value.object?.keyList == ["a", "b"])
         #expect(last.range(of: [.key("b")]).flatMap { last.text(in: $0) } == "0")
     }
@@ -169,8 +166,6 @@ struct DocumentTests {
     }
 
     @Test func rangesResolvedTogetherAreTheRangesAskedOneByOne() throws {
-        // Multibyte text, every kind of line ending, a BOM: the one-pass
-        // resolution must agree with the per-query one on every value and key.
         let text = "{\r\n \"caf\u{E9}\": [1, \"\u{1F600}\"],\r \"b\":\n {\"\u{301}k\": null}, \"\": [[], {}]}"
         let bytes = [0xEF, 0xBB, 0xBF] + Array(text.utf8)
         let document = try JSONDocument(parsing: bytes, options: JSONParseOptions(allowBOM: true))
@@ -196,7 +191,6 @@ struct DocumentTests {
         }
         walk(document.value, .root)
         #expect(expected.count == 13)
-        // Out of order, repeated, and before the text (inside the BOM).
         let shuffled = Array(offsets.reversed()) + offsets + [0..<1]
         let resolved = document.ranges(ofOffsets: shuffled)
         #expect(Array(resolved.prefix(offsets.count)) == Array(expected.reversed()))
@@ -206,8 +200,6 @@ struct DocumentTests {
     }
 
     @Test func manyRangesOnOneLongLineCostOnePass() throws {
-        // A thousand positions at the end of a megabyte on one line: asked one
-        // at a time that is a thousand megabyte walks.
         let text = "[\"" + String(repeating: "a", count: 1_000_000) + "\"," + Array(repeating: "1", count: 1000).joined(separator: ",") + "]"
         let document = try #require(parseDocument(text))
         let offsets = (1...1000).compactMap { document.offsets(of: [.index($0)]) }
@@ -217,8 +209,6 @@ struct DocumentTests {
         let elapsed = clock.now - start
         #expect(ranges.count == 1000)
         #expect(ranges[999].start.column == 1_000_005 + 2 * 999)
-        // One pass over a megabyte takes milliseconds even in a debug build;
-        // a thousand passes take tens of seconds.
         #expect(elapsed < .seconds(1), "\(elapsed)")
     }
 

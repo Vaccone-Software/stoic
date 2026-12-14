@@ -104,8 +104,6 @@ public struct HTTPHeaders: Sendable, Hashable, ExpressibleByDictionaryLiteral, S
 }
 
 extension String {
-    /// ASCII case-insensitive equality: header names are ASCII, so no
-    /// locale or Unicode folding is wanted.
     fileprivate func caseInsensitiveEquals(_ other: String) -> Bool {
         utf8.count == other.utf8.count && lowercased() == other.lowercased()
     }

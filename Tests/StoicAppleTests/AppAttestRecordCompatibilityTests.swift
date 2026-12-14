@@ -4,14 +4,10 @@ import Stoic
 @testable import StoicApple
 import Testing
 
-/// App Attest key records released builds kept in the keychain, read by this
-/// one (design/32, design/29): the fixtures in Compatibility/, each recorded
-/// by the release in its folder's name, with that release's own code.
 @Suite("App Attest: the key records released builds kept")
 struct AppAttestRecordCompatibilityTests {
     static let directory = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Compatibility/app-attest.record")
 
-    /// The records the fixtures hold, by name: every phase.
     static let named: [String: AppAttestRecord.Stage] = {
         let challenge = AppAttestChallenge(bytes: Array(0..<32), lifetime: .seconds(600))
         let at = Moment(sinceEpoch: .seconds(1_767_225_600))
@@ -24,10 +20,6 @@ struct AppAttestRecordCompatibilityTests {
         ]
     }()
 
-    /// Every release's records, as the attester reads them: each the record
-    /// it was made from, complete, and written again as the same JSON object
-    /// (the encoder's key order is not part of the format), so that release
-    /// reads what this one writes.
     @Test func aKeyRecordReadsAsTheReleaseWroteIt() throws {
         var read = 0
         for release in try FileManager.default.contentsOfDirectory(atPath: Self.directory.path).sorted() {

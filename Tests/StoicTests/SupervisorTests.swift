@@ -6,7 +6,6 @@ import Testing
 struct SupervisorTests {
     struct Crash: Error {}
 
-    /// Counts starts per child and lets a test decide how each run ends.
     final class Script: Sendable {
         let starts = SendableBox<[String: Int]>([:])
         func started(_ name: String) -> Int {
@@ -65,8 +64,6 @@ struct SupervisorTests {
         #expect(events.names.contains("supervisor.escalated"))
     }
 
-    /// A schedule bounded by time ends once that much has passed since the
-    /// failures began: restarting is not helping, so the supervisor escalates.
     @Test(.failureMode("design/09", "the backoff schedule ends")) func aBackoffBoundedByElapsedTimeEndsAndEscalates() async throws {
         let clock = TestClock()
         let script = Script()
@@ -81,8 +78,6 @@ struct SupervisorTests {
             }
         }
         let run = Task { try await withTestAmbient(clock: clock) { try await supervisor.run() } }
-        // Failures at 0, 1 and 2 s restart after a second; the one at 3 s,
-        // three seconds into the streak, finds the schedule over.
         for _ in 0..<3 {
             await clock.waitForSleepers(count: 1)
             await clock.advance(by: .seconds(1))
@@ -111,9 +106,6 @@ struct SupervisorTests {
         _ = try? await run.value
     }
 
-    /// Waits on the children's starts themselves, not on real time: the
-    /// test ends when middle and last have each started twice, however slow
-    /// the machine (it once timed out under the Address Sanitizer).
     @Test func restForOneRestartsOnlyLaterChildren() async throws {
         let script = Script()
         let (starts, started) = AsyncStream<String>.makeStream()
@@ -139,12 +131,8 @@ struct SupervisorTests {
         var seen: [String: Int] = [:]
         for await name in starts {
             seen[name, default: 0] += 1
-            // Children start concurrently: first's one start may come after
-            // the others' second, so it is waited for too.
             if seen["first", default: 0] >= 1 && seen["middle", default: 0] >= 2 && seen["last", default: 0] >= 2 { break }
         }
-        // First never restarts: the restart that would have included it is
-        // the one just seen.
         #expect(script.count("first") == 1)
         #expect(script.count("middle") == 2)
         #expect(script.count("last") == 2)
@@ -160,17 +148,17 @@ struct SupervisorTests {
         let supervisor = Supervisor(label: "test", backoff: .immediate) {
             Child("tap", heartbeat: .init(interval: .seconds(5), misses: 2, grace: .seconds(10))) { _ in
                 _ = script.started("tap")
-                do { try await Task.sleep(for: .seconds(3600)) }   // never beats
+                do { try await Task.sleep(for: .seconds(3600)) }
                 catch { causes.mutate { $0.append(CancellationCause.current) }; throw error }
             }
         }
         let run = Task { try await withTestAmbient(clock: clock, events: events) { try await supervisor.run() } }
         await clock.waitForSleepers(count: 1)
-        await clock.advance(by: .seconds(10))   // grace
+        await clock.advance(by: .seconds(10))
         await clock.waitForSleepers(count: 1)
-        await clock.advance(by: .seconds(5))    // first miss
+        await clock.advance(by: .seconds(5))
         await clock.waitForSleepers(count: 1)
-        await clock.advance(by: .seconds(5))    // second miss: hung
+        await clock.advance(by: .seconds(5))
         await eventually { script.count("tap") >= 2 }
         #expect(script.count("tap") == 2)
         #expect(events.names.contains("supervisor.child_hung"))
@@ -180,16 +168,13 @@ struct SupervisorTests {
         #expect(causes.value.last == .supervisorStopped)
     }
 
-    /// A cancellation the supervisor did not ask for means the child stopped
-    /// when it should not have: a failure, restarted, and reported as what
-    /// it was rather than as an ordinary error.
     @Test(.failureMode("design/09", "a child is cancelled by something else"))
     func aChildCancelledFromOutsideIsAFailureReportedAsSuch() async throws {
         let events = RecordingInstrumentation()
         let script = Script()
         let supervisor = Supervisor(label: "test", backoff: .immediate) {
             Child("sync") { _ in
-                if script.started("sync") == 1 { throw CancellationError() }   // e.g. a session invalidated elsewhere
+                if script.started("sync") == 1 { throw CancellationError() }
                 try await Task.sleep(for: .seconds(3600))
             }
         }
@@ -271,10 +256,6 @@ struct SupervisorTests {
         stuck.open()
     }
 
-    /// Device pressure multiplies a restart delay, and the schedule's cap is
-    /// the last word. Eight times thirty seconds would be four minutes; a
-    /// schedule capped at thirty seconds waits thirty. An uncapped one-second
-    /// delay, and one capped far above the stretch, wait eight.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/09", "the device is hot, saving power or short of memory"))
     func aStrugglingDeviceStretchesRestartDelaysWithoutPassingTheCap() async {
         let struggling = SystemConditions(memoryPressure: .critical, thermal: .critical, lowPowerMode: true)
@@ -290,9 +271,6 @@ struct SupervisorTests {
         #expect(uncapped == .seconds(8), "an uncapped delay stretches with the device")
     }
 
-    /// How long the supervisor actually sleeps before restarting one child
-    /// that fails once, under `conditions`: the restart timer's deadline, which
-    /// is also the delay `supervisor.child_restarting` records.
     private func restartWait(backoff: Schedule, conditions: SystemConditions) async -> Duration? {
         let clock = TestClock()
         let script = Script()
@@ -338,7 +316,6 @@ struct SupervisorTests {
 struct SupervisorReviewTests {
     struct Crash: Error {}
 
-    /// Counts live instances of each child, to catch duplicates.
     final class Census: Sendable {
         let state = SendableBox<(live: [String: Int], peak: [String: Int], runs: [String: Int])>(([:], [:], [:]))
         func enter(_ name: String) {
@@ -368,7 +345,7 @@ struct SupervisorReviewTests {
             }
         }
         let supervisor = Supervisor(label: "rest", strategy: .restForOne, intensity: .init(maxRestarts: 10, within: .seconds(60)), backoff: .fixed(.milliseconds(40))) {
-            child("A", crashFirst: true, after: .milliseconds(15))   // fails during B's restart delay
+            child("A", crashFirst: true, after: .milliseconds(15))
             child("B", crashFirst: true, after: .milliseconds(1))
             child("C", crashFirst: false, after: .zero)
         }
@@ -430,33 +407,25 @@ struct SupervisorReviewTests {
         }
         let run = Task { try await withTestAmbient(clock: clock, events: events) { try await supervisor.run() } }
         await decided.value
-        // At once: no waiting for the timer's task to register its sleep.
         await clock.advance(by: .seconds(2))
         #expect(await eventually { script.count("worker") == 2 })
         run.cancel()
         _ = await run.result
     }
 
-    /// The child yields as it starts and the test advances at once: a grace
-    /// read after the child could run would start at 15 s, not 0.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/09", "a child runs before its heartbeat monitor starts"))
     func heartbeatChecksFallOnFixedInstantsFromTheStart() async {
         let clock = TestClock()
-        // Waits on the child's starts, not on real time: it once ran out of
-        // `eventually`'s five seconds under a 300-repetition stress.
         let (starts, started) = AsyncStream<Void>.makeStream()
         let supervisor = Supervisor(label: "test", backoff: .immediate) {
             Child("tap", heartbeat: .init(interval: .seconds(5), misses: 1, grace: .seconds(10))) { _ in
                 started.yield()
-                try await Task.sleep(for: .seconds(3600))   // never beats
+                try await Task.sleep(for: .seconds(3600))
             }
         }
         let run = Task { try await withTestAmbient(clock: clock) { try await supervisor.run() } }
         var next = starts.makeAsyncIterator()
         _ = await next.next()
-        // Grace ends at 10 s and the first check is at 15 s, both counted
-        // from the start: one jump past both finds the child hung, and the
-        // child starts again.
         await clock.advance(by: .seconds(15))
         _ = await next.next()
         run.cancel()
@@ -497,8 +466,6 @@ struct SupervisorReviewTests {
         #expect(await late.next() == nil, "a stream made after the run finishes at once")
     }
 
-    /// A UI and a parent both watching: each stream gets every event, not a
-    /// share of them.
     @Test(.timeLimit(.minutes(1)), .failureMode("design/09", "two observers watch the supervisor"))
     func everyEventsStreamSeesEveryEvent() async throws {
         let supervisor = Supervisor(label: "watched") {
@@ -515,15 +482,10 @@ struct SupervisorReviewTests {
     }
 }
 
-/// What a slot is doing between a child stopping and its restart: the
-/// decisions that must hold whichever way the run keeps that, on virtual time.
 @Suite("Supervisor: restarts in waiting")
 struct SupervisorWaitingTests {
     struct Crash: Error {}
 
-    /// A decision about one child replaces a restart another slot is still
-    /// waiting for: the older timer must not start the group a second time,
-    /// or out of order.
     @Test(.timeLimit(.minutes(1))) func aNewDecisionSupersedesARestartStillWaiting() async {
         let clock = TestClock()
         let script = SupervisorTests.Script()
@@ -549,12 +511,9 @@ struct SupervisorWaitingTests {
             }
         }
         let run = Task { try await withTestAmbient(clock: clock) { try await supervisor.run() } }
-        // C failed at 0 s and waits to restart alone at 10 s.
         await clock.waitForSleepers(count: 1)
         let start = clock.now
         await clock.advance(by: .seconds(5))
-        // A fails at 5 s: its group is A, B and C, due at 15 s, and C's own
-        // timer goes with the decision it belonged to.
         aFails.open()
         #expect(await eventually { clock.pendingDeadlines == [start.advanced(by: .seconds(15))] })
         await clock.advance(by: .seconds(5))
@@ -566,8 +525,6 @@ struct SupervisorWaitingTests {
         #expect(script.count("A") == 2 && script.count("B") == 2 && script.count("C") == 2, "each started once by the group")
     }
 
-    /// The siblings a group restart takes down go down newest first, and
-    /// the child that failed is not stopped again.
     @Test(.timeLimit(.minutes(1))) func aGroupRestartStopsTheSiblingsNewestFirst() async {
         let script = SupervisorTests.Script()
         let stops = SendableBox<[String]>([])
@@ -593,8 +550,6 @@ struct SupervisorWaitingTests {
         _ = await run.result
     }
 
-    /// The supervisor is not done while a restart is still due: the children
-    /// that finished for good do not end the run.
     @Test(.timeLimit(.minutes(1))) func aRestartStillWaitingKeepsTheRunGoingWhileTheOthersAreFinished() async throws {
         let clock = TestClock()
         let script = SupervisorTests.Script()
@@ -612,8 +567,6 @@ struct SupervisorWaitingTests {
         #expect(script.count("done") == 1, "and the finished child stayed finished")
     }
 
-    /// Giving up cancels the restarts still waiting: nothing is left sleeping
-    /// on the clock for a supervisor that has returned.
     @Test(.timeLimit(.minutes(1))) func anEscalationCancelsTheRestartsStillWaiting() async {
         let clock = TestClock()
         let script = SupervisorTests.Script()
@@ -639,8 +592,6 @@ struct SupervisorWaitingTests {
         #expect(script.count("B") == 1)
     }
 
-    /// Cancelling the supervisor while a restart is waiting cancels the wait
-    /// as well, and the child is not started again.
     @Test(.timeLimit(.minutes(1))) func cancellingTheSupervisorCancelsTheRestartsStillWaiting() async {
         let clock = TestClock()
         let script = SupervisorTests.Script()

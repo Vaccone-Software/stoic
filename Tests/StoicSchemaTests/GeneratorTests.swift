@@ -4,8 +4,6 @@ import Testing
 
 @testable import StoicSchema
 
-/// Checks that every generated sample is valid and that every mutation of it
-/// yields exactly its expected errors. Returns a description of each failure.
 private func check<V: Sendable>(_ schema: Schema<V>, _ seeds: Range<UInt64>, mutationsPerSample: Int = 8) -> [String] {
     var failures: [String] = []
     let generator = schema.generator
@@ -166,8 +164,6 @@ struct ValidValueTests {
     }
 
     @Test func aPatternTheSamplerDoesNotUnderstandFallsBackToPlainCandidates() throws {
-        // A pattern outside the sampler's subset that no plain candidate satisfies
-        // is a clear failure, not a bad sample.
         let impossible = Schema<String>.string(.pattern("^(?=.*q)(?=.*z)[a-c]+$"))
         #expect(throws: GenerationFailure.self) { try impossible.generator.sample(seed: 1) }
     }
@@ -253,7 +249,6 @@ struct ValidValueTests {
 struct ShrinkingTests {
     @Test func shrinkingMovesTowardDefaultsAndMinima() throws {
         let generator = Settings.schema.generator
-        // Find a sample with at least three hosts, then minimise while that holds.
         var found: Sample<Settings>?
         for seed in 0..<UInt64(200) where found == nil {
             let sample = try generator.sample(seed: seed)
@@ -262,7 +257,6 @@ struct ShrinkingTests {
         guard let start = found else { return fail("no sample with three hosts") }
         let minimal = generator.minimize(start) { $0.network.hosts.count >= 3 }
         #expect(minimal.value.network.hosts.count == 3)
-        // The hosts must stay distinct, so they cannot all be "a"; each is as short as it may be.
         #expect(minimal.value.network.hosts.allSatisfy { $0.unicodeScalars.count == 1 })
         #expect(minimal.value.network.hosts.contains("a"))
         #expect(minimal.value.scrollSpeed == 1200 || minimal.value.scrollSpeed == 200 || minimal.value.scrollSpeed == 0)

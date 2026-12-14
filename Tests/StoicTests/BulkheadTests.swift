@@ -55,8 +55,6 @@ struct BulkheadTests {
     }
 
     @Test func theQueueLimitIsExactUnderSimultaneousArrivals() async throws {
-        // Two slots, three queue places: of fifty tasks that arrive together
-        // against a closed gate, exactly five are admitted.
         let bulkhead = Bulkhead(maxConcurrent: 2, queueLimit: 3, label: "exact")
         let gate = AsyncGate()
         let outcomes = SendableBox((rejected: 0, ran: 0))
@@ -72,8 +70,6 @@ struct BulkheadTests {
                 }
             }
         }
-        // A rejection can be decided while a task that was admitted is still on its
-        // way into the queue, so wait for the queue itself to fill too.
         await waitUntil { outcomes.value.rejected == 45 && bulkhead.queuedCount == 3 }
         #expect(bulkhead.activeCount == 2)
         #expect(bulkhead.queuedCount == 3)
@@ -115,7 +111,6 @@ struct BulkheadTests {
             #expect(error.rejection?.reason == .cancelled)
         }
         #expect(bulkhead.queuedCount == 0)
-        // The place is free again.
         let next = Task { try await bulkhead.execute { "ran" } }
         await waitUntil { bulkhead.queuedCount >= 1 }
         gate.open()
@@ -168,7 +163,7 @@ struct BulkheadTests {
         let bulkhead = Bulkhead(maxConcurrent: 1, label: "precancel")
         let gate = AsyncGate()
         let task = Task {
-            await gate.wait()   // ignores cancellation, so the task is cancelled before it reaches the bulkhead
+            await gate.wait()
             return await rejection(from: bulkhead) { unexpected() }
         }
         task.cancel()

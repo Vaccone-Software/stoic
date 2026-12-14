@@ -8,7 +8,6 @@ struct AbandoningAsyncTests {
 
     static func uniqueLabel(_ base: String) -> String { AbandoningTests.uniqueLabel(base) }
 
-    /// Waits until `condition` holds, in real time: abandoned work finishes off the test clock.
     func settles(_ condition: () -> Bool) async -> Bool { await eventually(condition) }
 
     @Test func fastWorkReturnsItsResultAndItsFailure() async throws {
@@ -24,7 +23,7 @@ struct AbandoningAsyncTests {
     func aContinuationThatNeverResumesIsAbandonedAtTheDeadline() async throws {
         let clock = TestClock()
         let events = RecordingInstrumentation()
-        let callback = AsyncGate()   // the framework's completion handler, which does not come
+        let callback = AsyncGate()
         let label = Self.uniqueLabel("audio.start.async")
         let task = Task {
             try await withTestAmbient(clock: clock, events: events) {
@@ -44,7 +43,7 @@ struct AbandoningAsyncTests {
         }
         #expect(AbandonedWork.current.contains { $0.label == label })
         #expect(events.names.contains("abandoned.started"))
-        #expect(AbandonedWork.ledger.holdsSlots(label: label))   // still occupies its slot
+        #expect(AbandonedWork.ledger.holdsSlots(label: label))
 
         callback.open()
         #expect(await settles { !AbandonedWork.current.contains { $0.label == label } })
@@ -135,7 +134,7 @@ struct AbandoningAsyncTests {
         let ran = SendableBox(false)
         let label = Self.uniqueLabel("cancelled.async")
         let task = Task {
-            try? await Task.sleep(for: .seconds(3600))   // returns at once: the task is cancelled
+            try? await Task.sleep(for: .seconds(3600))
             return try await abandoningAsyncAfter(.seconds(5), label: label) { () async throws(Failure) -> Int in
                 ran.mutate { $0 = true }
                 return 1

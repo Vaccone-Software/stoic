@@ -88,8 +88,6 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
     private var state = State.idle
     private let waiters = Mutex(LoadWaiters())
     private let slot: TaskSlot<Result<Output, RunFailure>, Never>
-    /// Where the action was made: its deinit sees no task-local values, and
-    /// reports an unseen failure here.
     private let instrumentation: any Instrumentation
 
     private enum State {
@@ -99,8 +97,6 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
         case failed(Failed)
     }
 
-    /// A run that failed, with its intent: a trigger with an equal input may
-    /// continue it.
     private struct Failed {
         let presented: Presented
         let input: Input
@@ -172,8 +168,6 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
                     return .failure(RunFailure(error: error, outcome: RunFailure.Outcome(error.outcome)))
                 }
             }
-            // Cancelled only when its action was released: a shielded attempt
-            // may still have finished, and nobody is left to show it.
             if Task.isCancelled { Self.reportOrphaned(outcome, label: name) }
             return outcome
         }
@@ -193,8 +187,6 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
         reportIfUnseen(to: instrumentation)
     }
 
-    // MARK: Reading
-
     /// The phase: observable. Reading it while it holds a failure is what
     /// counts as the failure having been seen.
     public var phase: Phase {
@@ -206,7 +198,6 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
         return current
     }
 
-    /// The phase, without counting as a read.
     var current: Phase {
         switch state {
         case .idle: .idle
@@ -220,8 +211,6 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
         guard case .failed(let failed) = state else { return false }
         return failed.outcome == .unknown && safety == .notRepeatable
     }
-
-    // MARK: Triggering
 
     /// Asks for a run with `input`: started, joined, or refused, as declared.
     @discardableResult
@@ -238,8 +227,6 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
             refuse("outcome_unknown")
             return .refused(.outcomeUnknown)
         }
-        // The intent: continued after a failure whose outcome left the request
-        // repeatable under its key, with the same input; otherwise new.
         let key: IdempotencyKey
         if case .failed(let failed) = state, failed.outcome != .executed, same(input, failed.input) {
             key = failed.key
@@ -280,17 +267,12 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
         change { state = .idle }
     }
 
-    // MARK: Internals
-
     private func finished(_ input: Input, _ key: IdempotencyKey, _ outcome: Result<Output, RunFailure>) {
         switch outcome {
         case .success(let output):
             change { state = .succeeded(output) }
-            // Together, in this turn: a combination over them keeps its old
-            // snapshot until all of them have landed.
             for refreshable in refreshes { refreshable.target?.invalidate() }
         case .failure(let failure):
-            // A cancelled run presents nothing and leaves `.idle`.
             guard let presented = failure.error.presented() else {
                 change { state = .idle }
                 break
@@ -306,7 +288,6 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
         for waiter in waiters.withLock({ $0.takeAll() }) { waiter.resume() }
     }
 
-    /// Returns when the run in progress ends, or when the caller is cancelled.
     func waitForEnd() async {
         guard case .running = state else { return }
         let id = waiters.withLock { $0.next() }
@@ -325,7 +306,6 @@ public final class Action<Input: Sendable, Output: Sendable>: Observable {
         }
     }
 
-    /// A failure nobody read is about to be replaced or released.
     private func reportIfUnseen(to instrumentation: (any Instrumentation)? = nil) {
         guard case .failed(var failed) = state, !failed.seen else { return }
         failed.seen = true
@@ -362,7 +342,6 @@ extension Action.Phase: Sendable {}
 
 extension Action.Phase: Equatable where Output: Equatable {}
 
-/// Why a run failed, and what is known of the backend's side.
 struct RunFailure: Error {
     enum Outcome: String, Sendable {
         case notExecuted, executed, unknown
@@ -380,7 +359,6 @@ struct RunFailure: Error {
     let outcome: Outcome
 }
 
-/// An action's `refreshes`, held weakly: a screen's lives go with the screen.
 @MainActor
 struct WeakRefreshable {
     weak var target: (any Refreshable)?

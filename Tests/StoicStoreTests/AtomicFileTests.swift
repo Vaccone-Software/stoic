@@ -16,7 +16,7 @@ struct AtomicFileTests {
         #expect(try file.read(dir.file("s")) == .init(bytes: bytes("first"), source: .current))
         try file.write(bytes("second"), to: dir.file("s"))
         #expect(text(try file.read(dir.file("s"))!.bytes) == "second")
-        #expect(try fs.list(directory: dir.path) == ["s"])   // no temporary left behind
+        #expect(try fs.list(directory: dir.path) == ["s"])
     }
 
     @Test func roundTripsAnEmptyAndALargePayload() throws {
@@ -46,7 +46,7 @@ struct AtomicFileTests {
         #expect(Array(raw[20...]) == bytes("abc"))
     }
 
-    @Test(arguments: [0, 3, 5, 9, 17, 19, 20, 22])   // magic, version, length, checksum, payload
+    @Test(arguments: [0, 3, 5, 9, 17, 19, 20, 22])
     func aFlippedByteIsDetectedAndQuarantined(offset: Int) throws {
         let dir = try TempDirectory()
         let file = AtomicFile()
@@ -54,8 +54,8 @@ struct AtomicFileTests {
         try flipBit(in: dir.file("s"), at: offset)
         let error = #expect(throws: StoreError.self) { try file.read(dir.file("s")) }
         #expect(error?.kind == .corrupt)
-        #expect(try fs.list(directory: dir.path) == ["s.corrupt-1"])   // moved, not deleted
-        #expect(try file.read(dir.file("s")) == nil)                    // and reported once
+        #expect(try fs.list(directory: dir.path) == ["s.corrupt-1"])
+        #expect(try file.read(dir.file("s")) == nil)
     }
 
     @Test(arguments: [0, 1, 19, 20, 25])
@@ -126,7 +126,7 @@ struct AtomicFileTests {
         try flipBit(in: dir.file("s"), at: 21)
         try file.write(bytes("v3"), to: dir.file("s"))
         #expect(text(try file.read(dir.file("s"))!.bytes) == "v3")
-        #expect(text(try AtomicFile().read(dir.file("s.previous"))!.bytes) == "v1")   // still the last good one
+        #expect(text(try AtomicFile().read(dir.file("s.previous"))!.bytes) == "v1")
     }
 
     @Test func theAppsValidationCanRejectAnIntactFile() throws {
@@ -163,8 +163,6 @@ struct AtomicFileTests {
         }
     }
 
-    // MARK: Permissions
-
     func chmod(_ path: String, to mode: UInt16) throws {
         let file = try fs.open(path, mode: .readWrite)
         try fs.setPermissions(file, to: mode)
@@ -186,8 +184,6 @@ struct AtomicFileTests {
 
     @Test func aNewFileTakesTheRequestedMode() throws {
         let dir = try TempDirectory()
-        // The process umask can only remove bits, so ask for something it
-        // cannot be expected to strip: owner read and write.
         try AtomicFile(options: .init(newFileMode: 0o600)).write(bytes("secret"), to: dir.file("s"))
         #expect(try fs.permissions(of: dir.file("s")) == 0o600)
         try AtomicFile(options: .init(newFileMode: 0o640)).write(bytes("shared"), to: dir.file("t"))
@@ -201,8 +197,6 @@ struct AtomicFileTests {
         try AtomicFile(options: .init(newFileMode: 0o600)).write(bytes("second"), to: dir.file("s"))
         #expect(try fs.permissions(of: dir.file("s")) == 0o640)
     }
-
-    // MARK: Symbolic links
 
     func link(_ path: String, to target: String) throws {
         try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: target)
@@ -233,8 +227,8 @@ struct AtomicFileTests {
         try FileManager.default.createDirectory(atPath: dir.file("real"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(atPath: dir.file("a"), withIntermediateDirectories: true)
         try AtomicFile(options: .init(envelope: false)).write(bytes("one"), to: dir.file("real/s"))
-        try link(dir.file("a/hop"), to: "../real/s")          // relative to a/
-        try link(dir.file("start"), to: dir.file("a/hop"))    // a chain of two
+        try link(dir.file("a/hop"), to: "../real/s")
+        try link(dir.file("start"), to: dir.file("a/hop"))
         try AtomicFile(options: .init(envelope: false)).write(bytes("two"), to: dir.file("start"))
         #expect(text(try fs.readAll(dir.file("real/s"))) == "two")
         #expect(try fs.readLink(dir.file("start")) == dir.file("a/hop"))
@@ -301,7 +295,7 @@ struct AtomicFileFailureTests {
         let disk = try disk()
         let file = AtomicFile(fileSystem: disk, options: .init(keepPrevious: true))
         try file.write(bytes("old"), to: "/d/s")
-        disk.inject(28, on: target)   // ENOSPC
+        disk.inject(28, on: target)
         let error = #expect(throws: StoreError.self) { try file.write(bytes("new"), to: "/d/s") }
         #expect(error?.kind == .diskFull)
         #expect(error?.retryDecision == .stop)
@@ -309,9 +303,6 @@ struct AtomicFileFailureTests {
         #expect(text(try file.read("/d/s")!.bytes) == "old")
     }
 
-    /// The second rename (the temporary over the path) failing after the
-    /// first (the old file to `.previous`) leaves no file at the path; the
-    /// read still finds the old contents, as the previous generation.
     @Test(.failureMode("design/15", "a step of write before the rename into place fails"))
     func aFailureBetweenTheTwoRenamesStillReadsTheOldContents() throws {
         let disk = try disk()
@@ -324,8 +315,6 @@ struct AtomicFileFailureTests {
         #expect(contents.source == .previous)
     }
 
-    /// Once the rename has happened, the new bytes are what every reader
-    /// sees: a failure to sync the directory is not "nothing changed".
     @Test(.failureMode("design/15", "the directory sync after the rename fails"), arguments: [false, true])
     func aFailedDirectorySyncIsDurabilityUnknownNotFailure(keepPrevious: Bool) throws {
         let disk = try disk()
@@ -350,12 +339,12 @@ struct AtomicFileFailureTests {
         #expect(error?.kind == .diskFull)
         #expect(error?.operation == "preflight")
         #expect(text(try file.read("/d/s")!.bytes) == "small")
-        #expect(disk.operations.count == 5)   // only the first write's operations
+        #expect(disk.operations.count == 5)
     }
 
     @Test func aRetryableFailureIsRetriedByStoicsRetry() async throws {
         let disk = try disk()
-        disk.inject(4, on: .fullSync, count: 2)   // EINTR twice
+        disk.inject(4, on: .fullSync, count: 2)
         let file = AtomicFile(fileSystem: disk)
         let attempts = SendableBox(0)
         try await withTestAmbient(clock: ImmediateClock()) {

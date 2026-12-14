@@ -23,8 +23,6 @@ public final class FileWatch: Sendable {
 
     /// Ends the watch. The handler is not called again.
     public func cancel() {
-        // Taken out under the lock and run outside it: what ends a watch may
-        // wait for a handler call that is itself waiting to take this lock.
         let end = onCancel.withLock { end in
             defer { end = nil }
             return end

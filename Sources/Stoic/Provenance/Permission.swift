@@ -209,7 +209,6 @@ extension PermissionPolicy {
                 detail.append(.init("unknown", .string("loading"), privacy: .public))
             case .unavailable:
                 detail.append(.init("unknown", .string("unavailable"), privacy: .public))
-                // A thrown error's type is public; a reason the policy returned is its own words, and is not recorded.
                 if let failure { detail.append(.init("error", .string(failure), privacy: .public)) }
             }
             Ambient.record(Event("permission.unknown", level: .notice, label: Granting.name, fields: detail))

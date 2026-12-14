@@ -30,17 +30,10 @@ public struct Schema<Value: Sendable>: Sendable {
     /// The schema as data: what an exporter or a generator reads.
     public let node: SchemaNode
 
-    /// Reads a value, recording issues in the state. Returns `nil` exactly
-    /// when it recorded an error.
     let decoder: @Sendable (JSONValue, inout DecodeState) -> Value?
 
-    /// Writes a value. `nil` means "leave this out" (an optional that is
-    /// `nil` and has no `null` spelling); the entry points turn it into
-    /// `null` where nothing can be left out.
     let encoder: @Sendable (Value, inout EncodeState) -> JSONValue?
 
-    /// The value of a key that is missing and has no default, when absence
-    /// is itself a value (an optional's `nil`); `nil` if absence is an error.
     let absent: @Sendable () -> Value?
 
     init(
@@ -54,8 +47,6 @@ public struct Schema<Value: Sendable>: Sendable {
         self.encoder = encoder
         self.absent = absent
     }
-
-    // MARK: Decoding
 
     /// Decodes a value that is already JSON. Issues carry paths but no
     /// source ranges, as there is no text.
@@ -117,13 +108,7 @@ public struct Schema<Value: Sendable>: Sendable {
     private func run(_ json: JSONValue, document: JSONDocument?, options: DecodeOptions) -> Decoded<Value> {
         var state = DecodeState(options: options, document: document)
         let value = decoder(json, &state)
-        // The decoder's contract is "nil exactly when an error was recorded";
-        // trust the count over the value if the two ever disagree.
-        // Text is reported in reading order, whatever order the schema
-        // declares its fields in.
         var resolved = state.resolvedIssues()
-        // A document that accepted a repeated key (`.lastWins`) says so: the
-        // value is one of two, and the person who wrote the text is told which.
         if let document {
             let room = max(0, options.maxIssues - resolved.count)
             resolved += document.repeatedKeys.prefix(room).map { Issue(repeating: $0) }
@@ -132,8 +117,6 @@ public struct Schema<Value: Sendable>: Sendable {
         guard state.errorCount == 0 else { return Decoded(value: nil, issues: issues) }
         return Decoded(value: value, issues: issues)
     }
-
-    // MARK: Encoding
 
     /// The value as JSON.
     ///
@@ -156,15 +139,12 @@ public struct Schema<Value: Sendable>: Sendable {
     public func validate(_ value: Value) -> [Issue] {
         var state = EncodeState(style: .full)
         let json = encoder(value, &state) ?? .null
-        // A value that cannot be written is encoded as null, which the
-        // decode would then report a second time; keep the first report.
         let unwritable = Set(state.problems.map(\.path))
         return state.problems + decode(json, options: .strict).errors.filter { !unwritable.contains($0.path) }
     }
 }
 
 extension Issue {
-    /// The issue for malformed input.
     init(parsing error: JSONParseError) {
         var parameters: JSONObject = [
             "parseCode": .string(error.code.rawValue),

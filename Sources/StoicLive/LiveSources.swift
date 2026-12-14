@@ -1,13 +1,11 @@
 public import Stoic
 
-/// Where a live value comes from.
 enum LiveSource<Value: Sendable>: Sendable {
     case load(LoadSource<Value>)
     case subscribe(SubscribeSource<Value>)
     case combination(Combination<Value>)
 }
 
-/// A load through a declared operation, at an urgency.
 struct LoadSource<Value: Sendable>: Sendable {
     let freshFor: Duration?
     let run: @concurrent @Sendable (Urgency) async -> Result<Value, any Error>
@@ -29,8 +27,6 @@ struct LoadSource<Value: Sendable>: Sendable {
     }
 }
 
-/// A subscription a declared operation establishes, iterated until it ends,
-/// re-established after it fails.
 struct SubscribeSource<Value: Sendable>: Sendable {
     typealias Run = @concurrent @Sendable (
         _ urgency: Urgency, _ clock: AnyClock, _ notBefore: AnyClock.Instant?,
@@ -46,7 +42,6 @@ struct SubscribeSource<Value: Sendable>: Sendable {
         subscribe: @escaping @concurrent @Sendable (Attempt) async throws(Failure) -> Updates
     ) where Updates.Element == Value {
         body = { @concurrent urgency, clock, notBefore, began, receive, reconnecting in
-            /// Sleeps until `instant`; false when cancelled meanwhile.
             func wait(until instant: AnyClock.Instant) async -> Bool {
                 guard clock.now < instant else { return true }
                 do {
@@ -56,7 +51,6 @@ struct SubscribeSource<Value: Sendable>: Sendable {
                     return false
                 }
             }
-            // A subscription that ended at once cannot make reads spin.
             if let notBefore, !(await wait(until: notBefore)) { return .success(()) }
             while !Task.isCancelled {
                 let started = clock.now
@@ -77,12 +71,9 @@ struct SubscribeSource<Value: Sendable>: Sendable {
                         await FaultPoint.hit("live.receive")
                         await receive(element)
                     }
-                    // Ended without failing: the next read subscribes again.
                     return .success(())
                 } catch {
                     if Task.isCancelled { return .success(()) }
-                    // Failed while running: re-established, no sooner than a
-                    // second after this one began.
                     await reconnecting()
                     if !(await wait(until: started.advanced(by: .seconds(1)))) { return .success(()) }
                 }
@@ -101,20 +92,16 @@ struct SubscribeSource<Value: Sendable>: Sendable {
     }
 }
 
-/// What a combination reads of one input.
 struct CombinationInput: Sendable {
     enum Kind: Sendable {
         case pending, failed(Presented), refreshing, stale, fresh
     }
 
     let kind: Kind
-    /// Changes whenever the input's value does.
     let version: Int
     let loadedAt: Moment?
 }
 
-/// One snapshot of several lives, computed only from values that belong
-/// together (design/31, Live: combinations).
 @MainActor
 final class Combination<Value: Sendable>: Sendable {
     struct Input {
@@ -134,8 +121,6 @@ final class Combination<Value: Sendable>: Sendable {
     private let inputs: [Input]
     private let compute: @MainActor () -> Value?
     private var snapshot: (versions: [Int], value: Value, loadedAt: Moment?)?
-    /// Bumped whenever a new snapshot is made: what a combination of
-    /// combinations compares.
     private(set) var version = 0
 
     init(_ inputs: [Input], compute: @escaping @MainActor () -> Value?) {
@@ -143,8 +128,6 @@ final class Combination<Value: Sendable>: Sendable {
         self.compute = compute
     }
 
-    /// The first rule that applies wins: any input failed; any pending; any
-    /// refreshing (the last snapshot, not recomputed); any stale; all fresh.
     func phase(for live: Live<Value>) -> Live<Value>.Phase {
         let states = inputs.map { $0.read() }
         for state in states {
@@ -153,8 +136,6 @@ final class Combination<Value: Sendable>: Sendable {
         if states.contains(where: { if case .pending = $0.kind { true } else { false } }) { return .pending }
         let versions = states.map(\.version)
         if states.contains(where: { if case .refreshing = $0.kind { true } else { false } }) {
-            // Mid-refresh: never a new input beside an old one. With no
-            // snapshot yet, one is made from the inputs' current values.
             if snapshot == nil { make(versions, states) }
             return snapshot.map { .stale($0.value, refreshing: true) } ?? .pending
         }
@@ -164,7 +145,6 @@ final class Combination<Value: Sendable>: Sendable {
         return stale ? .stale(snapshot.value, refreshing: false) : .fresh(snapshot.value)
     }
 
-    /// The snapshot's moment: its oldest part's.
     func loadedAt(for live: Live<Value>) -> Moment? {
         switch phase(for: live) {
         case .pending, .failed(_, last: nil): nil
@@ -186,7 +166,6 @@ final class Combination<Value: Sendable>: Sendable {
         for input in inputs { input.invalidate() }
     }
 
-    /// Waits until every input's load in flight has ended.
     func loadedAll() async {
         for input in inputs { await input.loaded() }
     }

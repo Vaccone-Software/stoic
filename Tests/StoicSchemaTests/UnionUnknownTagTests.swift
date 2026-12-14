@@ -3,7 +3,6 @@ import StoicSchema
 import StoicTesting
 import Testing
 
-/// A union that keeps everything it did not understand.
 enum Reading: Sendable, Equatable {
     case celsius(Double)
     case label(String)
@@ -20,7 +19,6 @@ enum Reading: Sendable, Equatable {
     }
 }
 
-/// The same with a plain unknown case.
 enum Gear: Sendable, Equatable {
     case fast(Circle)
     case slow
@@ -34,7 +32,6 @@ enum Gear: Sendable, Equatable {
     }
 }
 
-/// And one that keeps the tag only.
 enum Kind: Sendable, Equatable {
     case a(Int)
     case other(String)
@@ -46,7 +43,6 @@ enum Kind: Sendable, Equatable {
     }
 }
 
-/// An unknown case in a field, a list and a nested union.
 struct SensorFeed: Sendable, Equatable {
     var readings: [Reading] = []
     var latest: Reading = .none
@@ -59,7 +55,6 @@ struct SensorFeed: Sendable, Equatable {
 
 @Suite("Tagged unions: an unknown case")
 struct UnionUnknownTagTests {
-    // Row: a tagged union with an unknown case meets a tag it does not know.
     @Test(.failureMode("design/06", "a tagged union with an unknown case meets a tag it does not know"))
     func anUnknownTagIsReadAsTheUnknownCaseWithAWarning() {
         let decoded = Reading.schema.decode(["type": "kelvin", "degrees": 3.5, "source": "probe"])
@@ -118,7 +113,6 @@ struct UnionUnknownTagTests {
     }
 
     @Test func tagsAreMatchedExactlyAsBefore() {
-        // "Celsius" is not "celsius", so it is unknown now, not an error.
         #expect(Reading.schema.decode(["type": "Celsius"]).value == .unknown(tag: "Celsius", payload: [:]))
     }
 

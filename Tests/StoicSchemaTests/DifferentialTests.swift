@@ -3,10 +3,6 @@ import Testing
 
 @testable import StoicSchema
 
-/// The decoder and the exported JSON Schema must agree on what is valid.
-/// The decoder is checked against a separate, small validator (see
-/// `JSONSchemaValidator`) on generated valid documents and on documents with one
-/// minimal violation each.
 @Suite("Decoder and export agree")
 struct DifferentialTests {
     private let validator = JSONSchemaValidator(Settings.schema.jsonSchema())
@@ -22,8 +18,6 @@ struct DifferentialTests {
         }
     }
 
-    /// One document with one violation each. Where the schema allows a
-    /// spelling the validator cannot know (respelt keys), the cases avoid it.
     private let violations: [(name: String, patch: String)] = [
         ("speed below", #"{"scrollSpeed": 199.999}"#),
         ("speed above", #"{"scrollSpeed": 4000.001}"#),
@@ -106,8 +100,6 @@ struct DifferentialTests {
     }
 
     @Test func randomViolationsOfRandomDocumentsAgree() {
-        // Take a valid generated document and replace one field by a value
-        // that is wrong in a way the schema knows, then compare verdicts.
         let replacements: [(key: String, value: JSONValue)] = [
             ("scrollSpeed", 5), ("scrollSpeed", "fast"), ("theme", "nope"), ("maxHistory", 1.5),
             ("zoom", 0), ("shortcuts", 3), ("network", [:]), ("legacyMode", 0),

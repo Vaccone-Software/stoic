@@ -1,28 +1,6 @@
 #if STOIC_LINT
 import SwiftSyntax
 
-/// A `catch` that matches `CancellationError` and then carries on.
-///
-/// Cancellation is the owner of a task saying "stop". A clause that catches
-/// it and falls through (or `continue`s) keeps the work running after its
-/// owner asked it to end, and hides from everything above it that the work
-/// was cancelled: a loop that should have stopped spins on, and a scope
-/// waiting for its children waits.
-///
-/// A catch-all counts as matching cancellation when every `try` in its `do`
-/// is a sleep (`clock.sleep(…)`, `Ambient.sleep(…)`), since a sleep throws
-/// nothing else: `while true { do { try await sleep() } catch {}; poll() }`
-/// spins forever once cancelled.
-///
-/// A clause is fine when it leaves: it rethrows, throws something else,
-/// `return`s, `break`s, or calls `fatalError` and its kin. Falling through is
-/// also fine when it ends a function, closure or accessor body (the `do` is
-/// the body's last statement, or the last of an `if`, `switch` or `do` that
-/// is itself last), because falling off the end of a body is returning. A
-/// loop in between is not the end: its next turn runs.
-///
-/// Test code is exempt: a test catches cancellation to assert that it
-/// happened.
 final class SwallowedCancellationRule: RuleVisitor {
     override func visit(_ node: CatchClauseSyntax) -> SyntaxVisitorContinueKind {
         guard !reporter.isTestFile, node.matchesCancellation, !node.body.leaves,
@@ -38,27 +16,6 @@ final class SwallowedCancellationRule: RuleVisitor {
     }
 }
 
-/// A catch-all whose body does nothing with the error, or only prints it.
-///
-/// `catch {}` and `catch { print(error) }` are `try?` written longhand: the
-/// failure, its cause and what the code was doing vanish (print output goes
-/// nowhere in a shipped app). Only clauses that catch _everything_ are
-/// flagged, either with no pattern or with a bare `let error`: a clause that
-/// names an error (`catch CocoaError.fileNoSuchFile {}`) is the author saying
-/// which failure is expected, and that is handling it.
-///
-/// Two catch-alls are not swallowing, and are left alone. One whose `do` only
-/// sleeps catches cancellation, not failure: that is `swallowed-cancellation`'s
-/// business. One nested in another `catch` that goes on to `throw` is a
-/// secondary failure (closing a file while reporting why the read failed):
-/// the original error still propagates, and it is the one worth reporting.
-///
-/// "Only prints" means every statement is a call to `print`, `debugPrint`,
-/// `dump` or `NSLog`. A clause that logs through `Logger` or records an event
-/// has chosen where the error goes, and is left alone.
-///
-/// Test code is exempt, as for `discarded-try`: tests routinely discard the
-/// error of work they have just torn down.
 final class SwallowedErrorRule: RuleVisitor {
     private static let printers: Set<String> = ["print", "debugPrint", "dump", "NSLog"]
 
@@ -92,10 +49,6 @@ final class SwallowedErrorRule: RuleVisitor {
 }
 
 extension CatchClauseSyntax {
-    /// Whether any of the clause's patterns names `CancellationError`:
-    /// `catch is CancellationError`, `catch let e as CancellationError`,
-    /// `catch _ as CancellationError`.
-    /// A catch-all over a `do` that only sleeps counts too.
     fileprivate var matchesCancellation: Bool {
         let named = catchItems.contains { item in
             item.pattern?.tokens(viewMode: .sourceAccurate).contains { $0.tokenKind == .identifier("CancellationError") }
@@ -104,12 +57,8 @@ extension CatchClauseSyntax {
         return named || (catchesEverything && onlySleepsThrow)
     }
 
-    /// The `do` statement this clause belongs to.
     private var doStatement: DoStmtSyntax? { parent?.parent?.as(DoStmtSyntax.self) }
 
-    /// Whether the only things that can throw in the `do` are sleeps, which
-    /// throw nothing but `CancellationError`: there is at least one `try`,
-    /// every `try` is a call to something named `sleep`, and nothing `throw`s.
     fileprivate var onlySleepsThrow: Bool {
         guard let body = doStatement?.body else { return false }
         let finder = EffectFinder(viewMode: .sourceAccurate)
@@ -120,8 +69,6 @@ extension CatchClauseSyntax {
             }
     }
 
-    /// Whether this clause sits inside another `catch` clause, in the same
-    /// function or closure, whose body `throw`s.
     fileprivate var isSecondaryToARethrow: Bool {
         var current = parent
         while let ancestor = current {
@@ -136,7 +83,6 @@ extension CatchClauseSyntax {
         return false
     }
 
-    /// `catch`, `catch let error`, `catch var e`, `catch _`, with no `where`.
     fileprivate var catchesEverything: Bool {
         if catchItems.isEmpty { return true }
         guard catchItems.count == 1, let item = catchItems.first, item.whereClause == nil,
@@ -151,11 +97,6 @@ extension CatchClauseSyntax {
         return binding.pattern.is(IdentifierPatternSyntax.self) || binding.pattern.is(WildcardPatternSyntax.self)
     }
 
-    /// Whether falling through the clause ends a function, initializer,
-    /// accessor or closure body: the `do` is the body's last statement, or
-    /// the last statement of an `if`, `switch`, `do` or `catch` that is
-    /// itself last, and so on outwards. A loop in between means the next
-    /// turn runs, so it is not the end.
     fileprivate var fallsOffTheEndOfABody: Bool {
         guard let doStmt = doStatement else { return false }
         return Self.endsItsBody(Syntax(doStmt))
@@ -179,8 +120,6 @@ extension CatchClauseSyntax {
             return true
         }
         if construct.is(IfExprSyntax.self) {
-            // An `else if` is nested in the `if` before it; the chain ends
-            // where the outermost `if` does.
             var outermost = construct
             while let parent = outermost.parent, parent.is(IfExprSyntax.self) { outermost = parent }
             return endsItsBody(outermost)
@@ -189,14 +128,11 @@ extension CatchClauseSyntax {
         if construct.is(CatchClauseSyntax.self), let outerDo = construct.parent?.parent, outerDo.is(DoStmtSyntax.self) {
             return endsItsBody(outerDo)
         }
-        return false  // for, while, repeat (the next turn runs), guard-else, defer
+        return false
     }
 }
 
 extension CodeBlockSyntax {
-    /// Whether the block contains a statement that leaves it: `throw`,
-    /// `return`, `break`, or a call that never returns. Nested closures and
-    /// functions are not searched, since their exits are their own.
     fileprivate var leaves: Bool {
         let finder = ExitFinder(viewMode: .sourceAccurate)
         finder.walk(statements)
@@ -219,16 +155,11 @@ private final class ExitFinder: SyntaxVisitor {
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
 }
 
-/// The `try`s and `throw`s of a block, not counting nested closures and
-/// functions, whose effects are their own. A nested `do` is searched too:
-/// what it does not catch reaches the outer one, and a syntactic linter
-/// cannot tell what it catches.
 private final class EffectFinder: SyntaxVisitor {
     var tries: [TryExprSyntax] = []
     var hasThrow = false
 
     override func visit(_ node: TryExprSyntax) -> SyntaxVisitorContinueKind {
-        // `try?` and `try!` keep their errors to themselves.
         if node.questionOrExclamationMark == nil { tries.append(node) }
         return .visitChildren
     }

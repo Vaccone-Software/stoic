@@ -128,23 +128,6 @@ public enum HTTPError: Error, Hashable, Sendable, CustomStringConvertible {
     }
 }
 
-/// An ``HTTPError`` classifies itself the way the client's default policy
-/// does, so an outer layer that must decide (an outbox delivering over HTTP,
-/// say) reads the same answer as the client.
-///
-/// This says whether the *failure* is transient. It cannot know whether the
-/// request is safe to repeat: the client already refuses to retry an unkeyed
-/// `POST`, and anything retrying around it must carry its own
-/// ``IdempotencyKey`` (AGENTS.md, rule 2). It does know whether the request
-/// was keyed: a `409` or `425` answering a keyed request says an earlier
-/// attempt with the key is still being processed, which is transient, and
-/// is waited for at least a second.
-///
-/// ``neverReachedBackend`` is claimed only where the error proves it, with
-/// the codes `StoicFoundation` claims for `URLError`: a failure of the first
-/// request to reach the transport, which says nothing was sent, or a request
-/// refused before it was sent. Once a redirect has been followed, or a
-/// request retried, an earlier request may have reached the server.
 extension HTTPError: Retryable {
     public var retryDecision: RetryDecision {
         switch self {
@@ -184,43 +167,19 @@ extension HTTPError: Retryable {
     }
 }
 
-/// What an "in progress" answer is (design/22, Inside StoicHTTP).
 enum InProgress {
-    /// The statuses a server answers a keyed request with while an earlier
-    /// attempt with the same key is still being processed.
     static let statuses: Set<Int> = [409, 425]
-    /// The shortest wait before asking again: the earlier attempt needs time,
-    /// and a retry at the schedule's first delay would meet it still running.
     static let minimumWait: Duration = .seconds(1)
 }
 
-/// One failed attempt, before the client has counted attempts: what the
-/// pipeline's stages see. The retry classifier and the breaker read this, and
-/// only this, which is what keeps "what counts against a host" and "what is
-/// retried" in one place.
 enum AttemptError: Error, Sendable, CustomStringConvertible {
-    /// `verdict` is what the response predicate (``HTTPPolicy/retryOnResponse``)
-    /// said about this response, if it said anything.
     case status(code: Int, excerpt: String, retryAfter: Duration?, verdict: RetryDecision?)
     case transport(URLError.Code)
     case timedOut
     case tooLarge(limit: Int)
-    /// Cancelled by the caller, by the caller's deadline, or by the attempt's
-    /// own timeout: the client tells these apart once the attempt is over.
     case cancelled
-    /// The authenticator ended the attempt: its `authenticate` threw (nothing
-    /// was sent), it refused the response, or it asked for the hop's replay.
-    /// Never retried, never counted against the host: the client acts on it
-    /// once the pipeline is over.
     case authentication(AuthenticationStop)
 
-    /// Whether this failure says something about the host's health, which is
-    /// what a breaker is for: 5xx (never 4xx: the server answered and the
-    /// request was wrong), timeouts, and the transport failures that are the
-    /// host's or the path's fault. The device being offline, or the user
-    /// forbidding cellular data, is not the host's fault: counting it would
-    /// open the breaker on a healthy server and keep it open after the
-    /// device is back.
     var countsAgainstHost: Bool {
         switch self {
         case .status(let code, _, _, _):
@@ -239,15 +198,6 @@ enum AttemptError: Error, Sendable, CustomStringConvertible {
         }
     }
 
-    /// What to do next. Nothing is repeated unless the request is safe to
-    /// repeat; a status is retried only if the policy lists it, after
-    /// `Retry-After` when the server sent one (capped by the policy).
-    ///
-    /// A request that carries an idempotency key and is answered `409` or
-    /// `425` is "in progress" (an earlier attempt with the key is still being
-    /// processed): transient whatever the policy lists, and waited for at
-    /// least `InProgress.minimumWait`, which the server's `Retry-After` and
-    /// the caller's own verdict may lengthen, never shorten.
     func decision(policy: HTTPPolicy, safeToRepeat: Bool, keyed: Bool) -> RetryDecision {
         guard safeToRepeat else { return .stop }
         switch self {
@@ -275,11 +225,8 @@ enum AttemptError: Error, Sendable, CustomStringConvertible {
         }
     }
 
-    /// The failure without its body excerpt: this is what the retry and
-    /// breaker events print, and a response body is never recorded.
     var description: String { reason }
 
-    /// A short, public name for the failure, for events.
     var reason: String {
         switch self {
         case .status(let code, _, _, _): "status_\(code)"
@@ -287,14 +234,12 @@ enum AttemptError: Error, Sendable, CustomStringConvertible {
         case .timedOut: "timed_out"
         case .tooLarge: "too_large"
         case .cancelled: "cancelled"
-        // Never the code: an authenticator may pass on what a server sent.
         case .authentication(.failed): "authentication_failed"
         case .authentication(.refused): "authentication_refused"
         case .authentication(.replay): "authentication_replay"
         }
     }
 
-    /// The attempt error for what a transport threw.
     init(classifying error: any Error) {
         switch error {
         case let transport as HTTPTransportError:
@@ -315,12 +260,8 @@ enum AttemptError: Error, Sendable, CustomStringConvertible {
     }
 }
 
-/// How an authenticator ended an attempt.
 enum AuthenticationStop: Sendable {
-    /// `authenticate` threw: the attempt was not sent.
     case failed(HTTPAuthenticationError)
-    /// `received` refused the response.
     case refused(HTTPAuthenticationError)
-    /// `received` asked for the hop's one replay.
     case replay
 }

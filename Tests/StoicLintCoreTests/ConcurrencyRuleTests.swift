@@ -6,8 +6,6 @@ import Testing
 struct HandRolledRetryTests {
     private let rule = "hand-rolled-retry"
 
-    /// This rule's findings only: real loops pair with other rules
-    /// (`try? await sleep` is also a discarded `try?`), which have their own tests.
     private func hits(_ source: String) -> [String] { rules(in: source).filter { $0 == rule } }
 
     @Test func everyLoopKindIsSeen() {
@@ -75,7 +73,6 @@ struct HandRolledRetryTests {
     }
 
     @Test func aPacingLoopIsNotARetry() {
-        // Sleeps every time round, success or not: rate pacing.
         let source = """
             func upload(_ items: [Item]) async {
                 for item in items {
@@ -100,8 +97,6 @@ struct HandRolledRetryTests {
     }
 
     @Test func aBreakThatEndsASwitchDoesNotLeaveTheLoop() {
-        // The `break` ends the `switch`; with no exit on success this is not
-        // a retry (and a `for` is never a keep-alive loop).
         let source = """
             func drain() async {
                 for item in items {
@@ -150,8 +145,6 @@ struct HandRolledRetryTests {
                 }
             }
             """
-        // Only the inner `for`: the closure is not a loop, and the outer loop's
-        // own body has no `do`.
         #expect(hits(source) == [rule])
     }
 
@@ -181,8 +174,6 @@ struct HandRolledRetryTests {
 struct KeepAliveLoopTests {
     private let rule = "keep-alive-loop"
 
-    /// This rule's findings only: real loops pair with other rules
-    /// (`try? await sleep` is also a discarded `try?`), which have their own tests.
     private func hits(_ source: String) -> [String] { rules(in: source).filter { $0 == rule } }
 
     @Test func everyForeverShapeIsSeen() {
@@ -232,7 +223,6 @@ struct KeepAliveLoopTests {
     }
 
     @Test func aForeverLoopThatDoesNotBackOffIsNotThisRule() {
-        // An event loop: no sleep in the catch.
         let source = """
             func pump() async {
                 while true {
@@ -272,8 +262,6 @@ struct KeepAliveLoopTests {
 struct UnboundedTaskGroupTests {
     private let rule = "unbounded-task-group"
 
-    /// This rule's findings only: real loops pair with other rules
-    /// (`try? await sleep` is also a discarded `try?`), which have their own tests.
     private func hits(_ source: String) -> [String] { rules(in: source).filter { $0 == rule } }
 
     @Test func oneTaskPerElementIsFlagged() {

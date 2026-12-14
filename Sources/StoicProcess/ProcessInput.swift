@@ -27,7 +27,6 @@ public final class ProcessInput: Sendable {
     private enum Phase {
         case open(writing: Bool)
         case finishing(writing: Bool)
-        /// Nothing more is queued, written or counted.
         case closed
     }
 
@@ -36,7 +35,6 @@ public final class ProcessInput: Sendable {
         var queue: [[UInt8]] = []
         var head = 0
         var queued = 0
-        /// Bytes sent and bytes written (or given up), since the start.
         var sent = 0
         var settled = 0
         var flushers: [(id: Int, upTo: Int, waiter: CheckedContinuation<Void, Never>)] = []
@@ -120,7 +118,6 @@ public final class ProcessInput: Sendable {
         if closeNow { close() }
     }
 
-    /// Closes the input now, dropping whatever is queued.
     func close() {
         let waiting = state.withLock { state -> [CheckedContinuation<Void, Never>] in
             state.phase = .closed
@@ -135,9 +132,6 @@ public final class ProcessInput: Sendable {
         for waiter in waiting { waiter.resume() }
     }
 
-    /// The one writer. A task of its own, owned by the input: it ends when
-    /// the queue is empty, or when the input is closed, which wakes any
-    /// wait it is in.
     private func startWriting() {
         Task { [self] in await write() }
     }
@@ -151,7 +145,7 @@ public final class ProcessInput: Sendable {
                         unsafe Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)
                     }
                 }
-                guard let written else { return }           // closed
+                guard let written else { return }
                 if written > 0 {
                     offset += written
                 } else if written < 0, errno == EAGAIN {
@@ -160,8 +154,6 @@ public final class ProcessInput: Sendable {
                 } else if written < 0, errno == EINTR {
                     continue
                 } else {
-                    // EPIPE: the child closed its end (or ended). Nothing
-                    // queued can reach it now.
                     recorder.record(Event("process.input_closed", level: .debug, label: label,
                                          fields: [.init("dropped", .int(bytes.count - offset + queued))]))
                     close()
@@ -189,7 +181,6 @@ public final class ProcessInput: Sendable {
             }
             let next = state.queue[state.head]
             state.head += 1
-            // Compacted now and then, not on every write.
             if state.head > 64, state.head * 2 > state.queue.count {
                 state.queue.removeFirst(state.head)
                 state.head = 0

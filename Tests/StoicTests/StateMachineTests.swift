@@ -69,8 +69,6 @@ struct StateMachineTests {
         #expect(observed.value == .stateExited)
     }
 
-    /// Work started in one phase never overlaps the next: the new visit's work
-    /// starts once the old visit's work has finished its cleanup.
     @Test(.failureMode("design/07", "a state is left while its work is still cleaning up"))
     func theNextVisitsWorkStartsOnceTheLastVisitsWorkHasStopped() async {
         let machine = StateMachine<Int, Int>(initial: 0, label: "dictation", clock: TestClock().erased) { state, _ in
@@ -84,7 +82,6 @@ struct StateMachineTests {
         machine.whileIn(0, label: "recorder") { _ in
             recording.open()
             try? await Task.sleep(for: .seconds(3600))
-            // Cleanup that takes a moment: stopping an engine, closing a file.
             await withTaskCancellationShield { await finishClosing.wait() }
             closed.mutate { $0 = true }
         }
@@ -112,8 +109,8 @@ struct StateMachineTests {
             await withTaskCancellationShield { await release.wait() }
         }
         await started.wait()
-        machine.send(1)   // its work waits for state 0's cleanup …
-        machine.send(2)   // … and the visit is over before that ends
+        machine.send(1)
+        machine.send(2)
         release.open()
         #expect(await eventually { ran.value.count == 2 })
         #expect(await holdsThroughout { ran.value.count == 2 }, "state 1's work never ran: \(ran.value)")
@@ -131,11 +128,9 @@ struct StateMachineTests {
             let machine = StateMachine<Int, Int>(initial: 0, label: "player") { state, _ in .to(state == 0 ? 1 : 0) }
             machine.whileIn(0, label: "engine", shutdownTimeout: .seconds(2)) { _ in
                 engineRunning.open()
-                await release.wait()   // ignores cancellation
+                await release.wait()
             }
             machine.whileIn(1, label: "next") { _ in nextStarted.open() }
-            // Running, not merely created: a visit left before its work
-            // began runs none, and there would be nothing to abandon.
             await engineRunning.wait()
             machine.send(0)
             await clock.waitForSleepers(count: 1)
@@ -174,7 +169,7 @@ struct StateMachineTests {
             await machine.shutdown()
             #expect(cleanedUp.value, "shutdown returns once the work has stopped")
             #expect(observed.value == .stateExited)
-            _ = await observer.value   // the observer's stream finished
+            _ = await observer.value
             machine.send(.heard)
             #expect(machine.state == .listening, "a shut-down machine takes no more events")
             var late = machine.states().makeAsyncIterator()
@@ -184,11 +179,6 @@ struct StateMachineTests {
         #expect(events.names.contains("statemachine.stale_event"))
     }
 
-    /// Cancelling a task runs its cancellation handlers on the cancelling
-    /// thread, at once. The old visit's work is cancelled after the machine
-    /// releases its lock, so a handler that uses the machine — or work that
-    /// observes it, whose stream ends on cancellation — is safe. A trap
-    /// cannot be caught in-process, so each case runs in a child process.
     @Test(.disabled(if: underSanitizer, "exit tests need the plain build"), .failureMode("design/07", "state work's cancellation handler uses the machine"))
     func aCancellationHandlerInStateWorkMayUseTheMachine() async {
         await #expect(processExitsWith: .success) {
@@ -205,7 +195,6 @@ struct StateMachineTests {
                 }
             }
             await started.wait()
-            // Lets the work's tasks suspend inside their cancellation handlers.
             try? await Task.sleep(for: .milliseconds(100))
             machine.send(0)
         }
@@ -227,8 +216,6 @@ struct StateMachineTests {
         }
     }
 
-    /// A transition function runs while the machine is locked; one that uses
-    /// a machine fails with a message that says why, not the lock's abort.
     @Test(.disabled(if: underSanitizer, "exit tests need the plain build"), .failureMode("design/07", "a transition function uses the machine"))
     func aTransitionFunctionThatUsesTheMachineFailsWithItsReason() async throws {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
@@ -259,16 +246,14 @@ struct StateMachineTests {
             }
             machine.send(.start)
             await captured.wait()
-            machine.send(.cancel)   // leave listening
-            machine.send(.start)    // a second, separate visit to listening
-            firstVisit.value?.send(.heard)   // late event from the first visit
+            machine.send(.cancel)
+            machine.send(.start)
+            firstVisit.value?.send(.heard)
             #expect(machine.state == .listening, "the stale event must not move the machine")
         }
         #expect(events.names.contains("statemachine.stale_event"))
     }
 
-    /// Work that captured the machine and calls its `send` — the obvious
-    /// thing to write — is checked exactly like its `Sender`.
     @Test(.failureMode("design/07", "the work of an ended visit calls the machine's send"))
     func theMachinesOwnSendDropsAnEndedVisitsEvents() async {
         enum Load: Hashable, Sendable { case idle, loading, loaded, cancelled }
@@ -287,8 +272,7 @@ struct StateMachineTests {
             }
             machine.whileIn(.loading, label: "request") { [weak machine] _ in
                 started.open()
-                try? await Task.sleep(for: .seconds(3600))   // cancelled: returns at once
-                // Not `sender.send`, and from a task the work started.
+                try? await Task.sleep(for: .seconds(3600))
                 await Task { machine?.send(.done) }.value
                 finished.open()
             }
@@ -297,7 +281,7 @@ struct StateMachineTests {
             machine.send(.cancel)
             await finished.wait()
             #expect(machine.state == .cancelled, "the ended visit's work moved the machine to \(machine.state)")
-            machine.send(.done)   // from outside any state work: applied
+            machine.send(.done)
             #expect(machine.state == .loaded)
         }
         #expect(events.events(named: "statemachine.stale_event").count == 1)
@@ -311,8 +295,6 @@ struct StateMachineTests {
         await machine.shutdown()
     }
 
-    /// A view that registers its work on every appearance must not start it
-    /// twice per visit: registration is setup, and a repeat is loud.
     @Test(.failureMode("design/07", "work is registered again under the same label"))
     func registeringTheSameWorkTwiceIsReportedAndIgnored() async {
         let events = RecordingInstrumentation()
@@ -322,7 +304,6 @@ struct StateMachineTests {
             for _ in 0..<3 {
                 machine.whileIn(.listening, label: "microphone") { _ in starts.mutate { $0 += 1 } }
             }
-            // The same label for another state, or as a predicate, is other work.
             machine.whileIn(.transcribing, label: "microphone") { _ in }
             machine.whileIn(where: { $0 == .listening }, label: "microphone") { _ in starts.mutate { $0 += 1 } }
             machine.send(.start)
@@ -343,11 +324,10 @@ struct StateMachineTests {
         await clock.advance(by: .seconds(13))
         #expect(await eventually { machine.state == .failed })
 
-        // A visit that ends before its timeout cancels the timer.
-        machine.send(.start)          // failed -> idle
-        machine.send(.start)          // idle -> listening, timer armed
+        machine.send(.start)
+        machine.send(.start)
         await clock.waitForSleepers(count: 1)
-        machine.send(.heard)          // listening -> transcribing; timer cancelled
+        machine.send(.heard)
         #expect(await eventually { clock.sleeperCount == 0 }, "the timer of the left state is cancelled")
         await clock.advance(by: .seconds(13))
         #expect(machine.state == .transcribing)
@@ -373,11 +353,6 @@ struct StateMachineTests {
         _ = kept
     }
 
-    /// A stream holds its own lock while it runs its termination handler, and
-    /// the machine's handler takes the machine's lock: a machine that yielded
-    /// while holding its lock deadlocked against an observer that stopped
-    /// listening at that moment. A deadlock is not something a time limit can
-    /// end: the threads that would enforce it are the ones stuck.
     @Test(.failureMode("design/07", "an observer stops listening while the machine moves"))
     func anObserverThatStopsListeningWhileTheMachineMovesBlocksNeither() async {
         enum Tick: Sendable { case tick }
@@ -408,7 +383,6 @@ struct StateMachineTests {
         let clock = TestClock()
         let machine = StateMachine(initial: Phase.idle, label: "dictation", clock: clock.erased, transition: Self.transitions)
         machine.send(.start)
-        // No waiting for the timer to register: the clock moves at once.
         await clock.advance(by: .seconds(13))
         #expect(await eventually { machine.state == .failed })
     }
@@ -440,8 +414,6 @@ struct StateMachineTests {
         #expect(machine.history.count == 1_000)
     }
 
-    // MARK: StateGraph
-
     @Test(.failureMode("design/07", "a declared state can never be reached")) func explorationFindsReachableStatesInvalidPairsAndUnreachableOnes() {
         let graph = StateGraph.explore(from: Phase.idle, events: Input.allCases, transition: Self.transitions)
         #expect(Set(graph.states) == [.idle, .listening, .transcribing, .failed])
@@ -454,7 +426,6 @@ struct StateMachineTests {
 
     @Test func explorationFollowsTheEventsStateTimeoutsSend() {
         enum Step: Sendable { case start, expire, finish }
-        // `expire` is sent only by the timeout, and appears in no event list.
         let graph = StateGraph<String, Step>.explore(from: "idle", events: [.start, .finish]) { state, step in
             switch (state, step) {
             case ("idle", .start): .to("waiting", timeout: .init(after: .seconds(5), send: .expire))
@@ -474,8 +445,6 @@ struct StateMachineTests {
         #expect(graph.states.count == 50)
     }
 
-    /// Events are told apart by value: two that print alike (a payload shown
-    /// redacted, say) are both tried, listed or sent by a timeout.
     @Test(.failureMode("design/07", "two events print the same"))
     func explorationTellsEventsApartByValueNotDescription() {
         enum Input: Hashable, Sendable, CustomStringConvertible {
@@ -495,8 +464,6 @@ struct StateMachineTests {
         #expect(graph.unreachable(of: [0, 1, 2, 3, 4]).isEmpty)
     }
 
-    /// A timeout that re-enters its own state arms the same event again;
-    /// exploration still ends.
     @Test func explorationEndsOnATimeoutThatReentersItsState() {
         enum Tick: Hashable, Sendable { case start, tick }
         let graph = StateGraph<Int, Tick>.explore(from: 0, events: [.start]) { state, tick in
@@ -521,7 +488,6 @@ struct RandomWalkTests {
         case (.open, .close): .to(.closed)
         case (.closed, .lock): .to(.locked)
         case (.locked, .unlock): .to(.closed)
-        // The bug: a locked door opens.
         case (.locked, .open): .to(.open)
         default: .ignore
         }
@@ -529,7 +495,6 @@ struct RandomWalkTests {
 
     @Test func findsAndShrinksAViolatingSequence() throws {
         let violation = randomWalks(from: Door.closed, events: Action.allCases, seed: 3, transition: Self.door) { door, history in
-            // A door that was locked, and not unlocked since, must not open.
             guard door == .open, let lastLock = history.lastIndex(where: { if case .lock = $0 { true } else { false } }) else { return nil }
             let unlocked = history[lastLock...].contains { if case .unlock = $0 { true } else { false } }
             return unlocked ? nil : "opened while locked"

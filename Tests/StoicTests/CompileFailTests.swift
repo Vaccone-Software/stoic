@@ -2,23 +2,13 @@ import Foundation
 import StoicTesting
 import Testing
 
-/// Swift Testing cannot assert that code fails to compile, so these tests ask
-/// the compiler: each file in `scripts/compile-fail` is compiled through SIL
-/// against the module under test, exactly as `scripts/check.sh` does. A file
-/// whose first line is `// expect-error: <text>` must fail with an error
-/// containing <text>; the control, which has none, must compile, so an
-/// expected failure cannot pass because the module was not found.
 @Suite("Compile-fail", .serialized)
 struct CompileFailTests {
     static let root = URL(filePath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-    /// The directory holding the built `Stoic` module: whichever build
-    /// layout (Xcode build system or the native one) produced this run.
     static var products: URL? {
         let build = root.appending(path: ".build")
-        // The test runner sits in the products directory on Linux, wherever
-        // `--build-path` put it; elsewhere this finds nothing and the rest apply.
         var candidates = [Bundle.main.bundleURL, build.appending(path: "out/Products/Debug"), build.appending(path: "debug")]
         if let triples = try? FileManager.default.contentsOfDirectory(atPath: build.path()) {
             candidates += triples.map { build.appending(path: "\($0)/debug") }
@@ -48,8 +38,6 @@ struct CompileFailTests {
             "-enable-upcoming-feature", "ExistentialAny", "-enable-upcoming-feature", "NonisolatedNonsendingByDefault",
             root.appending(path: "scripts/compile-fail/\(name).swift").path(),
         ]
-        // Off the cooperative pool: a compiler waited for on it holds one of
-        // the pool's few threads for the whole compile.
         guard let run = try await runOffThePool(driver, arguments) else {
             Issue.record("swiftc did not finish \(name) in time, or the test was cancelled; it was terminated")
             return Outcome(compiled: false, errors: "")
@@ -89,9 +77,6 @@ struct CompileFailTests {
         #expect(outcome.errors.contains(expected), "failed, but not with \"\(expected)\":\n\(outcome.errors)")
     }
 
-    // MARK: Provenance (design/28)
-
-    /// Compiles `name`, which must fail with its `expect-error` line.
     static func expectRefusal(_ name: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let found = try expectedError(in: name)
         let expected = try #require(found, sourceLocation: sourceLocation)

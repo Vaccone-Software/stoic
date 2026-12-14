@@ -45,24 +45,17 @@ public enum BackgroundWork {
         let expiry = ExpiringWork()
         let token = BackgroundTaskToken()
         let identifier = application.beginBackgroundTask(withName: name) {
-            // The system requires the task ended before this handler
-            // returns; the work is told to stop, not waited for.
             expiry.expire()
             MainActor.assumeIsolated { token.end(in: application) }
         }
         token.begin(identifier)
         defer { token.end(in: application) }
-        // `.invalid` means the system will not grant time. `end` is a no-op
-        // for it, and a remaining time of 0 becomes no deadline, so the work
-        // would run with nothing keeping the process awake.
         let granted = identifier != .invalid
         let limit = granted ? ExpiringWork.limit(fromSecondsRemaining: application.backgroundTimeRemaining) : nil
         return try await expiry.runIfGranted(granted, within: limit, label: "background.\(name)", work)
     }
 }
 
-/// A background task identifier that is ended exactly once, by whichever of
-/// the expiration handler and the normal exit gets there first.
 private final class BackgroundTaskToken: Sendable {
     private let identifier = Mutex(UIBackgroundTaskIdentifier.invalid)
 

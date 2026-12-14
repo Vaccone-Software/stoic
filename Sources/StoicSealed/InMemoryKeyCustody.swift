@@ -32,7 +32,6 @@ public final class InMemoryKeyCustody: KeyCustody {
         var faults: [(operation: Operation?, fault: Fault)] = []
         var calls: [Call] = []
 
-        /// Counts the call, then takes the first fault queued for it, if any.
         mutating func begin(_ operation: Operation, _ name: String) throws(CustodyError) -> Fault? {
             calls.append(Call(operation: operation, name: name))
             guard let index = faults.firstIndex(where: { $0.operation == nil || $0.operation == operation }) else {

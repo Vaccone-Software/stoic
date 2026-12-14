@@ -3,9 +3,6 @@ import StoicMacros
 import StoicSchema
 import Testing
 
-// The examples in README.md and skills/stoic/SKILL.md, compiled. If one of
-// them stops being valid Swift, this file stops building.
-
 @Schema enum Theme2: String { case light, dark, system }
 
 /// Application settings.

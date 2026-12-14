@@ -16,8 +16,6 @@ struct OutboxCrashTests {
         )
     }
 
-    /// Enqueues A, B, C; then delivers them. With `failing`, the entry with
-    /// that item is rejected permanently, so the run stops there.
     static func run(_ disk: SimulatedFileSystem, threshold: Int, failing: String? = nil) async throws {
         let outbox = try open(disk, threshold: threshold)
         for (index, item) in items.enumerated() {
@@ -28,7 +26,7 @@ struct OutboxCrashTests {
         _ = try await withTestAmbient(clock: ImmediateClock()) {
             try await outbox.deliverPending { entry in
                 let count = delivered.value
-                if count > 0 { disk.checkpoint("acked:\(count)") }   // the previous entry's ack has returned
+                if count > 0 { disk.checkpoint("acked:\(count)") }
                 if entry.item == failing { throw Rejected() }
                 delivered.mutate { $0 += 1 }
                 disk.checkpoint("delivered:\(count + 1)")
@@ -43,7 +41,6 @@ struct OutboxCrashTests {
         context.checkpointsReached(prefix: prefix).compactMap { Int($0.dropFirst(prefix.count)) }.max() ?? 0
     }
 
-    /// The at-least-once invariant at one crash point.
     static func invariant(threshold: Int) -> (SimulatedFileSystem, CrashContext) async throws -> String? {
         { disk, context in
             let outbox = try open(disk, threshold: threshold)
@@ -52,7 +49,6 @@ struct OutboxCrashTests {
             let deliveryStarted = reached(context, "delivered:")
             let acknowledged = reached(context, "acked:")
 
-            // 1. What is pending is a subsequence of what was enqueued, in order, intact.
             var cursor = 0
             for entry in recovered {
                 guard let index = keys.indices.dropFirst(cursor).first(where: { keys[$0] == entry.key }) else {
@@ -62,16 +58,12 @@ struct OutboxCrashTests {
                 cursor = index + 1
             }
             let present = Set(recovered.map(\.key))
-            // 2. No entry is lost: an enqueued entry whose delivery had not even
-            //    finished (so its acknowledgement cannot have been written) is pending.
             for index in 0..<enqueued where index >= deliveryStarted && !present.contains(keys[index]) {
                 return "entry \(index) (\(items[index])) was enqueued and never delivered, but is gone"
             }
-            // 3. Acknowledged entries are not redelivered.
             for index in 0..<acknowledged where present.contains(keys[index]) {
                 return "entry \(index) (\(items[index])) was acknowledged durable but is pending again"
             }
-            // 4. The recovered outbox works: it delivers exactly what is pending, in order, then takes more.
             let seen = SendableBox<[String]>([])
             let report = try await withTestAmbient(clock: ImmediateClock()) {
                 try await outbox.deliverPending { entry in seen.mutate { $0.append(entry.item) }; return .delivered }
@@ -101,10 +93,6 @@ struct OutboxCrashTests {
     }
 
     @Test func anOutboxThatAcknowledgesBeforeTheEntryIsDeliveredLosesIt() async throws {
-        // A broken delivery order: acknowledge first, send after. A crash
-        // between the acknowledgement and the send loses the entry; the
-        // checkpoint for "the send happened" comes after the acknowledgement,
-        // and the check says an entry whose send was not reported must remain.
         let report = try await exploreCrashes(
             "outbox acknowledging before delivering",
             samples: 8,
@@ -116,8 +104,8 @@ struct OutboxCrashTests {
                     disk.checkpoint("enq:\(index + 1)")
                 }
                 for (index, key) in Self.keys.enumerated() {
-                    try await outbox.discard(key)       // acknowledge first...
-                    disk.checkpoint("delivered:\(index + 1)")   // ...the "send" would happen here
+                    try await outbox.discard(key)
+                    disk.checkpoint("delivered:\(index + 1)")
                     disk.checkpoint("acked:\(index + 1)")
                 }
                 try await outbox.close()

@@ -74,21 +74,10 @@ extension Schema {
                 guard case .number(let number) = json, let clamp = ClampedNumber(number, in: ranges) else {
                     return inner.decoder(json, &state)
                 }
-                // The bound is an integer spelling. Substituting it before
-                // the integer decoder runs would accept `10.9` (and, under
-                // `.strict`, `6.0`) by hiding the spelling the decoder
-                // refuses. Clamp only a value the decoder would have
-                // accepted apart from the range.
                 if let type = integerType(underlying: base) {
                     if !isAcceptedIntegerSpelling(number, lenient: state.isLenient) {
                         return inner.decoder(json, &state)
                     }
-                    // A whole number the mode accepts, written so it does
-                    // not look like an integer, warns inside the range.
-                    // Warn here too, when the number fits the type. One too
-                    // wide is clamped without that warning: the integer
-                    // decoder reports the width before it mentions the
-                    // spelling, and the bound replaces that refusal.
                     if !number.isInteger, number >= type.minimum, number <= type.maximum {
                         state.report(
                             .typeMismatch, severity: .warning, parameters: ["found": .string("number")],
@@ -111,11 +100,9 @@ extension Schema {
     }
 }
 
-/// A number moved into the inclusive bounds of some ranges.
 struct ClampedNumber {
     var value: JSONNumber
 
-    /// `nil` if `number` is already inside every inclusive bound.
     init?(_ number: JSONNumber, in ranges: [NumberRange]) {
         var current = number
         var moved = false
@@ -134,9 +121,6 @@ struct ClampedNumber {
     }
 }
 
-/// The integer type `node` decodes as, through transparent wrappers
-/// (`documented()`) that keep the integer decoder. `nil` for a `Double`,
-/// which clamps every number.
 func integerType(underlying node: SchemaNode) -> IntegerType? {
     switch node {
     case .integer(let type, _): type
@@ -146,9 +130,6 @@ func integerType(underlying node: SchemaNode) -> IntegerType? {
     }
 }
 
-/// Whether an integer schema accepts `number`'s spelling, ignoring range
-/// and width. A fraction never qualifies. A whole number written with a
-/// fraction or an exponent qualifies under `.lenient` only.
 private func isAcceptedIntegerSpelling(_ number: JSONNumber, lenient: Bool) -> Bool {
     number.isInteger || (lenient && number.hasIntegralValue)
 }

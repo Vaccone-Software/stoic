@@ -37,14 +37,12 @@ public struct PlainDate: Sendable, Hashable, Comparable {
         self.init(unchecked: year, month, day)
     }
 
-    /// A date already known to exist.
     init(unchecked year: Int, _ month: Int, _ day: Int) {
         self.year = year
         self.month = month
         self.day = day
     }
 
-    /// The date `days` after 1970-01-01, or ``TimeError/outOfRange(_:)``.
     init(daysSinceEpoch days: Int) throws(TimeError) {
         guard days >= CivilCalendar.firstDay, days <= CivilCalendar.lastDay else {
             throw .outOfRange("the date is outside the years 0001–9999")
@@ -53,7 +51,6 @@ public struct PlainDate: Sendable, Hashable, Comparable {
         self.init(unchecked: year, month, day)
     }
 
-    /// Days since 1970-01-01; negative before it.
     var daysSinceEpoch: Int {
         CivilCalendar.daysSinceEpoch(year: year, month: month, day: day)
     }
@@ -84,8 +81,6 @@ public struct PlainDate: Sendable, Hashable, Comparable {
         (lhs.year, lhs.month, lhs.day) < (rhs.year, rhs.month, rhs.day)
     }
 }
-
-// MARK: - Calendar arithmetic
 
 extension PlainDate {
     /// What adding months does to a day the new month does not have: the
@@ -129,7 +124,6 @@ extension PlainDate {
         return try PlainDate(daysSinceEpoch: days)
     }
 
-    /// The date `months` later, the day constrained or refused.
     private func addingMonths(_ months: Int, overflow: Overflow) throws(TimeError) -> PlainDate {
         guard months != 0 else { return self }
         guard let (newYear, newMonth) = monthShifted(by: months), CivilCalendar.years.contains(newYear) else {
@@ -142,9 +136,6 @@ extension PlainDate {
         return PlainDate(unchecked: newYear, newMonth, min(day, length))
     }
 
-    /// The year and month `months` after this date's, or `nil` if the
-    /// count overflows. Counted as months since year 0, so it is one
-    /// addition and a floor division.
     private func monthShifted(by months: Int) -> (year: Int, month: Int)? {
         let (index, overflowed) = (year * 12 + month - 1).addingReportingOverflow(months)
         guard !overflowed else { return nil }
@@ -175,8 +166,6 @@ extension PlainDate {
         return Period(years: months / 12, months: months % 12, days: days)
     }
 
-    /// This date `months` on, its day constrained: for a count of months
-    /// that stays between two valid dates, so it is in range.
     private func reached(_ months: Int) -> PlainDate {
         let (newYear, newMonth) = monthShifted(by: months) ?? (year, month)
         return PlainDate(unchecked: newYear, newMonth, min(day, CivilCalendar.daysIn(month: newMonth, year: newYear)))
@@ -204,8 +193,6 @@ extension PlainDate {
         return (day.month, day.day) < (birthday.month, birthday.day) ? years - 1 : years
     }
 }
-
-// MARK: - Text
 
 extension PlainDate: CustomStringConvertible {
     /// The ISO 8601 calendar date: `2027-03-14`.
@@ -257,8 +244,6 @@ public enum Weekday: Int, Sendable, Hashable, CaseIterable {
     case monday = 1, tuesday, wednesday, thursday, friday, saturday, sunday
 }
 
-/// A value read from its text through `parse`, with the reason in the
-/// `DecodingError` when it is not one.
 func decodeText<Value>(
     from decoder: any Decoder, kind: String, parse: (String) -> Result<Value, TimeTextFailure>
 ) throws -> Value {

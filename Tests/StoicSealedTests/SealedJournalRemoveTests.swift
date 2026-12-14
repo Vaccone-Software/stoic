@@ -57,8 +57,6 @@ struct SealedJournalRemoveTests {
     }
 
     @Test func removingTheFilesAndRetiringTheKeysIsWhatMakesACopyUnreadable() throws {
-        // The advice in the documentation, run: a copy of the files made before
-        // (a backup) opens only while the keys it was sealed under are held.
         let disk = try SealedJournalTests.disk()
         let (ring, _) = try makeRing()
         let journal = try SealedJournalTests.open(disk, ring)
@@ -71,7 +69,6 @@ struct SealedJournalRemoveTests {
         try ring.rotate()
         #expect(try ring.retire(ids: held) == held.count)
 
-        // Files alone, with the ring as it was, would still open; with the ring as it is, nothing does.
         let restored = try SealedJournal.readOnlyReplay(at: Self.path, context: SealedJournalTests.context, keyring: ring, fileSystem: backup)
         #expect(restored.records.isEmpty)
         #expect(restored.failures.count == 2 && restored.failures.allSatisfy { if case .unknownKey = $0.error { true } else { false } })

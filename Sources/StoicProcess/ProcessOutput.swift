@@ -137,8 +137,6 @@ public struct ProcessLineBatches: AsyncSequence, Sendable {
     }
 }
 
-/// Splits chunks into lines, carrying a partial line from one chunk to the
-/// next.
 struct LineSplitter {
     let reader: Reader
     let maxLength: Int
@@ -151,8 +149,6 @@ struct LineSplitter {
         self.maxLength = maxLength
     }
 
-    /// The lines the next read completes (reading on while a read completes
-    /// none), or nil once the output has ended and nothing is left.
     mutating func nextBatch() async -> [String]? {
         while !ended {
             guard let chunk = await reader.next() else {
@@ -200,7 +196,6 @@ struct LineSplitter {
     }
 }
 
-/// The reading end of one of a child's pipes.
 final class Reader: Sendable {
     let descriptor: Descriptor
     let label: String?
@@ -214,7 +209,6 @@ final class Reader: Sendable {
         self.recorder = recorder
     }
 
-    /// The next chunk, or nil at the end.
     func next() async -> [UInt8]? {
         while true {
             let outcome: ReadOutcome? = descriptor.use { fd in
@@ -239,9 +233,6 @@ final class Reader: Sendable {
             case .again:
                 continue
             case .wouldBlock:
-                // Nothing there now. Once the child has ended and its grace
-                // is over, nothing more is coming that this process can wait
-                // for: whatever still holds the pipe is not the child.
                 if descriptor.isNudged {
                     descriptor.close()
                     recorder.record(Event("process.output_cut", level: .notice, label: label,
@@ -254,8 +245,6 @@ final class Reader: Sendable {
         }
     }
 
-    /// The child has ended and its grace is over: once the pipe is empty,
-    /// the output ends.
     func endWhenIdle() { descriptor.nudge() }
 
     func recordSplit(_ length: Int) {

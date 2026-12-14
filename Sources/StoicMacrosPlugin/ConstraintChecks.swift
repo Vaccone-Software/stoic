@@ -1,15 +1,6 @@
 #if STOIC_MACROS
 import SwiftSyntax
 
-/// What `@Range`, `@Length` and the others have to be true of a property,
-/// found out at compile time where the macro can see enough to say.
-///
-/// Three kinds of question. Does the constraint fit the type (a `@Length` on
-/// an `Int`)? Is it coherent (an empty range, constraints that exclude each
-/// other)? Does the default satisfy it, when the default is a literal? All
-/// three would otherwise surface as a trap when the schema is first used or
-/// a failure in `SchemaSuite`; the point of doing it here is to put the
-/// error on the line that is wrong.
 func checkConstraints(of field: inout FieldModel, type: ValueType, reporter: Reporter) {
     let startErrors = reporter.errorCount
     let subject = Subject(name: "`\(field.property)`", typeText: field.typeText)
@@ -19,20 +10,16 @@ func checkConstraints(of field: inout FieldModel, type: ValueType, reporter: Rep
         scalar: field.scalar, collection: field.collection, subject: subject, anchor: field.node, reporter: reporter)
     if reporter.errorCount > startErrors { return }
 
-    // The default, when it is a literal.
     if let value = field.defaultValue {
         checkDefault(value, type: type, field: field, allowed: allowed, reporter: reporter)
     }
 }
 
-/// What a constraint is about, in the words of a message.
 struct Subject {
-    /// `` `speed` `` for a property, "the base type" for a refinement.
     var name: String
     var typeText: String
 }
 
-/// Does each constraint fit the type it is about?
 func checkFit(scalar: [Marker], collection: [Marker], type: ValueType, subject: Subject, reporter: Reporter) {
     for marker in scalar {
         let leaf = type.leaf
@@ -69,8 +56,6 @@ func checkFit(scalar: [Marker], collection: [Marker], type: ValueType, subject: 
     }
 }
 
-/// Is each constraint possible, and are the numeric ones together? Returns
-/// the numbers they allow, as far as they are literal.
 func checkCoherence(
     scalar: [Marker], collection: [Marker], subject: Subject, anchor: Syntax, reporter: Reporter
 ) -> Interval {
@@ -136,13 +121,11 @@ private func checkCoherent(_ marker: Marker, reporter: Reporter) {
     }
 }
 
-/// Checks a literal default against the constraints of its property.
 private func checkDefault(
     _ value: ExprSyntax, type: ValueType, field: FieldModel, allowed: Interval, reporter: Reporter
 ) {
     switch type {
     case .optional(let wrapped), .secret(let wrapped):
-        // `Secret("…")` and `nil` are not literals of the wrapped type.
         if case .secret = type { return }
         checkDefault(value, type: wrapped, field: field, allowed: allowed, reporter: reporter)
     case .integer, .double, .decimal:
@@ -203,8 +186,6 @@ private func checkDefault(
     }
 }
 
-/// The field as its elements see it: the collection's own constraints are
-/// about the collection.
 private func stripped(_ field: FieldModel) -> FieldModel {
     var copy = field
     copy.collection = []

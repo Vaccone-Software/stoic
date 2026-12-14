@@ -62,9 +62,6 @@ public struct Ambient: Sendable {
     /// means nothing: set only by simulations.
     public var faultPolicy: (any FaultPolicy)?
 
-    /// How failures are presented to a person (design/31), read through
-    /// ``presenter``: `nil` is ``Presenter/standard``, so the ambient most
-    /// tasks copy carries no rules at all.
     var storedPresenter: Presenter?
 
     public init(
@@ -132,7 +129,6 @@ public func withAmbient<R, Failure: Error>(
 }
 
 extension TaskLocal {
-    /// `withValue`, with the operation's error type preserved.
     package func withValueTyped<R, Failure: Error>(
         _ value: Value,
         operation: () throws(Failure) -> R
@@ -147,7 +143,6 @@ extension TaskLocal {
         return try outcome.get()
     }
 
-    /// `withValue`, with the operation's error type preserved.
     package nonisolated(nonsending) func withValueTyped<R, Failure: Error>(
         _ value: Value,
         operation: nonisolated(nonsending) () async throws(Failure) -> R
@@ -164,15 +159,12 @@ extension TaskLocal {
 }
 
 extension Ambient {
-    /// Records `event` with the current context's instrumentation.
     package static func record(_ event: Event) {
         let instrumentation = current.instrumentation
         guard instrumentation.isEnabled(event.level) else { return }
         instrumentation.record(event)
     }
 
-    /// Records the event `make` builds, building it only if its level is
-    /// enabled: for debug events on hot paths.
     package static func record(level: Event.Level, _ make: () -> Event) {
         let instrumentation = current.instrumentation
         guard instrumentation.isEnabled(level) else { return }

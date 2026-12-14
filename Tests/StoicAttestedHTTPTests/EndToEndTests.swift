@@ -11,7 +11,6 @@ import StoicTesting
 import Synchronization
 import Testing
 
-/// The stand-in as the device's App Attest service: the ten-line adapter.
 struct StandInService: StoicApple.AppAttestService {
     let device: AppAttestStandIn
     var isSupported: Bool { true }
@@ -24,8 +23,6 @@ struct StandInService: StoicApple.AppAttestService {
     }
 }
 
-/// The app's server, in process: the gate behind design/29's wire protocol,
-/// and an API that answers what the gate let through.
 final class GateTransport: HTTPTransport {
     let gate: AppAttestGate
     private let state = Mutex<(unavailable: Int, attested: [AttestedRequest], unsigned: [HTTPRequest])>((0, [], []))
@@ -89,8 +86,6 @@ final class GateTransport: HTTPTransport {
     }
 }
 
-/// An app and its server: the attester on the stand-in, the authenticator,
-/// the gate over an in-memory ledger, on one test clock.
 final class EndToEnd: Sendable {
     let clock = TestClock()
     let events = RecordingInstrumentation()
@@ -112,8 +107,6 @@ final class EndToEnd: Sendable {
             let attester = AppAttester(
                 account: "volunteer-7", secrets: InMemorySecretStore(), server: .http(HTTPClient(base: api, transport: transport, label: "app-attest")),
                 service: StandInService(device: device), policy: .standard, platform: phone)
-            // A queue deep enough for a hundred requests at once: the host's
-            // eight slots are StoicHTTP's own bound, not App Attest's.
             let client = HTTPClient(
                 base: api, policy: HTTPPolicy(queueLimitPerHost: 128), transport: transport,
                 authenticator: AppAttestAuthenticator(attester, ifUnsupported: .fail))
@@ -158,7 +151,6 @@ struct EndToEndTests {
         _ = try await app.send(.post("/v1/check-ins", json: [:])).get()
         app.transport.failNext(1)
         let task = Task { await app.send(.post("/v1/check-ins", json: [:]), key: IdempotencyKey(rawValue: "retried")) }
-        // An attempt's own timeout is a sleeper too: wait for the failure first.
         await eventually { app.events.events(named: "retry.attempt_failed").count == 1 && app.clock.sleeperCount == 1 }
         _ = await app.clock.advanceToNextDeadline()
         _ = try await task.value.get()

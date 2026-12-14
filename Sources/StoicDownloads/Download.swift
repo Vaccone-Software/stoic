@@ -175,12 +175,8 @@ public struct Download: Sendable {
         return adopted
     }
 
-    /// The sidecar that says what the partial file holds.
     var resumeRecordPath: String { partialPath + ".resume" }
 
-    /// Which download a partial file belongs to: what was asked for, and
-    /// what it must turn out to be. A hash, so a URL's query (a token, a signed
-    /// signature) is never written to disk in the clear.
     var resumeIdentity: String {
         let described = "\(request.target)|\(expectedSize.map(String.init) ?? "-")|\(digest?.description ?? "-")"
         return ContentDigest(algorithm: .sha256, of: Array(described.utf8)).hex

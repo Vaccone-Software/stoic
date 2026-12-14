@@ -10,7 +10,6 @@ struct SpanTests {
         Dictionary(uniqueKeysWithValues: event.fields.map { ($0.key, "\($0.value)") })
     }
 
-    /// The `span.started` and `span.ended` events, by span name.
     func ended(_ events: RecordingInstrumentation, _ name: String) -> Event? {
         events.events(named: "span.ended").first { fields(of: $0)["name"] == name }
     }
@@ -27,7 +26,6 @@ struct SpanTests {
         }
         #expect(none == nil, "no span is bound when nobody listens")
 
-        // A sink that wants info but not debug (the default OSLog's shape) is no observer either.
         let events = RecordingInstrumentation()
         let filtering = FilteringInstrumentation(minimum: .info, wrapping: events)
         let current = await withAmbient({ $0.instrumentation = filtering }) {
@@ -110,9 +108,6 @@ struct SpanTests {
         let events = RecordingInstrumentation()
         try await withTestAmbient(clock: ImmediateClock(), seed: 6, events: events) {
             try await withSpan("request") {
-                // A scope cancels its forks when its body ends, and a fork
-                // cancelled before it began runs none of its work: the body
-                // waits until both have run.
                 let ran = (a: AsyncGate(), b: AsyncGate())
                 try await withTaskScope(label: "work") { scope in
                     scope.fork(label: "a") { await withSpan("child.a") {}; ran.a.open() }
@@ -166,7 +161,6 @@ struct SpanTests {
         #expect(fields(of: end)["status"] == "cancelled")
         #expect(end["error"] == nil)
 
-        // A cancelled rejection from a policy, and a Report of a cancellation, are cancellations too.
         let rejected = RecordingInstrumentation()
         await withTestAmbient(clock: ImmediateClock(), seed: 8, events: rejected) {
             _ = try? await withSpan("rejected") { () throws(PolicyError<Boom>) in throw .rejected(Rejection(.cancelled)) }
@@ -193,7 +187,6 @@ struct SpanTests {
     }
 }
 
-/// A sink that keeps only events at or above `minimum`, and counts what reaches it.
 final class FilteringInstrumentation: Instrumentation, Sendable {
     let minimum: Event.Level
     let inner: RecordingInstrumentation

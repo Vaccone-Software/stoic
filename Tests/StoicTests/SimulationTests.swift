@@ -22,8 +22,6 @@ struct SimulationTests {
         var description: String { "expected 2, counted \(count)" }
     }
 
-    /// Children, an actor, yields, a semaphore and a retry with jitter: a
-    /// scenario whose ordering the seed decides, recorded as a trace.
     static func scenario(_ sim: SimulationContext) async throws -> [String] {
         let log = SimulationLog()
         let semaphore = AsyncSemaphore(permits: 2, label: "sim")
@@ -82,7 +80,6 @@ struct SimulationTests {
     }
 
     @Test func findsALostUpdateAndNamesTheSeedThatReproducesIt() async throws {
-        // Read, suspend, write: correct in almost every real run.
         let failure = await #expect(throws: SimulationFailure.self) {
             try await simulate(seeds: 0..<200) { _ in
                 let counter = Mutex(0)
@@ -113,10 +110,9 @@ struct SimulationTests {
             _ = try await simulate(seed: 0, limits: .init(stall: .milliseconds(100))) { _ in
                 let machine = StateMachine<SimulationPhase, SimulationPhase>(initial: .idle, label: "stuck") { _, to in .to(to) }
                 machine.whileIn(.on, label: "forever") { _ in
-                    await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }   // never resumed
+                    await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
                 }
                 machine.send(.on)
-                // Waits on a value nothing will ever deliver.
                 let nothing = AsyncStream<Int> { _ in }
                 for await _ in nothing {}
             }
@@ -129,10 +125,6 @@ struct SimulationTests {
     }
 
     @Test func aDeadlockInsideTheSimulationIsReportedAtOnce() async throws {
-        // A minute of patience for outside work, but nothing from outside
-        // ever took part, so there is nothing to wait for: the quiet limit
-        // answers. The bound is far below the minute and far above a loaded
-        // CI runner's scheduling delays, which a one-second bound was not.
         let clock = ContinuousClock()
         let start = clock.now
         let failure = await #expect(throws: SimulationFailure.self) {
@@ -148,8 +140,6 @@ struct SimulationTests {
     }
 
     @Test func onceOutsideWorkHasTakenPartTheWaitIsTheLongOne() async throws {
-        // A real sleep arrives from another thread: after it, the run knows
-        // outside work exists, and a second, longer wait is not a stall.
         let run = try await simulate(seed: 0, limits: .init(stall: .seconds(5), quietStall: .milliseconds(250)), allowEscapes: true) { _ in
             try await Task.sleep(for: .milliseconds(1))
             try await Task.sleep(for: .milliseconds(700))
@@ -184,8 +174,6 @@ struct SimulationTests {
         _ = run.value
     }
 
-    // MARK: Review regressions
-
     @TaskLocal static var probe = "default"
 
     @Test func theBodyInheritsTheCallersTaskLocals() async throws {
@@ -198,7 +186,7 @@ struct SimulationTests {
     @Test func aBodyThatReturnsEndsTheRunWhateverItLeftRunning() async throws {
         let run = try await simulate(seed: 0, limits: .init(steps: 10_000)) { _ in
             Task(executorPreference: Ambient.current.taskExecutor) {
-                while !Task.isCancelled { await Task.yield() }   // runnable forever
+                while !Task.isCancelled { await Task.yield() }
             }
             return 42
         }
@@ -206,8 +194,6 @@ struct SimulationTests {
     }
 
     @Test func virtualTimeWaitsForWorkHandedOutside() async throws {
-        // 10 ms of real blocking work under a 5 s (virtual) timeout: the
-        // timeout must not fire before work that is nearly done in real time.
         for seed in 0..<10 as Range<UInt64> {
             let run = try await simulate(seed: seed, allowEscapes: true) { _ in
                 try await abandoningAfter(.seconds(5), label: "sim.outside.\(seed)") { () throws(Never) -> Int in
@@ -220,8 +206,6 @@ struct SimulationTests {
     }
 
     @Test func primitivesReplayInKeyOrder() async throws {
-        // Supersede, cancel and resume many waiters at once: their order
-        // comes from dictionaries, which must not leak into the schedule.
         @Sendable func scenario(_ sim: SimulationContext) async throws -> [Int] {
             let slot = TaskSlot<Int, Never>(label: "replay")
             let owner = SlotOwner()
@@ -249,10 +233,6 @@ struct SimulationTests {
         }
     }
 
-    // MARK: Schedules
-
-    /// One task must run `steps` yields ahead of another, which sits between
-    /// two steps: uniform choice finds that with probability 2^-steps.
     static func runAheadNeedle(steps: Int) -> @Sendable (SimulationContext) async throws -> Void {
         { _ in
             let finished = Mutex(false)
@@ -275,7 +255,6 @@ struct SimulationTests {
 
     @Test func uniformChoiceCannotFindARunAheadButThePortfolioDoes() async throws {
         let needle = Self.runAheadNeedle(steps: 20)
-        // Twenty yields in a row for one task against one for the other.
         try await simulate(seeds: 0..<200, faults: .none, schedule: .uniform, needle)
         let failure = await #expect(throws: SimulationFailure.self) {
             try await simulate(seeds: 0..<200, faults: .none, schedule: SimulationSchedule(.portfolio, earlyTimers: false), needle)
@@ -285,7 +264,6 @@ struct SimulationTests {
         if case .threw(let error)? = failure?.kind { #expect(error is RanAhead) }
     }
 
-    /// Lost update with some unrelated yields before the critical section.
     static func paddedLostUpdate(_ sim: SimulationContext) async throws {
         let counter = Mutex(0)
         await withTaskGroup(of: Void.self) { group in
@@ -302,8 +280,6 @@ struct SimulationTests {
     }
 
     @Test func theClassicsAreStillFoundQuickly() async throws {
-        // Uniform finds it in the first handful of seeds; the portfolio,
-        // half uniform, only a little later.
         for schedule in [SimulationSchedule.uniform, SimulationSchedule(.portfolio, earlyTimers: false)] {
             let failure = await #expect(throws: SimulationFailure.self) {
                 try await simulate(seeds: 0..<40, faults: .none, schedule: schedule, Self.paddedLostUpdate)
@@ -336,16 +312,12 @@ struct SimulationTests {
     }
 
     @Test func theRuntimesJobDescriptionIsReadForTheTask() async throws {
-        // The one place PCT depends on a format the runtime does not
-        // promise. If it changes, the first job reads as unknown and the
-        // run chooses uniformly.
         typealias Identity = SimulationExecutor.JobIdentity
         #expect(Identity(description: "UnownedJob(id: 12)") == .task(12))
         #expect(Identity(description: "UnownedJob(id: nil)") == .actor)
         #expect(Identity(description: "UnownedJob(task: 12)") == .unknown)
         #expect(Identity(description: "UnownedJob(id: twelve)") == .unknown)
         #expect(Identity(description: "") == .unknown)
-        // And what the runtime says today parses.
         let executor = SimulationExecutor(seed: 0, strategy: .uniform)
         let task = Task(executorPreference: executor) { 1 }
         let job = try #require(executor.takeNext()).0
@@ -359,8 +331,6 @@ struct SimulationTests {
     }
 
     @Test func aSpinWaitDoesNotStarveItsPartnerUnderPriorities() async throws {
-        // The spinner may have the top priority; its yields must still let
-        // the task it waits for run, or this ends at the step limit.
         for seed in 0..<40 as Range<UInt64> {
             _ = try await simulate(seed: seed, limits: .init(steps: 100_000), faults: .none, schedule: .pct(depth: 2, horizon: 8)) { _ in
                 let ready = Mutex(false)
@@ -375,12 +345,7 @@ struct SimulationTests {
         }
     }
 
-    // MARK: Early timers
-
     @Test func aTimerFiringInTheMiddleOfWorkIsFoundOnlyByEarlyTimers() async throws {
-        // A 1 ms timeout against ten steps of work that normally take
-        // microseconds. Time passes only when everything is asleep, so
-        // without early timers the work always wins.
         let body: @Sendable (SimulationContext) async throws -> Void = { _ in
             let expired = Mutex(false)
             let sawExpired = Mutex(false)
@@ -402,15 +367,12 @@ struct SimulationTests {
         }
         #expect(failure?.reproduced == true)
         #expect(failure?.schedule.contains("early timers") == true)
-        // The default schedule has them too.
         await #expect(throws: SimulationFailure.self) { try await simulate(seeds: 0..<300, faults: .none, body) }
     }
 
     struct TimerFiredMidWork: Error {}
 
     @Test func earlyTimersNeverStarveProgress() async throws {
-        // Many timers, a body that needs them all, and a tight eight: the
-        // budget runs out and the rest fire at quiet moments, as before.
         let run = try await simulate(seed: 5, schedule: SimulationSchedule(.uniform, earlyTimers: true)) { _ in
             await withTaskGroup(of: Void.self) { group in
                 for index in 0..<200 {
@@ -424,8 +386,6 @@ struct SimulationTests {
         #expect(run.value)
     }
 
-    // MARK: Teardown
-
     final class Canary: Sendable {
         static let alive = Atomic<Int>(0)
         init() { Canary.alive.add(1, ordering: .relaxed) }
@@ -437,12 +397,10 @@ struct SimulationTests {
         let cleaned = Mutex(false)
         let run = try await simulate(seed: 0, schedule: .uniform, allowEscapes: true) { _ in
             let canary = Canary()
-            // A task of the user's, asleep on the simulation's clock …
             Task(executorPreference: Ambient.current.taskExecutor) {
                 _ = canary
                 try? await Ambient.sleep(for: .seconds(3600))
             }
-            // … and a Stoic one, whose cleanup must get to run.
             let machine = StateMachine<SimulationPhase, SimulationPhase>(initial: .idle, label: "unwind") { _, to in .to(to) }
             machine.whileIn(.on, label: "humming") { _ in
                 try? await Ambient.sleep(for: .seconds(3600))
@@ -453,9 +411,7 @@ struct SimulationTests {
             await Task.yield()
             return machine
         }
-        // Still reported as it was when the body returned …
         #expect(run.leftover.contains { $0.label == "unwind.humming" })
-        // … but no longer running, and nothing it held is held.
         #expect(run.stuck.isEmpty)
         #expect(cleaned.withLock { $0 })
         #expect(!TaskLedger.current.contains { $0.label == "unwind.humming" })
@@ -469,7 +425,7 @@ struct SimulationTests {
         let run = try await simulate(seed: 0, allowEscapes: true) { _ in
             let machine = StateMachine<SimulationPhase, SimulationPhase>(initial: .idle, label: "wedged") { _, to in .to(to) }
             machine.whileIn(.on, label: "forever") { _ in
-                await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in waiters.withLock { $0.append(k) } }   // ignores cancellation
+                await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in waiters.withLock { $0.append(k) } }
             }
             machine.send(.on)
             await Task.yield()
@@ -477,18 +433,12 @@ struct SimulationTests {
             return machine
         }
         #expect(run.stuck.contains { $0.label == "wedged.forever" })
-        // Let the test's own continuation go, so the task ends.
         for waiter in waiters.withLock({ let all = $0; $0 = []; return all }) { waiter.resume() }
         _ = run.value
     }
 
-    // MARK: Fault points
-
     struct StillOpen: Error {}
 
-    /// Assumes a resource is closed once its scope has returned — true unless
-    /// its finalizer overruns its timeout and is abandoned, which happens only
-    /// when the finalizer is slow to start: a rare path, in real runs.
     static func closesBeforeTheScopeReturns(_ sim: SimulationContext) async throws {
         let open = Mutex(true)
         await withScope { scope in
@@ -498,9 +448,7 @@ struct SimulationTests {
     }
 
     @Test func faultPointsFindWhatSchedulingAloneCannot() async throws {
-        // Choosing among runnable jobs never makes the finalizer slow.
         try await simulate(seeds: 0..<200, faults: .none, schedule: .uniform, Self.closesBeforeTheScopeReturns)
-        // Fault points do, and the seed replays it.
         let failure = await #expect(throws: SimulationFailure.self) {
             try await simulate(seeds: 0..<200, Self.closesBeforeTheScopeReturns)
         }

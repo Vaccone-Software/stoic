@@ -5,14 +5,12 @@ import StoicJSON
 import StoicTesting
 import Testing
 
-/// Retrying on what came back, not only on what was thrown.
 @Suite("HTTP retry on a response")
 struct HTTPResponseRetryTests {
     private static let pollAccepted: @Sendable (HTTPResponse) -> RetryDecision? = { response in
         response.status == 202 ? .retry : nil
     }
 
-    // Row: a 2xx response says to ask again.
     @Test(.failureMode("design/19", "a 2xx response says to ask again"))
     func aSuccessThePredicateCallsUnfinishedIsAskedAgainAfterItsRetryAfter() async throws {
         try await withRig(.testing(retryOnResponse: Self.pollAccepted)) { (rig) async throws in
@@ -116,7 +114,6 @@ struct HTTPResponseRetryTests {
             #expect(response.status == 201, "delivered, not turned into an error that cannot be retried")
             #expect(rig.transport.requestCount == 1)
 
-            // With a key it can be asked again.
             rig.transport.on(.post("/keyed", json: [:]), respond: [.status(201), .status(201)])
             let keyed = rig.start(.post("/keyed", json: [:]), key: .random())
             await rig.waitForBackoff(1)
