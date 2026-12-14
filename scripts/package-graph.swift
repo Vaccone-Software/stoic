@@ -3,6 +3,7 @@ import Foundation
 let layering: [String: Set<String>] = [
     "Stoic": [],
     "StoicJSON": [],
+    "StoicFuzzy": [],
     "StoicSchema": ["StoicJSON"],
     "StoicSchemaTesting": ["StoicSchema", "StoicJSON"],
     "StoicTesting": ["Stoic"],

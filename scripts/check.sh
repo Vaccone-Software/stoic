@@ -206,7 +206,7 @@ swift build --traits Crypto --target StoicSealed --sdk "$ios_sdk" --triple arm64
 swift build --traits Crypto --target StoicSealedKeychain --sdk "$ios_sdk" --triple arm64-apple-ios27.0 --build-path .build/ios-sealed
 swift build --traits Crypto --target StoicDownloads --sdk "$ios_sdk" --triple arm64-apple-ios27.0 --build-path .build/ios-sealed
 swift build --traits Attestation --target StoicAttestation --sdk "$ios_sdk" --triple arm64-apple-ios27.0 --build-path .build/ios-sealed
-for scheme in Stoic StoicTesting StoicJSON StoicSchema StoicSchemaTesting StoicFoundation StoicStore StoicSettings StoicHTTP StoicTime StoicLive StoicApple StoicUIKit StoicAppKit StoicObservability StoicXPC StoicProcess StoicAttestedHTTP; do
+for scheme in Stoic StoicTesting StoicJSON StoicFuzzy StoicSchema StoicSchemaTesting StoicFoundation StoicStore StoicSettings StoicHTTP StoicTime StoicLive StoicApple StoicUIKit StoicAppKit StoicObservability StoicXPC StoicProcess StoicAttestedHTTP; do
     xcodebuild -quiet -scheme "$scheme" -destination 'generic/platform=iOS' \
         -derivedDataPath .build/ios build
 done
@@ -217,7 +217,7 @@ step "documentation: DocC builds with no warnings, in every library (broken link
 # code, not as a ``link``: DocC resolves a link only inside the module it is
 # building. StoicUIKit builds for iOS, where its code compiles.
 docs=$(mktemp)
-for scheme in Stoic StoicTesting StoicJSON StoicSchema StoicSchemaTesting StoicFoundation StoicStore StoicSettings \
+for scheme in Stoic StoicTesting StoicJSON StoicFuzzy StoicSchema StoicSchemaTesting StoicFoundation StoicStore StoicSettings \
     StoicHTTP StoicTime StoicLive StoicObservability StoicApple StoicAppKit StoicUIKit StoicXPC StoicProcess StoicAttestedHTTP; do
     destination='platform=macOS'
     if [ "$scheme" = StoicUIKit ]; then destination='generic/platform=iOS'; fi

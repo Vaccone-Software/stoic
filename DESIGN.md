@@ -145,6 +145,7 @@ fetches no other package at all.
                       Supervisor · Claimed · Verified · permissions · Report ·
                       Presentable · Instrumentation
    StoicJSON ········ strict JSON, the trust boundary (stdlib only)
+   StoicFuzzy ······· lists filtered and ranked by what a person types (stdlib only)
      StoicSchema ···· one declaration per type        ← StoicJSON
        StoicTime ···· dates, times, zones and their rules ← Stoic, StoicSchema
    StoicLive ········ values a screen shows, actions a person triggers ← Stoic
@@ -174,6 +175,7 @@ fetches no other package at all.
 | `Stoic`              | Every runtime primitive, `Moment` with the ambient wall clock, lifecycles read at rest and live, reconcilers, provenance (`Claimed`, `Verified`, minters, permissions), and errors presented to a person (`Presentable`, `SupportReference`) | stdlib, `Synchronization`, `os`, the C library's real-time clock |
 | `StoicTesting`       | Virtual clock, seeded randomness, fault injection, model tests, simulation, an in-memory lifecycle store, a simulated side for reconcilers | `Stoic`, Swift Testing             |
 | `StoicJSON`          | Strict JSON: duplicate keys, exact numbers, positions                          | stdlib                             |
+| `StoicFuzzy`         | Fuzzy matching for lists a person types into: one defined order, the app's order kept wherever the match does not decide, highlights in the original text | stdlib |
 | `StoicSchema`        | Decode, encode, validate, JSON Schema, migrations, generators, compatibility with what released builds wrote and read | `StoicJSON`                        |
 | `StoicTime`          | Plain dates and times, zoned date-times kept as local time + zone, periods, zone rules (system or scripted), zoned values kept right by a reconciler | `Stoic`, `StoicSchema`; Foundation for the system's zone rules |
 | `StoicLive`          | `Live` (what a screen shows: phases, loads and streams, refresh, values joined by key, permission checks) and `Action` (what a person triggers: guarded, one key per intent, a failure that must be read) | `Stoic`                            |
@@ -196,7 +198,7 @@ fetches no other package at all.
 **Where a line is drawn.** A library is split off when it brings a
 dependency the layer below refuses (Foundation, an Apple framework,
 swift-syntax, another package) or a domain of its own (JSON and schemas,
-persistence, HTTP). The kernel is never subdivided: its parts are one
+persistence, HTTP, text matching). The kernel is never subdivided: its parts are one
 system — deadlines bound retries, budgets are ambient, scopes own the tasks
 concurrency starts, policies read all three — and splitting it would only
 move those dependencies behind `package` access while an app imported more
@@ -398,6 +400,7 @@ incident review is the wrong default.
 | 31  | [Live values, actions and presentable errors](design/31-live.md) | `isLoading` booleans, `data ?? []`, a button that fires twice, `error.localizedDescription` shown to a person | Built: `Presentable`, `Presentation`, `SupportReference` (kernel), `String(localized:)` (`StoicFoundation`), `Live` and `Action` (`StoicLive`), `stoic.error-text-shown` |
 | 32  | [Schema compatibility](design/32-schema-compatibility.md) | a comment that old clients still send a field, a settings key tidied away that a released build still writes | Built: `CompatibilityCheck` and `JSONSchemaValidator.violations` (`StoicSchema`), `expectCompatibility` (`StoicSchemaTesting`), `SettingsStore.read`; fixtures of Stoic's own formats from 0.7.0 |
 | 35  | [Blocking bridges](design/35-blocking.md) | `DispatchSemaphore` plus a task plus a mutex, waiting for ever on a starved pool; `usleep` loops against `Date()` | Built: `runBlocking`, `pollUntil`, `BlockingClock` (kernel), `TestBlockingClock`, `stoic.blocking-in-async`, `blocking.in_task` |
+| 36  | [Fuzzy matching](design/36-fuzzy.md) | a greedy letters-in-order filter in each list, no ranking; a typo with two letters swapped finds nothing; accents and case compared by hand; the bold letters not the ones that matched | Built: `FuzzyIndex` (`StoicFuzzy`) |
 
 **The plan from here.** Every domain above is built; what follows is
 ordered by how much hand-written fragility each removes from a typical

@@ -39,6 +39,7 @@ Short on purpose: each rule is one you can check.
 | `isLoading` booleans, `data ?? []`, a button that fires without a guard | `Live` and `Action` |
 | `error.localizedDescription` or "unexpected error" shown to a person | `Presentable` |
 | a comment that old clients still send a field | `expectCompatibility` |
+| a letters-in-order filter, or a score plus a usage boost, over a list a person types into | `FuzzyIndex(items) { [$0.name] }.search(query)` (`StoicFuzzy`): the app's order is the preference (design/36) |
 
 ### Rules
 
