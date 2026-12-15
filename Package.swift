@@ -124,7 +124,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-syntax", from: "604.0.0"),
-        .package(url: "https://github.com/apple/swift-crypto", "3.0.0"..<"6.0.0"),
+        .package(url: "https://github.com/apple/swift-crypto", "4.5.1"..<"6.0.0"),
         .package(url: "https://github.com/apple/swift-certificates", from: "1.21.0"),
         .package(url: "https://github.com/apple/swift-asn1", from: "1.1.0"),
         .package(url: "https://github.com/apple/swift-log", from: "1.16.0"),
