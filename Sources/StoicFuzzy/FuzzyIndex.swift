@@ -53,7 +53,11 @@ public struct FuzzyIndex<Item> {
         guard limit > 0 else { return FuzzyResults(query: query, matches: []) }
         guard let terms = Term.parse(query, in: storage) else { return FuzzyResults(query: query, matches: []) }
         if terms.isEmpty {
-            let matches = items.prefix(limit).enumerated().map { FuzzyMatch(item: $1, offset: $0, ranges: [:]) }
+            var matches: [FuzzyMatch<Item>] = []
+            matches.reserveCapacity(min(limit, items.count))
+            for offset in 0..<min(limit, items.count) {
+                matches.append(FuzzyMatch(item: items[offset], offset: offset, ranges: [:]))
+            }
             return FuzzyResults(query: query, matches: matches)
         }
         var search = Search(storage: storage, terms: terms, limit: limit)
