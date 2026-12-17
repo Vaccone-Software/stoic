@@ -21,7 +21,7 @@ is evidence, not only code.
   `@Test(.failureMode("design/NN", "row"))`.
 - **A regression test that fails without the fix**, for a bug fix.
 - **Concurrency stress:** new or changed concurrency tests pass
-  `swift test --filter <Suite> --maximum-repetitions 200 --repeat-until fail`.
+  `swift test --filter <Suite> --maximum-repetitions 300 --repeat-until fail`.
 - **Events are API:** a new event goes in `EventCatalog`; never rename one.
 - **`./scripts/check.sh` passes:** build with warnings as errors, every test
   suite, the lint rules and Stoic's own lint, the iOS build, and DocC with no
