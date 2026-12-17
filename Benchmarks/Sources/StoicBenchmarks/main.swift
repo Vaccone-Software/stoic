@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Stoic
+import StoicFuzzy
 import Synchronization
 
 let allocationCount = Atomic<Int>(0)
@@ -24,41 +25,30 @@ struct Measurement {
     let mean: Double
 }
 
-let histogramBuckets = 256
-
 let collected = Mutex<[Measurement]>([])
 
 func measure(_ name: String, iterations: Int = 200_000, _ body: () async throws -> Void) async rethrows {
     let clock = ContinuousClock()
-    let histogram = UnsafeMutablePointer<Int>.allocate(capacity: histogramBuckets)
-    histogram.initialize(repeating: 0, count: histogramBuckets)
-    defer { histogram.deallocate() }
+    var counts = UnsafeMutableBufferPointer<Int>.allocate(capacity: iterations)
+    counts.initialize(repeating: 0)
+    defer { counts.deallocate() }
     var best = Duration.seconds(3600)
     var fewest = Double.infinity
     var least = Int.max
     for _ in 0..<3 {
-        histogram.update(repeating: 0, count: histogramBuckets)
         var total = 0
         let start = clock.now
-        for _ in 0..<iterations {
+        for call in 0..<iterations {
             let before = allocationCount.load(ordering: .relaxed)
             try await body()
             let allocated = allocationCount.load(ordering: .relaxed) - before
-            histogram[min(allocated, histogramBuckets - 1)] += 1
+            counts[call] = allocated
             total += allocated
         }
         best = min(best, start.duration(to: clock.now))
         fewest = min(fewest, Double(total) / Double(iterations))
-        var cumulative = 0
-        var median = histogramBuckets - 1
-        for count in 0..<histogramBuckets {
-            cumulative += histogram[count]
-            if cumulative * 2 >= iterations {
-                median = count
-                break
-            }
-        }
-        least = min(least, median)
+        counts.sort()
+        least = min(least, counts[(iterations - 1) / 2])
     }
     let nanoseconds = Double(best.components.seconds) * 1e9 + Double(best.components.attoseconds) / 1e9
     let measurement = Measurement(
@@ -67,6 +57,25 @@ func measure(_ name: String, iterations: Int = 200_000, _ body: () async throws 
 }
 
 struct Failure: Error {}
+
+struct Project {
+    let name: String
+    let folder: String
+
+    static let words = [
+        "atlas", "beacon", "cedar", "delta", "ember", "falcon", "garnet", "harbor", "indigo", "juniper",
+        "kestrel", "lantern", "meadow", "nimbus", "orchid", "pylon", "quartz", "raven", "summit", "tundra",
+        "umber", "vertex", "willow", "yonder", "zephyr",
+    ]
+
+    static let corpus: [Project] = (0..<1_000).map { offset in
+        if offset == 900 { return Project(name: "Lodestar", folder: "~/Developer/lodestar") }
+        let first = words[offset % words.count]
+        let second = words[(offset / words.count) % words.count]
+        let parent = words[(offset * 7) % words.count]
+        return Project(name: "\(first) \(second)", folder: "~/Developer/\(parent)/\(first)-\(second)-\(offset)")
+    }
+}
 
 installAllocationCounter()
 
@@ -119,6 +128,24 @@ try await withAmbient({ $0.instrumentation = NoInstrumentation() }) {
 
     try await measure("withTimeout, completes at once", iterations: 20_000) {
         try await withTimeout(.seconds(10)) { () throws(Failure) in }
+    }
+
+    let projects = Project.corpus
+    await measure("FuzzyIndex.init (1,000 items, 2 fields)", iterations: 300) {
+        _ = FuzzyIndex(projects) { [$0.name, $0.folder] }
+    }
+
+    let index = FuzzyIndex(projects) { [$0.name, $0.folder] }
+    await measure("FuzzyIndex.search (empty query, 1,000 items)", iterations: 3_000) {
+        _ = index.search("")
+    }
+
+    let keystrokes = (1..."lodestar".count).map { String("lodestar".prefix($0)) }
+    await measure("FuzzyIndex.search (typing lodestar, 8 searches)", iterations: 100) {
+        for query in keystrokes { _ = index.search(query) }
+    }
+    await measure("FuzzyIndex.search (typing lodestar, 8 searches, limit 20)", iterations: 100) {
+        for query in keystrokes { _ = index.search(query, limit: 20) }
     }
 }
 
