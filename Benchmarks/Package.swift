@@ -10,7 +10,7 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "StoicBenchmarks",
-            dependencies: [.product(name: "Stoic", package: stoic)],
+            dependencies: [.product(name: "Stoic", package: stoic), .product(name: "StoicFuzzy", package: stoic)],
             swiftSettings: [.treatAllWarnings(as: .error), .enableUpcomingFeature("NonisolatedNonsendingByDefault")]
         ),
     ]
