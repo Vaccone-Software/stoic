@@ -32,6 +32,18 @@ esac
 # A path dependency's identity is its directory's name, not the manifest's.
 identity="$(basename "$root")"
 
+# Each app resolves against the versions this package resolved, not whatever
+# was released today: Stoic's Package.resolved, when it has one, is copied in
+# first. SwiftPM keeps the pins the app uses and drops the rest (deleting the
+# file when no remote package is left), so the checks below still see only
+# what the app itself fetched.
+resolve() {
+    if [ -f "$root/Package.resolved" ]; then
+        cp "$root/Package.resolved" Package.resolved
+    fi
+    swift package resolve
+}
+
 work="$(mktemp -d "${TMPDIR:-/tmp}/stoic-adoption.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/Sources/App"
@@ -60,7 +72,7 @@ EOF
 printf '%s\n' "$imports" > "$work/Sources/App/main.swift"
 
 cd "$work"
-swift package resolve
+resolve
 # A path dependency is never pinned, so any pin is a remote package that
 # adopting Stoic fetched.
 if [ -f Package.resolved ] && grep -q '"identity"' Package.resolved; then
@@ -152,7 +164,7 @@ EOF
 esac
 
 cd "$crypto"
-swift package resolve
+resolve
 if [ ! -f Package.resolved ] || ! grep -q '"identity" : "swift-crypto"' Package.resolved; then
     echo "error: adopting StoicSealed with the Crypto trait did not resolve swift-crypto" >&2
     exit 1
@@ -207,7 +219,7 @@ print("adopted StoicAttestation with the Attestation trait: a challenge issued a
 EOF
 
 cd "$attestation"
-swift package resolve
+resolve
 for package in swift-crypto swift-asn1 swift-certificates; do
     if [ ! -f Package.resolved ] || ! grep -q "\"identity\" : \"$package\"" Package.resolved; then
         echo "error: adopting StoicAttestation with the Attestation trait did not resolve $package" >&2
