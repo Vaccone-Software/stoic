@@ -110,6 +110,29 @@ struct BackgroundJobTests {
         if case .failure = report.work { Issue.record("the work returned, so its result is success") }
     }
 
+    @Test(.failureMode("design/21", "the work ends as the system expires the task"))
+    func theExpiryIsRecordedBeforeTheWorkHearsOfIt() async {
+        let scheduler = FakeBackgroundScheduler()
+        let task = FakeBackgroundTask(identifier: Self.id)
+        let started = Gate()
+        let completionsWhenCancelled = SendableBox<[Bool]?>(nil)
+        let job = Self.job(scheduler) {
+            await withTaskCancellationHandler {
+                started.open()
+                do { try await Task.sleep(for: .seconds(3600)) } catch {}
+            } onCancel: {
+                completionsWhenCancelled.mutate { $0 = task.completions }
+            }
+        }
+        let run = Task { await job.run(task) }
+        await started.wait()
+        task.expire()
+        let report = await run.value
+        #expect(completionsWhenCancelled.value == [false])
+        #expect(report.expired && !report.reportedSuccess)
+        #expect(task.completions == [false])
+    }
+
     @Test func anExpiryThatFollowsTheCompletionIsRecordedAndCompletesNothingAgain() async {
         let scheduler = FakeBackgroundScheduler()
         let task = ExpiringOnCompletion()
