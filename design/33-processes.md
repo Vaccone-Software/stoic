@@ -165,7 +165,9 @@ A descriptor is never closed while a read or write is using it.
 
 **Exit.** A process source reports the exit; `waitpid(WNOHANG)` reaps it
 (and is tried once after the source is armed, for a child that ended
-first). The input is closed before anyone waiting for the exit is told.
+first). The kernel can report the exit a moment before the child can be
+reaped; the reap is then tried again at each `SIGCHLD` until it succeeds,
+and a poll every 2 s on the ambient clock remains the backstop. The input is closed before anyone waiting for the exit is told.
 
 **Input.** `send` is synchronous: it appends to a queue (refusing past
 `inputCapacity`) and starts the one writer if none runs. Sends are written in

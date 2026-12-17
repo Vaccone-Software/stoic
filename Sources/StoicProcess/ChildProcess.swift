@@ -217,6 +217,7 @@ final class Core: Sendable {
     private struct State {
         var exit: ProcessExit?
         var source: (any DispatchSourceProcess)?
+        var awaitingReap: (any DispatchSourceSignal)?
         var waiters: [(id: Int, waiter: CheckedContinuation<ProcessExit?, Never>)] = []
         var nextWaiter = 0
         var stopping: Task<ProcessExit?, Never>?
@@ -240,7 +241,7 @@ final class Core: Sendable {
     func watchExit() {
         let source = DispatchSource.makeProcessSource(identifier: identity.pid, eventMask: .exit, queue: ChildProcess.queue)
         state.withLock { $0.source = source }
-        source.setEventHandler { [self] in reap() }
+        source.setEventHandler { [self] in reapReportedExit() }
         source.setRegistrationHandler { [self] in resume() }
         source.activate()
         let recorder = recorder
@@ -265,8 +266,23 @@ final class Core: Sendable {
         reap()
     }
 
+    private func reapReportedExit() {
+        reap()
+        guard exit == nil else { return }
+        let childSignal = DispatchSource.makeSignalSource(signal: SIGCHLD, queue: ChildProcess.queue)
+        let armed = state.withLock { state -> Bool in
+            guard state.exit == nil, state.awaitingReap == nil else { return false }
+            state.awaitingReap = childSignal
+            return true
+        }
+        guard armed else { return }
+        childSignal.setEventHandler { [self] in reap() }
+        childSignal.setRegistrationHandler { [self] in reap() }
+        childSignal.activate()
+    }
+
     private func reap() {
-        typealias Reaped = (ended: ProcessExit, source: (any DispatchSourceProcess)?, waiters: [CheckedContinuation<ProcessExit?, Never>])
+        typealias Reaped = (ended: ProcessExit, sources: [any DispatchSourceProtocol], waiters: [CheckedContinuation<ProcessExit?, Never>])
         let reaped = reaping.withLock { _ -> Reaped? in
             guard exit == nil else { return nil }
             var status: Int32 = 0
@@ -283,13 +299,14 @@ final class Core: Sendable {
                 state.exit = ended
                 defer {
                     state.source = nil
+                    state.awaitingReap = nil
                     state.waiters = []
                 }
-                return (ended, state.source, state.waiters.map(\.waiter))
+                return (ended, [state.source, state.awaitingReap].compactMap(\.self), state.waiters.map(\.waiter))
             }
         }
-        guard let (ended, source, waiters) = reaped else { return }
-        source?.cancel()
+        guard let (ended, sources, waiters) = reaped else { return }
+        for source in sources { source.cancel() }
         if lifetime == .owned { options.ledger?.forget(identity, recorder: recorder) }
         recorder.record(Event("process.exited", level: ended.succeeded ? .debug : .info, label: label, fields: [
             .init("pid", .int(Int(identity.pid))),
