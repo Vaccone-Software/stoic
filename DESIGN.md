@@ -147,6 +147,7 @@ fetches no other package at all.
    StoicJSON ········ strict JSON, the trust boundary (stdlib only)
    StoicFuzzy ······· lists filtered and ranked by what a person types (stdlib only)
      StoicSchema ···· one declaration per type        ← StoicJSON
+       StoicSchemaTesting · schema checks for Swift Testing ← StoicSchema, StoicJSON
        StoicTime ···· dates, times, zones and their rules ← Stoic, StoicSchema
    StoicLive ········ values a screen shows, actions a person triggers ← Stoic
    StoicTesting ····· clocks, seeds, faults, simulation ← Stoic
@@ -178,6 +179,7 @@ fetches no other package at all.
 | `StoicJSON`          | Strict JSON: duplicate keys, exact numbers, positions                          | stdlib                             |
 | `StoicFuzzy`         | Fuzzy matching for lists a person types into: one defined order, the app's order kept wherever the match does not decide, highlights in the original text | stdlib |
 | `StoicSchema`        | Decode, encode, validate, JSON Schema, migrations, generators, compatibility with what released builds wrote and read | `StoicJSON`                        |
+| `StoicSchemaTesting` | `expectSchemaSuite` and `expectCompatibility`, the Swift Testing glue; fixtures kept per release | `StoicSchema`, `StoicJSON`, Swift Testing |
 | `StoicTime`          | Plain dates and times, zoned date-times kept as local time + zone, periods, zone rules (system or scripted), zoned values kept right by a reconciler | `Stoic`, `StoicSchema`; Foundation for the system's zone rules |
 | `StoicLive`          | `Live` (what a screen shows: phases, loads and streams, refresh, values joined by key, permission checks) and `Action` (what a person triggers: guarded, one key per intent, a failure that must be read) | `Stoic`                            |
 | `StoicFoundation`    | `URLError`, `POSIXError`, `CocoaError` classified for retry; presentations in the app's localized strings | `Stoic`, Foundation                |

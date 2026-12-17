@@ -92,9 +92,10 @@ Sendable`, `nonisolated(unsafe)`, `try!`, `@preconcurrency`. With the
 ## Working on Stoic
 
 - **Check everything:** `scripts/check.sh` (the package graph, build, tests,
-  Thread and Address Sanitizer, lint tests, self-lint, the examples' lint with
-  no baseline, the public API check, the allocation gate, macros, adoption
-  from outside, iOS, docs; `--stress` adds 100 repetitions of every suite),
+  Thread and Address Sanitizer, compile-fail, lint tests, self-lint, the
+  examples' lint with no baseline, the public API check, the allocation gate,
+  macros, the Crypto and Attestation suites, adoption from outside, iOS, docs,
+  XPC through launchd; `--stress` adds 100 repetitions of every suite),
   and `scripts/linux.sh --docker` for Linux. Warnings are errors.
 - **The package graph:** a new dependency between Stoic's libraries must be
   allowed in `scripts/package-graph.swift`'s layering, in the same change;
