@@ -95,7 +95,7 @@ final class EndToEnd: Sendable {
     let attester: AppAttester
     let client: HTTPClient
 
-    init() async throws {
+    init(schedule: BoundedSchedule = HTTPPolicy.standardSchedule) async throws {
         let device = try AppAttestStandIn(app: try AppID("A1B2C3D4E5.app.kindora"), at: TestClock.wallClockStart)
         self.device = device
         let gate = AppAttestGate(
@@ -108,7 +108,7 @@ final class EndToEnd: Sendable {
                 account: "volunteer-7", secrets: InMemorySecretStore(), server: .http(HTTPClient(base: api, transport: transport, label: "app-attest")),
                 service: StandInService(device: device), policy: .standard, platform: phone)
             let client = HTTPClient(
-                base: api, policy: HTTPPolicy(queueLimitPerHost: 128), transport: transport,
+                base: api, policy: HTTPPolicy(schedule: schedule, queueLimitPerHost: 128), transport: transport,
                 authenticator: AppAttestAuthenticator(attester, ifUnsupported: .fail))
             return (attester, client)
         }
@@ -121,7 +121,7 @@ final class EndToEnd: Sendable {
     }
 }
 
-@Suite("App Attest: end to end")
+@Suite("App Attest: end to end", .timeLimit(.minutes(1)))
 struct EndToEndTests {
     @Test func aRequestIsSignedEnrolledVerifiedAndCounted() async throws {
         let app = try await EndToEnd()
@@ -134,11 +134,18 @@ struct EndToEndTests {
     @Test(.failureMode("design/29", "many requests arrive while an enrolment is in flight"),
           .failureMode("design/29", "assertions arrive out of order within the window"))
     func aHundredRequestsRaceTheEnrolmentAndEachIsAcceptedOnce() async throws {
-        let app = try await EndToEnd()
-        let requests = (0..<100).map { index in
-            Task { await app.send(.post("/v1/check-ins", json: ["n": .number(JSONNumber(index))]), key: IdempotencyKey(rawValue: "k\(index)")) }
+        let app = try await EndToEnd(schedule: Schedule.immediate.attempts(3))
+        app.transport.failNext(3)
+        let results = await withTaskGroup(of: Result<HTTPResponse, any Error>.self) { group in
+            for index in 0..<100 {
+                group.addTask {
+                    await app.send(.post("/v1/check-ins", json: ["n": .number(JSONNumber(index))]), key: IdempotencyKey(rawValue: "k\(index)"))
+                }
+            }
+            return await group.reduce(into: []) { $0.append($1) }
         }
-        for request in requests { #expect(try await request.value.get().status == 201) }
+        #expect(results.count == 100)
+        for result in results { #expect(try result.get().status == 201) }
         #expect(app.transport.attested.count == 100)
         #expect(await app.ledger.records.count == 1, "one key")
         let counter = try #require(await app.ledger.records.first?.counter)
