@@ -212,6 +212,7 @@ final class Core: Sendable {
     let recorder: Recorder
     private let started: AnyClock.Instant
     private let state = Mutex(State())
+    private let reaping = Mutex(())
 
     private struct State {
         var exit: ProcessExit?
@@ -265,25 +266,29 @@ final class Core: Sendable {
     }
 
     private func reap() {
-        guard exit == nil else { return }
-        var status: Int32 = 0
-        let result = unsafe waitpid(identity.pid, &status, WNOHANG)
-        let ended: ProcessExit
-        if result == identity.pid {
-            ended = ProcessExit(waitStatus: status)
-        } else if result < 0, errno == ECHILD {
-            ended = .vanished
-        } else {
-            return
-        }
-        let (source, waiters) = state.withLock { state -> ((any DispatchSourceProcess)?, [CheckedContinuation<ProcessExit?, Never>]) in
-            state.exit = ended
-            defer {
-                state.source = nil
-                state.waiters = []
+        typealias Reaped = (ended: ProcessExit, source: (any DispatchSourceProcess)?, waiters: [CheckedContinuation<ProcessExit?, Never>])
+        let reaped = reaping.withLock { _ -> Reaped? in
+            guard exit == nil else { return nil }
+            var status: Int32 = 0
+            let result = unsafe waitpid(identity.pid, &status, WNOHANG)
+            let ended: ProcessExit
+            if result == identity.pid {
+                ended = ProcessExit(waitStatus: status)
+            } else if result < 0, errno == ECHILD {
+                ended = .vanished
+            } else {
+                return nil
             }
-            return (state.source, state.waiters.map(\.waiter))
+            return state.withLock { state -> Reaped in
+                state.exit = ended
+                defer {
+                    state.source = nil
+                    state.waiters = []
+                }
+                return (ended, state.source, state.waiters.map(\.waiter))
+            }
         }
+        guard let (ended, source, waiters) = reaped else { return }
         source?.cancel()
         if lifetime == .owned { options.ledger?.forget(identity, recorder: recorder) }
         recorder.record(Event("process.exited", level: ended.succeeded ? .debug : .info, label: label, fields: [
@@ -353,9 +358,9 @@ final class Core: Sendable {
 
     private func stopTask(grace: Duration) -> Task<ProcessExit?, Never> {
         if let stopping = state.withLock({ $0.stopping }) { return stopping }
-        let strays = ChildProcess.queue.sync { [self] in
+        let strays = reaping.withLock { _ in
             let strays = exit == nil ? ProcessTable.descendants(of: identity.pid) : []
-            signalGroupOnQueue(SIGTERM)
+            signalGroupHoldingReap(SIGTERM)
             return strays
         }
         for stray in strays { stray.signal(SIGTERM) }
@@ -381,7 +386,7 @@ final class Core: Sendable {
                 .init("leader_ended", .bool(ended != nil)),
                 .init("survivors", .int(left.count)),
             ]))
-            await onQueue { [self] in signalGroupOnQueue(SIGKILL) }
+            signalGroup(SIGKILL)
             for stray in left { stray.signal(SIGKILL) }
         }
         if ended == nil { ended = await exit(within: options.killWait) }
@@ -400,11 +405,10 @@ final class Core: Sendable {
     }
 
     func signalGroup(_ signal: Int32) {
-        ChildProcess.queue.sync { signalGroupOnQueue(signal) }
+        reaping.withLock { _ in signalGroupHoldingReap(signal) }
     }
 
-    private func signalGroupOnQueue(_ signal: Int32) {
-        dispatchPrecondition(condition: .onQueue(ChildProcess.queue))
+    private func signalGroupHoldingReap(_ signal: Int32) {
         guard lifetime == .owned else {
             if exit == nil { _ = kill(identity.pid, signal) }
             return

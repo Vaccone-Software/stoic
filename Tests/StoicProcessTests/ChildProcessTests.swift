@@ -28,6 +28,17 @@ struct ChildProcessTests {
         return await lines.next()
     }
 
+    func runReportingItsPid(timeout: Duration) -> (running: Task<ProcessResult, any Error>, pid: SendableBox<Int32?>) {
+        let pid = SendableBox<Int32?>(nil)
+        let running = Task {
+            try await ChildProcess.run(shell("echo $$; exec /bin/sleep 30"), timeout: timeout) { chunk in
+                let line = String(decoding: chunk, as: UTF8.self).split(separator: "\n").first.map(String.init)
+                pid.mutate { found in found = found ?? line.flatMap { Int32($0) } }
+            }
+        }
+        return (running, pid)
+    }
+
     @Test(.stoic(seed: 1), .failureMode("design/33", "the program cannot be started"))
     func aMissingProgramThrows() throws {
         #expect(throws: ProcessError.couldNotStart(executable: "/no/such/program", errno: ENOENT)) {
@@ -266,6 +277,56 @@ struct ChildProcessTests {
         running.cancel()
         await #expect(throws: CancellationError.self) { try await running.value }
         #expect(await eventually { !child.isAlive })
+    }
+
+    @Test(.stoic(seed: 23), .failureMode("design/33", "a run's deadline passes as the child's exit is reported"))
+    func aDeadlineStopsTheChildWhileItsExitIsBeingReported() async throws {
+        let clock = TestClock()
+        try await withTestAmbient(clock: clock) {
+            let (running, pid) = runReportingItsPid(timeout: .seconds(60))
+            #expect(await eventually { pid.value != nil })
+            let child = try #require(pid.value.flatMap(ProcessIdentity.of))
+            await clock.waitForSleepers(count: 2)
+            let held = await HeldQueue(ChildProcess.queue)
+            await clock.advance(by: .seconds(60))
+            #expect(await eventually(within: .seconds(5)) { !child.isAlive })
+            #expect(held.release(), "the deadline's stop waited for the queue that reports the exit")
+            let result = try await running.value
+            #expect(result.timedOut)
+            #expect(result.exit == .signalled(SIGTERM))
+        }
+    }
+
+    @Test(.stoic(seed: 24))
+    func aCancelledRunStopsTheChildWhileItsExitIsBeingReported() async throws {
+        let (running, pid) = runReportingItsPid(timeout: .seconds(30))
+        #expect(await eventually { pid.value != nil })
+        let child = try #require(pid.value.flatMap(ProcessIdentity.of))
+        let held = await HeldQueue(ChildProcess.queue)
+        let cancelled = onAnotherThread { running.cancel() }
+        #expect(await eventually(within: .seconds(5)) { cancelled.value && !child.isAlive })
+        #expect(held.release(), "the cancellation handler waited for the queue that reports the exit")
+        await #expect(throws: CancellationError.self) { try await running.value }
+    }
+
+    @Test(.stoic(seed: 25))
+    func terminateAndSignalNeverWaitForTheExitToBeReported() async throws {
+        let terminated = try ChildProcess.start(shell("echo ready; exec /bin/sleep 30"))
+        let signalled = try ChildProcess.start(shell("echo ready; exec /bin/sleep 30"))
+        #expect(await firstLine(of: terminated) == "ready")
+        #expect(await firstLine(of: signalled) == "ready")
+        let children = try [terminated, signalled].map { try #require(ProcessIdentity.of($0.pid)) }
+        let held = await HeldQueue(ChildProcess.queue)
+        let returned = [
+            onAnotherThread { terminated.terminate(grace: .seconds(2)) },
+            onAnotherThread { signalled.signal(SIGTERM) },
+        ]
+        #expect(await eventually(within: .seconds(5)) {
+            returned.allSatisfy(\.value) && children.allSatisfy { !$0.isAlive }
+        })
+        #expect(held.release(), "terminate or signal waited for the queue that reports the exit")
+        #expect(await terminated.stop() == .signalled(SIGTERM))
+        #expect(try await signalled.waitForExit() == .signalled(SIGTERM))
     }
 
     @Test(.stoic(seed: 21))
