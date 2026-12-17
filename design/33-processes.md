@@ -150,8 +150,11 @@ never a signal to the app. A start that fails closes everything it opened.
 **Identity.** A child is known by its pid and the start time the kernel
 keeps for it to the microsecond. Every signal to anything but an unreaped
 child is sent only after checking that the pid still names a process with
-that start time. Reaping and signalling run on one serial queue, so a signal
-by pid is never sent after the reap that frees the pid.
+that start time. Reaping and signalling share one lock, so a signal by pid
+is never sent after the reap that frees the pid. The lock is held only for
+`waitpid`, the descendant walk and the signals, never while a waiter is
+resumed and never by anything that waits for the queue that reports the
+exit.
 
 **Output.** A read happens when the reader asks: a kqueue readiness source
 is resumed while someone waits and suspended as soon as it fires. A chunk is
@@ -162,7 +165,9 @@ A descriptor is never closed while a read or write is using it.
 
 **Exit.** A process source reports the exit; `waitpid(WNOHANG)` reaps it
 (and is tried once after the source is armed, for a child that ended
-first). The input is closed before anyone waiting for the exit is told.
+first). The kernel can report the exit a moment before the child can be
+reaped; the reap is then tried again at each `SIGCHLD` until it succeeds,
+and a poll every 2 s on the ambient clock remains the backstop. The input is closed before anyone waiting for the exit is told.
 
 **Input.** `send` is synchronous: it appends to a queue (refusing past
 `inputCapacity`) and starts the one writer if none runs. Sends are written in
@@ -176,6 +181,13 @@ that started after it did, when the group is still the one it led) and to
 those descendants. It waits for the child, and for the group, up to the
 grace; whatever is left gets `SIGKILL`, and the child is waited for up to
 `killWait`.
+
+Beginning a stop (`terminate`, a released handle, a run's deadline or
+cancellation) and `signal` send their signals on the caller's thread and
+never wait for the process queue. A cancellation handler runs while the
+runtime holds the cancelled task's lock, and the queue takes that lock to
+resume the task's wait for the exit: a handler that waited for the queue
+while the queue resumed that wait would deadlock both.
 
 **Ledger.** An owned child started with a ledger is written to
 `<directory>/<own pid>-<own start>.ledger` and crossed out when reaped (the
@@ -206,6 +218,7 @@ identity rules above), and deletes the file.
 | the handle is released while the child runs                     | The child and its group are stopped; `process.abandoned`                                         |
 | a run passes its deadline                                       | The child is stopped; the result says `timedOut`, with the output written until then             |
 | a run's caller is cancelled                                     | The child is stopped; `CancellationError`                                                        |
+| a run's deadline passes as the child's exit is reported         | `SIGTERM` is sent at once, without waiting for the queue that reports the exit                   |
 | this program crashed while its children ran                     | `reapOrphans` at the next launch stops them and their groups; `process.orphans_reaped`           |
 | another copy of this program is running                         | Its ledger is left alone while it runs                                                           |
 | a recorded pid belongs to another process now                   | Not signalled: its start time does not match                                                     |

@@ -76,8 +76,10 @@ start. The run then:
    (design/01), so cleanup can tell the system took the time from a budget
    running out;
 3. completes the task exactly once. Expiry completes it at once with
-   `success: false`, without waiting for the work to unwind; otherwise the
-   work's end does, `true` if it returned.
+   `success: false`, without waiting for the work to unwind, and before it
+   cancels the work: work that ends as it hears of the expiry finds the task
+   already completed, so its report says `expired` and never a success.
+   Otherwise the work's end completes it, `true` if it returned.
 
 **Secrets.** `SecretStore` is `get`, `set`, `delete` by string key over
 `Data`, with typed throws of `SecretStoreError`. An absent key is `nil`,
@@ -131,6 +133,7 @@ an error. design/24 builds its key custody on exactly this.
 | the work throws                                                 | Task completed once with `success: false`; the error is in the report                     |
 | the system expires the task                                     | Work cancelled with cause `.systemExpiring`; task completed at once, once, `false`        |
 | the work ends after the system expired the task                 | No second completion                                                                      |
+| the work ends as the system expires the task                    | Expiry is recorded and the task completed `false` before the work is cancelled: the report says `expired`, never a success |
 | the system expires the task before the work starts              | The work never runs; task completed once with `success: false`                            |
 | the system expires the task while its work is being started     | The run is admitted before its work starts: an expiry before that refuses it (the work never runs), one after cancels the work with cause `.systemExpiring`; work that returns or throws reports its own outcome, never a `CancellationError` it did not see |
 | the system expires the task before the launch handler returns   | Handler and completion guard already installed; task completed once with `success: false`; the work never runs |

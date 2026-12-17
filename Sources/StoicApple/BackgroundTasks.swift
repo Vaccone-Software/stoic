@@ -233,8 +233,8 @@ public final class BackgroundJob: Sendable {
         let expiring = ExpiringWork()
         let completion = Completion(task)
         task.setExpirationHandler {
-            expiring.expire()
             completion.complete(success: false, expired: true)
+            expiring.expire()
         }
         return ArmedTask(expiring: expiring, completion: completion)
     }
