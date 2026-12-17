@@ -1,6 +1,6 @@
 # Benchmarks
 
-Micro-benchmarks of Stoic's hot paths. Run in release:
+Micro-benchmarks of Stoic's hot paths, and of StoicFuzzy's typing path. Run in release:
 
 ```sh
 cd Benchmarks && swift run -c release                                     # report
@@ -41,11 +41,23 @@ magnitude, not for comparing machines.
 | `StateMachine.send`, history of 64         | ~1.1 µs   | 0           | the default history, full: a ring, so a record replaces the oldest in place |
 | `withScope` with one finalizer             | ~27 µs    | 35          | each finalizer runs in its own task so a hung one can be abandoned |
 | `withTimeout`, completing at once          | ~38 µs    | 20          | a task group with two children: the price of cancelling work without cancelling the caller |
+| `FuzzyIndex.init`, 1,000 items of 2 fields | ~1.4 ms   | 11,068      | what a list that rebuilds its index on every render pays (design/36) |
+| `FuzzyIndex.search`, empty query, 1,000    | ~36 µs    | 1           | every item, in input order, no ranges |
+| `FuzzyIndex.search`, typing `lodestar`     | ~5.7 ms   | 45,210      | eight searches, one per letter, every result returned |
+| … with `limit: 20`                         | ~1.8 ms   | 2,627       | the same eight searches, the first 20 results of each |
 
 **What the numbers say.** Everything that sits on a per-call path costs
 less than about a microsecond. The two structural primitives cost tens of
 microseconds because they create tasks, which is what their guarantees
 require; they belong around I/O, not inside tight loops.
+
+**Typing into a list.** The `FuzzyIndex` rows run on the paths a person
+feels: a list rebuilt on every render builds its index and searches it once
+per keystroke. Their items are a fixed, generated set of 1,000 projects, a
+name and a folder each, in an app-defined type, so the counts hold on any
+machine. The unlimited search allocates about seventeen times what the
+`limit: 20` one does: its cost follows the results it returns, each with
+its highlight ranges, more than the items it looks through.
 
 **Found and fixed by measuring.** Semaphore reentrancy tracking (a
 task-local push per permit) is now debug-only; instrumentation can say a
