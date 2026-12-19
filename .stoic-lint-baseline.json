@@ -70,7 +70,7 @@
     },
     {
       "file" : "Sources/StoicStore/FileLock.swift",
-      "hash" : "c4876d88fe6057ba",
+      "hash" : "b7ab8ccfb75cc395",
       "rule" : "stoic.swallowed-error"
     },
     {
@@ -90,12 +90,12 @@
     },
     {
       "file" : "Sources/StoicStore/Journal.swift",
-      "hash" : "c4876d88fe6057ba",
+      "hash" : "581a5ddc545b468f",
       "rule" : "stoic.swallowed-error"
     },
     {
       "file" : "Sources/StoicStore/LaunchGuard.swift",
-      "hash" : "eb75746f5cdb5a55",
+      "hash" : "fb24550dfde07e04",
       "rule" : "stoic.swallowed-error"
     },
     {

@@ -275,7 +275,7 @@ final class PulledTransfer: Sendable {
     }
 }
 
-// stoic:allow(unchecked-sendable): one writer and one reader, ordered by PulledTransfer's `written` and `read` (see above)
+// stoic:allow(unchecked-sendable): one writer and one reader, never at the same slot: PulledTransfer's atomic `written` and `read` order every access
 @safe
 final class ByteRing: @unchecked Sendable {
     let capacity: Int

@@ -236,7 +236,7 @@ public final class LaunchGuard: Sendable {
                 let clock = Ambient.current.livenessClock
                 try await clock.sleep(until: clock.now.advanced(by: duration), tolerance: nil)
                 try self.markStable()
-            } catch {  // stoic:allow(swallowed-error): unconfirmed is the safe outcome (below)
+            } catch {  // stoic:allow(swallowed-error): cancelled, or the write failed: the launch stays unconfirmed, the safe way to be wrong
             }
         }
     }

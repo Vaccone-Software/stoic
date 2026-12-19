@@ -1,12 +1,5 @@
 #if STOIC_LINT
 
-/// The command line of `stoic-lint`, parsed. Kept out of `main` so it can be
-/// tested without a process.
-///
-///     stoic-lint [--baseline <file>] [--output <stamp>] <path>…
-///     stoic-lint --write-baseline <file> <path>…
-///
-/// Each `<path>` is a Swift file, or a directory searched for `*.swift`.
 public struct Invocation: Equatable, Sendable {
     public enum Mode: Equatable, Sendable {
         case lint
@@ -16,8 +9,6 @@ public struct Invocation: Equatable, Sendable {
 
     public var mode: Mode = .lint
     public var baselinePath: String?
-    /// A file written on success, so a build system can tell the tool ran
-    /// and may skip it until its inputs change.
     public var outputPath: String?
     public var inputs: [String] = []
 

@@ -196,6 +196,9 @@ written in the rule's row below.
 `warning:` is a finding the baseline accepted, which is "an error we agreed
 to postpone", and it is reported so the debt stays visible.
 
+**Rule identifiers are API.** Every baseline and every `stoic:allow` comment in
+an app names them, so a rule is never renamed, only retired.
+
 **Suppression needs a reason.** A `stoic:allow` comment without a reason
 (`// stoic:allow(force-try)`, or an empty one after the colon) suppresses
 nothing and is itself a finding, `stoic.allow-without-reason`, which is not

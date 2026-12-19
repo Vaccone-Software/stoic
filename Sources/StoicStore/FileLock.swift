@@ -60,7 +60,7 @@ public final class FileLock: Sendable {
         if let file = held.withLock({ $0 }) {
             do throws(StoreError) {
                 try fileSystem.close(file)
-            } catch {}  // stoic:allow(swallowed-error): nothing can be reported from a deinit (see above)
+            } catch {}  // stoic:allow(swallowed-error): a deinit cannot report, and the OS drops the lock at exit at the latest
         }
     }
 

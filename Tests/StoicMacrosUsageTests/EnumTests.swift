@@ -5,7 +5,6 @@ import StoicSchema
 import StoicSchemaTesting
 import Testing
 
-/// How fast to go.
 @Schema
 enum Speed: String, Equatable {
     case slow

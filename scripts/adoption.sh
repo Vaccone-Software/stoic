@@ -1,24 +1,4 @@
 #!/bin/sh
-# Adopts Stoic the way an app does: a fresh package, outside this one, that
-# depends on it by path and imports every library product. It proves the
-# products are consumable from outside (nothing they expose needs a module
-# the app cannot import), and that adopting them costs nothing else: with no
-# traits enabled, resolution must fetch no remote package at all, because
-# swift-syntax, swift-log and swift-metrics arrive only with the traits that
-# use them.
-#
-#   scripts/adoption.sh            the libraries for this platform
-#
-# On Linux it adopts the portable libraries only. scripts/check.sh and
-# scripts/linux.sh run it.
-#
-# A second adoption enables the Crypto trait and uses StoicSealed for real
-# (on Apple platforms with StoicSealedKeychain's adapter, built on a secret
-# store, and the line design/24 shows for it, taken from that document so it
-# cannot drift): swift-crypto must resolve, and nothing else may be fetched
-# with it. A third enables the Attestation trait and runs StoicAttestation's
-# gate: swift-crypto, swift-asn1 and swift-certificates must resolve, and
-# nothing else.
 set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -29,14 +9,8 @@ case "$(uname -s)" in
     *) products="$portable" ;;
 esac
 
-# A path dependency's identity is its directory's name, not the manifest's.
 identity="$(basename "$root")"
 
-# Each app resolves against the versions this package resolved, not whatever
-# was released today: Stoic's Package.resolved, when it has one, is copied in
-# first. SwiftPM keeps the pins the app uses and drops the rest (deleting the
-# file when no remote package is left), so the checks below still see only
-# what the app itself fetched.
 resolve() {
     if [ -f "$root/Package.resolved" ]; then
         cp "$root/Package.resolved" Package.resolved
@@ -73,8 +47,6 @@ printf '%s\n' "$imports" > "$work/Sources/App/main.swift"
 
 cd "$work"
 resolve
-# A path dependency is never pinned, so any pin is a remote package that
-# adopting Stoic fetched.
 if [ -f Package.resolved ] && grep -q '"identity"' Package.resolved; then
     echo "error: adopting Stoic without traits fetched remote packages:" >&2
     grep '"identity"' Package.resolved >&2
@@ -84,13 +56,9 @@ if [ -n "$(ls -A .build/checkouts 2>/dev/null)" ]; then
     echo "error: adopting Stoic without traits checked out:" "$(ls .build/checkouts)" >&2
     exit 1
 fi
-# Built and linked, not run: the test-support libraries link Swift Testing,
-# which a plain executable has no runtime path to.
 swift build
 echo "adopted $count Stoic libraries with no traits: nothing fetched, everything built"
 
-# The Crypto trait: StoicSealed is an empty module above (the trait is what
-# brings swift-crypto), so adopt it again with the trait on, build and run it.
 crypto="$(mktemp -d "${TMPDIR:-/tmp}/stoic-adoption-crypto.XXXXXX")"
 trap 'rm -rf "$work" "$crypto"' EXIT
 mkdir -p "$crypto/Sources/App"
@@ -131,10 +99,6 @@ print("adopted StoicSealed with the Crypto trait: sealed, opened and rotated")
 EOF
 case "$(uname -s)" in
     Darwin)
-        # The line design/24 and docs/Adopting.md show for the Keychain, verbatim
-        # from the document, so what they tell an app to write stays true. It
-        # builds a custody over `KeychainSecretStore(service:)`, which touches no
-        # keychain until it is asked for an item, so it is only compiled here.
         line="$(grep -m1 '^let custody = SecretStoreCustody(' "$root/design/24-sealed-storage.md" || true)"
         if [ -z "$line" ]; then
             echo "error: the SecretStoreCustody line was not found in design/24-sealed-storage.md" >&2
@@ -143,14 +107,13 @@ case "$(uname -s)" in
         {
             printf 'import StoicApple\nimport StoicSealed\nimport StoicSealedKeychain\n\n'
             printf '%s\n' "$line"
-            printf '\n/// The documented custody, as the library type it is.\nfunc documentedCustody() -> any KeyCustody { custody }\n'
+            printf '\nfunc documentedCustody() -> any KeyCustody { custody }\n'
         } > "$crypto/Sources/App/Documented.swift"
         cat > "$crypto/Sources/App/Custody.swift" <<'EOF'
 import StoicApple
 import StoicSealed
 import StoicSealedKeychain
 
-/// The adapter over an in-memory secret store: no Keychain is touched.
 func makeCustody() -> any KeyCustody { SecretStoreCustody(InMemorySecretStore()) }
 EOF
         ;;
@@ -178,9 +141,6 @@ fi
 swift run App
 echo "adopted StoicSealed with the Crypto trait: swift-crypto fetched, nothing else"
 
-# The Attestation trait: StoicAttestation is an empty module above, so adopt it
-# again with the trait on: a gate issues a challenge, checks it, and refuses an
-# unsigned request as `missing`.
 attestation="$(mktemp -d "${TMPDIR:-/tmp}/stoic-adoption-attestation.XXXXXX")"
 trap 'rm -rf "$work" "$crypto" "$attestation"' EXIT
 mkdir -p "$attestation/Sources/App"

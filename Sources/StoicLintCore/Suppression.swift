@@ -27,7 +27,6 @@ struct Allow {
         self.column = column
         self.standalone = standalone
         guard let close = afterMarker.firstIndex(of: ")") else {
-            // `stoic:allow(` with no closing parenthesis: no rule, no reason.
             self.rules = []
             self.reason = nil
             return

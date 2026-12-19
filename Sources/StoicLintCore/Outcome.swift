@@ -1,7 +1,5 @@
 #if STOIC_LINT
 
-/// A file to lint: its path and its text. The command line reads the files;
-/// the rules never touch the disk.
 public struct SourceInput: Sendable, Equatable {
     public var path: String
     public var text: String
@@ -12,30 +10,17 @@ public struct SourceInput: Sendable, Equatable {
     }
 }
 
-/// The result of linting a set of files against an optional baseline.
 public struct LintOutcome: Sendable {
-    /// Findings that fail the build.
     public var errors: [Finding]
-    /// Findings the baseline accepts; reported as warnings.
     public var accepted: [Finding]
-    /// Baseline entries that no finding matched: fixed since the baseline
-    /// was written.
     public var stale: [Baseline.Entry]
-    /// Every finding a `stoic:allow` comment suppressed, recorded or not.
     public var suppressed: [Finding] = []
-    /// Recorded suppressions that no longer occur.
     public var staleSuppressions: [Baseline.Entry] = []
     public var fileCount: Int
-    /// Where to attach the stale-entry warning, when a baseline was given.
     public var baselinePath: String?
 
-    /// Non-zero when anything fails the build.
     public var exitCode: Int32 { errors.isEmpty ? 0 : 1 }
 
-    /// The text for the build log: diagnostics sorted by file and position,
-    /// then a summary line. Errors and warnings use the shared
-    /// `path:line:col: severity: message` form, which both Xcode and SwiftPM
-    /// turn into build issues.
     public func report() -> String {
         var diagnostics: [(Finding, Severity)] =
             errors.map { ($0, .error) } + accepted.map { ($0, .warning) }
@@ -57,7 +42,6 @@ public struct LintOutcome: Sendable {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// One line: counts of errors, baselined and stale findings.
     public var summary: String {
         var parts = ["\(errors.count) error(s)"]
         if !accepted.isEmpty || !stale.isEmpty { parts.append("\(accepted.count) baselined") }
@@ -68,9 +52,6 @@ public struct LintOutcome: Sendable {
 }
 
 extension Linter {
-    /// Lints `files`, then sets aside whatever `baseline` accepts.
-    /// `baselineRoot` is the directory baseline paths are relative to: the
-    /// baseline file's own directory.
     public func lint(
         _ files: [SourceInput],
         baseline: Baseline? = nil,

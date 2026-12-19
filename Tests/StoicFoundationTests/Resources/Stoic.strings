@@ -1,6 +1,3 @@
-/* An app's translation of Stoic's keys, as a test reads it: every key
-   Presenter.foundation can produce, in a made-up register so a test can tell
-   a translation from the default text. */
 "stoic.failure" = "Translated: something went wrong.";
 "stoic.failure.ours" = "Translated: our side.";
 "stoic.unavailable" = "Translated: not answering.";

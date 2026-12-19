@@ -21,13 +21,11 @@ permissions:
 jobs:
   check:
     name: scripts/check.sh
-    # macOS 27 with Xcode 27 (GitHub's preview image), the platform floor.
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
-          # The public API check compares with the newest release tag.
           fetch-depth: 0
           fetch-tags: true
 
@@ -38,12 +36,6 @@ jobs:
           swift --version
 
       - name: Check
-        # Through a pseudo-terminal, so the test output reaches the log line by
-        # line (to a pipe it is block-buffered, and a hung run showed nothing of
-        # its last minutes). A watchdog: once a test process has run for 6
-        # minutes with nothing new printed, it samples the test processes,
-        # prints the stacks, and ends them, so the job fails with the evidence
-        # instead of waiting for the job's limit.
         run: |
           log="$RUNNER_TEMP/check.log"
           : > "$log"
@@ -69,7 +61,6 @@ jobs:
             done
           ) &
           watchdog=$!
-          # script exits with check.sh's own status, which fails the step.
           status=0
           script -q -F "$log" ./scripts/check.sh ${{ inputs.stress && '--stress' || '' }} || status=$?
           kill "$watchdog" 2> /dev/null || true
@@ -77,23 +68,15 @@ jobs:
 
   linux:
     name: scripts/linux.sh
-    # The libraries that do not depend on Apple frameworks stay portable.
     runs-on: ubuntu-latest
     container:
-      # Pinned by digest: the swift:6.4 image published on 2026-12-17
-      # (sha256:59c13ac6…) crashes SwiftPM while it plans a build. Move to a
-      # newer image on purpose, after linux.sh passes on it.
       image: swift:6.4@sha256:10df901a5bd38aaffcf9e321bf7370b7cba12dc1d7c4e878bc79f3b074b79ca7
-      # lldb attaches to a hung test process for the watchdog's backtraces.
       options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
       - name: Build
-        # As on macOS: line by line through a pseudo-terminal, and after 6
-        # silent minutes with a test process running, every thread's
-        # backtrace (lldb), then the test processes are ended and the job fails.
         shell: bash
         run: |
           log=/tmp/linux.log
@@ -120,7 +103,6 @@ jobs:
             done
           ) &
           watchdog=$!
-          # -e: the step fails with linux.sh's own exit status.
           status=0
           script -qefc ./scripts/linux.sh "$log" || status=$?
           kill "$watchdog" 2> /dev/null || true
