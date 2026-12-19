@@ -2,28 +2,13 @@
 import SwiftParser
 import SwiftSyntax
 
-/// Turns Swift source text into findings.
-///
-/// Pure on purpose: no file system, no process, no clock. A rule is a
-/// function from a string to findings, so every rule is tested from an
-/// inline snippet, and the command line is a thin shell around this.
-///
-/// The linter is syntactic. It sees no types, so it matches the shapes the
-/// patterns take in practice (`sem.wait()`, `Task.detached`, `try?` as a
-/// statement) and prefers a missed finding to a false one: a finding is a
-/// build error, and an error the author cannot trust trains people to
-/// suppress without reading.
 public struct Linter: Sendable {
     public init() {}
 
-    /// Lints one file's text. `path` is reported as given; it also decides
-    /// whether the file counts as test code (see ``isTestPath(_:)``).
     public func lint(source: String, path: String) -> [Finding] {
         analyze(source: source, path: path).findings
     }
 
-    /// Lints one file's text, keeping the findings a `stoic:allow` comment
-    /// suppressed as well as those it did not: the baseline counts escapes.
     public func analyze(source: String, path: String) -> FileReport {
         let tree = Parser.parse(source: source)
         let converter = SourceLocationConverter(fileName: path, tree: tree)
@@ -44,9 +29,6 @@ public struct Linter: Sendable {
         return FileReport(findings: reporter.findings.sorted(by: order), suppressed: reporter.suppressed.sorted(by: order))
     }
 
-    /// Whether `path` is test code, where `try!` and friends are routine.
-    /// A path component named `Tests`, or a file whose name ends in
-    /// `Tests.swift`.
     public static func isTestPath(_ path: String) -> Bool {
         if path.contains("/Tests/") { return true }
         let name = path.split(separator: "/").last.map(String.init) ?? path
@@ -79,11 +61,8 @@ public struct Linter: Sendable {
     ]
 }
 
-/// One file's result: what fails, and what a justification suppressed.
 public struct FileReport: Sendable {
     public var findings: [Finding]
-    /// Findings a `stoic:allow` comment with a reason covered. Each is an
-    /// escape; a baseline records them so new ones cannot appear unseen.
     public var suppressed: [Finding]
 }
 

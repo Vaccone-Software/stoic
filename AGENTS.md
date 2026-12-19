@@ -92,11 +92,12 @@ Sendable`, `nonisolated(unsafe)`, `try!`, `@preconcurrency`. With the
 ## Working on Stoic
 
 - **Check everything:** `scripts/check.sh` (the package graph, build, tests,
-  Thread and Address Sanitizer, compile-fail, lint tests, self-lint, the
-  examples' lint with no baseline, the public API check, the allocation gate,
-  macros, the Crypto and Attestation suites, adoption from outside, iOS, docs,
-  XPC through launchd; `--stress` adds 100 repetitions of every suite),
-  and `scripts/linux.sh --docker` for Linux. Warnings are errors.
+  Thread and Address Sanitizer, compile-fail, lint tests, the house style's
+  comment check, self-lint, the examples' lint with no baseline, the public
+  API check, the allocation gate, macros, the Crypto and Attestation suites,
+  adoption from outside, iOS, docs, XPC through launchd; `--stress` adds 100
+  repetitions of every suite), and `scripts/linux.sh --docker` for Linux.
+  Warnings are errors.
 - **The package graph:** a new dependency between Stoic's libraries must be
   allowed in `scripts/package-graph.swift`'s layering, in the same change;
   every import must be a declared, direct dependency, and every declared
@@ -136,8 +137,11 @@ Package.swift`) only for an escape a reviewer should see.
   Names, types and the contracts in `design/` carry the meaning of the
   implementation; the only other comments are those a tool reads (a
   `stoic:allow` reason, `swift-tools-version`, a compile-fail file's
-  `expect-error`, a doc comment `@Schema` turns into `doc:`). Typed errors
-  pass through untouched; `Mutex` for synchronous state, never held across
-  `await`; events recorded outside locks; no type named `Stoic`.
+  `expect-error`, a doc comment `@Schema` turns into `doc:`). `check.sh`
+  enforces it in Swift, shell and YAML (`Tests/HouseStyleTests`: `swift test
+  --traits Lint --filter HouseStyleTests`); public means visible to a user of a library
+  product. Only the person adds to its allowlist. Typed errors pass through
+  untouched; `Mutex` for synchronous state, never held across `await`; events
+  recorded outside locks; no type named `Stoic`.
 - **Commits:** small and focused, each building and passing tests, with a
   message that says what changed and why.

@@ -310,6 +310,32 @@ reported with the stuck state work by name; a livelock hits the time limit.
   work are starved by the crowd.
 - **No real sleeps as synchronisation.** Tests wait on clocks, gates and
   results.
+- **What the sanitizer steps of `scripts/check.sh` skip runs in its plain
+  step.** Under Address Sanitizer: tests that assert a wall-clock bound, which
+  its slowdown breaks, and an exit test that expects its child to succeed,
+  which aborts there whatever its body does (a toolchain limitation). Under
+  Thread Sanitizer: crash explorations, which never run two tasks at once, and
+  the 96 MiB back-pressure test, whose ring the small-buffer test also fills
+  and drains. A new suite that shares mutable state across tasks joins the
+  Thread Sanitizer filter.
+- **xcodebuild cannot enable a package trait.** So the libraries behind
+  `Crypto` and `Attestation` are built for iOS with SwiftPM, and they and
+  `StoicMacros` are left out of the DocC step.
+- **CI's Linux image is pinned by digest.** The `swift:6.4` image published on
+  2026-12-17 (sha256:59c13ac6…) crashes SwiftPM while it plans a build. Move to
+  a newer image on purpose, after `scripts/linux.sh` passes on it.
+- **A hung CI run fails with its evidence.** Both jobs run their script through
+  a pseudo-terminal (`script`), because output to a pipe is block-buffered and
+  a hung run would lose its last minutes. A watchdog waits until a test process
+  has printed nothing for 6 minutes, prints every thread's stack (`sample` on
+  macOS; `lldb` on Linux, which needs ptrace in the container) and ends the
+  test processes, so the job fails then and not at its time limit.
+- **`.spi.yml` lists the modules whose documentation the Swift Package Index
+  hosts.** It leaves out what sits behind a package trait (StoicMacros,
+  StoicObservability's bridges, the `Crypto` and `Attestation` libraries) and
+  StoicUIKit, which needs an iOS build. The trait-free libraries added since it
+  was written are not on it yet: StoicFoundation, StoicFuzzy, StoicTime,
+  StoicLive, StoicXPC, StoicProcess and StoicAttestedHTTP.
 
 ## Planned
 

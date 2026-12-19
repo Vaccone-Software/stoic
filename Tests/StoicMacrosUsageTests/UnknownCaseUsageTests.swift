@@ -5,7 +5,6 @@ import StoicSchema
 import StoicSchemaTesting
 import Testing
 
-/// A status a server may extend.
 @Schema
 enum Standing: String, Equatable {
     case good, late
@@ -54,7 +53,6 @@ extension Plan {
         })
 }
 
-/// A plain case, on an enumeration with no raw type.
 @Schema
 enum Mood: Equatable {
     case calm, stormy

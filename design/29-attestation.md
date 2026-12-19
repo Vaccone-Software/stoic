@@ -216,9 +216,11 @@ swift-certificates, and swift-crypto through Crypto, which are fetched only
 when this trait is enabled.", enabledTraits: ["Crypto"])`. Enabling `Crypto`
   already fetches swift-crypto and swift-asn1, because swift-crypto declares
   swift-asn1 (this checkout resolves swift-asn1 1.7.4 beside swift-crypto
-  5.1.1). `Attestation` adds one new package, swift-certificates. A consumer
-  that does not enable it fetches nothing new. `scripts/adoption.sh` checks this
-  as it does for `Crypto`. Without the trait the module is empty, as
+  5.1.1). The floor for swift-asn1 is a security fix, not an API Stoic needs:
+  before 1.3.1 it can crash on malformed DER (CVE-2025-0343), and the verifier
+  parses the client's. Never lower it. `Attestation` adds one new package,
+  swift-certificates. A consumer that does not enable it fetches nothing new.
+  `scripts/adoption.sh` checks this as it does for `Crypto`. Without the trait the module is empty, as
   `StoicSealed` is.
 - **Why swift-certificates, and not chain validation by hand.** X.509 path
   validation is where verifier bugs live: name chaining, validity at a moment,
