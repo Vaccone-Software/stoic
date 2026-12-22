@@ -339,10 +339,9 @@ reported with the stuck state work by name; a livelock hits the time limit.
 
 ## Planned
 
-- **A task ledger and `assertQuiescent()`.** Every Stoic-owned task
-  registered with its label and owner; a test's teardown asserts nothing is
-  left running, no sleeper is pending, no scope is open and no work is
-  abandoned — leaks become test failures that name their owner.
+- **`assertQuiescent()`.** `stoicTasksStillRunning()` names the Stoic tasks a
+  test left running; a teardown would also assert that no sleeper is
+  pending, no scope is open and no work is abandoned.
 - **Adaptive horizons.** PCT guesses the run's length from the seed; a
   `simulate(seeds:)` that learns it from the first passing runs would find
   more with the same seeds, at the price of a replay recipe that names the
@@ -350,10 +349,8 @@ reported with the stuck state work by name; a livelock hits the time limit.
 - **More fault points.** Store writes torn or failing under simulation
   (the simulated file system already can), and a policy that targets the
   sites a failing seed hit, to shrink it.
-- **Smarter scheduling.** Uniform choice finds shallow bugs fast; PCT-style
-  priority schedules find deep ones with known probability. And shrinking:
-  replay a failing seed with fewer preemptions until the minimal ordering
-  remains.
+- **Shrinking.** Replay a failing seed with fewer preemptions until the
+  minimal ordering remains.
 - **Generated test skeletons** from the failure-mode tables, for a new
   contract.
 - **Random streams split along the task tree.** A seeded `RandomSource`

@@ -16,7 +16,7 @@ and people look.
 | Artifact                | Purpose                                                                                                                                                 |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `README.md`             | The tour: one example per primitive.                                                                                                                    |
-| `AGENTS.md`             | Checkable rules: the pattern-to-primitive table, eight rules, the compiler gotchas, and the conventions for working on Stoic. `CLAUDE.md` points to it. |
+| `AGENTS.md`             | Checkable rules: the pattern-to-primitive table, the rules, the compiler gotchas, and the conventions for working on Stoic. `CLAUDE.md` points to it. |
 | `llms.txt`              | A compact API map for tools that read it: every public entry point in one place.                                                                        |
 | `skills/stoic/SKILL.md` | An agent skill: when to reach for which primitive, and the mistakes to avoid.                                                                           |
 | `design/`               | The contracts — the deepest answer to "what exactly happens if…".                                                                                       |

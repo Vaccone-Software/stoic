@@ -1090,8 +1090,6 @@ outbox: send the emails as lifecycle effects.
   effects of a timed transition still wait for a commit.
 - **A server outbox.** The core hands effects to the app's store. Delivery
   from a server database is the app's, under the effect's key.
-- **Principals with provenance** (`Verified<Principal>`, 0.7): `Principal` is
-  the app's type until then.
 - **A native `StoicSchema` schema for records.** `StoicSchema` cannot see the
   kernel. `Schema.codable(LifecycleRecord<L>.self, examples:)` is the leaf
   meanwhile.

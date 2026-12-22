@@ -112,5 +112,3 @@ a report stops a retry).
   integration product, feeding retry classification.
 - ~~A `UserFacing` protocol hook for presenting recoverable errors.~~ Built in
   0.8.0 as `Presentable` and `error.presented()` (design/31).
-- Lint: `try?` on a call whose error matters, and `catch { print(error) }`,
-  are flagged with a fix-it toward `withContext`.

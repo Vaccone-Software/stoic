@@ -568,9 +568,8 @@ write wrongly by hand.
 ## Open questions
 
 1. **Linux, all the way.** The libraries that need no Apple framework build
-   on Linux in CI. Running their tests there (SwiftPM builds every test
-   target, and the Apple libraries' do not build), `StoicHTTP` over
-   FoundationNetworking, and the story for shields are what remain.
+   on Linux in CI, and their tests pass there. A `StoicHTTP` transport with
+   real flow control (design/19) and the story for shields are what remain.
 2. **Upstreaming.** `retry` with schedules overlaps swift-async-algorithms
    PR #364. If it merges, Stoic wraps it; Stoic's budgets, deadline
    awareness and classification are the value on top. Worth a forum post

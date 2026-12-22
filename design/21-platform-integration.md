@@ -160,9 +160,7 @@ an error. design/24 builds its key custody on exactly this.
 
 Wiring `SecretStore` into `SettingsStore`; `BGContinuedProcessingTask`;
 interface-specific path monitors (`SystemPathMonitor` watches the default
-path); Keychain access control (biometrics) and iCloud-synchronised items; a
-`SecretStore`-to-`KeyCustody` adapter (design/24 shows the twenty lines an app
-writes, because `StoicApple` and `StoicSealed` must not depend on each other).
+path); Keychain access control (biometrics) and iCloud-synchronised items.
 
 ## Tests
 
