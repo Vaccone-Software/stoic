@@ -161,5 +161,3 @@ its cap. 300 repetitions are clean.
   parent supervisor without ceremony.
 - "Significant" children whose completion stops the supervisor (OTP's
   `auto_shutdown`).
-- A crash-loop marker for the process level: unclean launches counted
-  across restarts, with a safe mode after too many (design/15, planned).

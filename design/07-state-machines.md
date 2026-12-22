@@ -164,5 +164,3 @@ output, and truncation at the state limit. 300 repetitions are clean.
 
 - `@StateMachine` macro: declare transitions as a table and get the
   `switch`, the graph checks at compile time, and the diagram.
-- Model-based testing in `StoicTesting`: random event sequences against
-  an invariant, shrinking a failing sequence to the shortest.

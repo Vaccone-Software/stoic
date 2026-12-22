@@ -1185,8 +1185,7 @@ the order it was built.
   `Sources/StoicSchema/Foundation/` and nowhere else (a test enforces it):
   the parser, the decoder, the encoder and every tool stay written against
   the standard library, and StoicJSON stays Foundation-free entirely. (The
-  files import `FoundationEssentials` where it exists, for a later Linux
-  port.)
+  files import `FoundationEssentials` where it exists, as on Linux.)
 
 ## As built: files people edit
 
