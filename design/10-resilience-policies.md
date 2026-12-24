@@ -352,10 +352,10 @@ them.) Events go to the ambient instrumentation at the time of the call. The
 cost of binding at construction: a breaker (or limiter) in a `static let` is
 built by its first use, and if that use is inside a test's `withTestAmbient`
 it keeps that test's virtual clock for good; opened there, it stays open for
-everyone after. Budgets avoid this by living in the ambient context
-(`Ambient.budgets`); a registry of policies per dependency in the ambient
-context is the planned fix, and until then the advice is to pass `clock:` or
-to build policies with their owner.
+everyone after. Budgets and a declared `Backend`'s breaker avoid this by
+living in the ambient context (`Ambient.budgets`, `Ambient.backends`,
+design/22); for a policy built by hand, pass `clock:` or build it with its
+owner.
 
 ### RateLimiter
 
