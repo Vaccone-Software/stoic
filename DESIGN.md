@@ -155,8 +155,8 @@ fetches no other package at all.
    StoicStore ······· atomic files, journal, outbox, lifecycle records ← Stoic
      StoicSealed ···· sealed files and journals (Crypto) ← Stoic, StoicStore
    StoicObservability swift-log / swift-metrics       ← Stoic (+ traits)
-     StoicSettings ·· settings that cannot corrupt    ← Stoic, StoicStore, StoicSchema
-     StoicHTTP ······ the resilient HTTP client       ← Stoic, StoicFoundation, StoicSchema
+     StoicSettings ·· settings that cannot corrupt    ← Stoic, StoicStore, StoicSchema, StoicJSON
+     StoicHTTP ······ the resilient HTTP client       ← Stoic, StoicFoundation, StoicSchema, StoicJSON
        StoicDownloads  resumable, verified downloads (Crypto) ← Stoic, StoicHTTP, StoicStore
    StoicAttestation · the server's App Attest verifier (Attestation) ← Stoic
  Apple ────────────────────────────────────────────────────────────────────────
@@ -165,7 +165,7 @@ fetches no other package at all.
    StoicAppKit, StoicUIKit · lifecycle bridges        ← Stoic
    StoicXPC ········· a bundled XPC service, called and hosted (macOS) ← Stoic
    StoicProcess ····· child processes in groups of their own (macOS) ← Stoic
-   StoicAttestedHTTP · App Attest signing StoicHTTP's requests ← StoicApple, StoicHTTP, StoicJSON
+   StoicAttestedHTTP · App Attest signing StoicHTTP's requests ← Stoic, StoicApple, StoicHTTP, StoicJSON
  tools ────────────────────────────────────────────────────────────────────────
    StoicMacros (Macros trait) · StoicLint + stoic-lint (Lint trait): swift-syntax
    StoicSealed, StoicDownloads (Crypto trait): swift-crypto, which is BoringSSL off Apple platforms
@@ -184,9 +184,9 @@ fetches no other package at all.
 | `StoicLive`          | `Live` (what a screen shows: phases, loads and streams, refresh, values joined by key, permission checks) and `Action` (what a person triggers: guarded, one key per intent, a failure that must be read) | `Stoic`                            |
 | `StoicFoundation`    | `URLError`, `POSIXError`, `CocoaError` classified for retry; presentations in the app's localized strings | `Stoic`, Foundation                |
 | `StoicStore`         | Atomic files, journal, outbox, launch guard, flight recorder, lifecycle records kept on a device | `Stoic`                            |
-| `StoicSettings`      | Schema-declared settings in an atomic file                                     | `Stoic`, `StoicStore`, `StoicSchema` |
+| `StoicSettings`      | Schema-declared settings in an atomic file                                     | `Stoic`, `StoicStore`, `StoicSchema`, `StoicJSON` |
 | `StoicSealed`        | Sealed files and journals: AES-256-GCM, keys in a keyring the app keeps in custody | `Stoic`, `StoicStore`; swift-crypto, behind `Crypto` |
-| `StoicHTTP`          | Resilient HTTP client; scripted transport for tests                            | `Stoic`, `StoicFoundation`, `StoicSchema`, Foundation(Networking) |
+| `StoicHTTP`          | Resilient HTTP client; scripted transport for tests                            | `Stoic`, `StoicFoundation`, `StoicSchema`, `StoicJSON`, Foundation(Networking) |
 | `StoicDownloads`     | Resumable, verified, durable file and directory downloads: `Range` + `If-Range`, digests while streaming, atomic placement | `Stoic`, `StoicHTTP`, `StoicStore`; swift-crypto, behind `Crypto` |
 | `StoicObservability` | Events to swift-log and swift-metrics                                          | `Stoic`; the packages, behind traits |
 | `StoicApple`         | Reachability, background tasks, Keychain, device conditions                    | `Stoic`, `StoicFoundation`, Apple frameworks |
@@ -194,7 +194,7 @@ fetches no other package at all.
 | `StoicAppKit`, `StoicUIKit` | Lifecycle bridges                                                       | `Stoic`, AppKit / UIKit            |
 | `StoicXPC`           | A bundled XPC service: the app's peer (runs, handshake by build, losses, ending) and the service's host (watchdog, idle exit); a simulated service for tests | `Stoic`, XPC; macOS only |
 | `StoicProcess`       | Child processes: each in a process group of its own, output read as asked, ordered bounded input, a shielded stop, a ledger that stops what a crashed run left | `Stoic`; macOS only |
-| `StoicAttestedHTTP`  | App Attest as an HTTP authenticator: `AppAttestAuthenticator` signs `StoicHTTP`'s requests with `StoicApple`'s `AppAttester`; the wire protocol with the app's server. The one place the two meet | `StoicApple`, `StoicHTTP`, `StoicJSON`; DeviceCheck, CryptoKit; Apple platforms |
+| `StoicAttestedHTTP`  | App Attest as an HTTP authenticator: `AppAttestAuthenticator` signs `StoicHTTP`'s requests with `StoicApple`'s `AppAttester`; the wire protocol with the app's server. The one place the two meet | `Stoic`, `StoicApple`, `StoicHTTP`, `StoicJSON`; DeviceCheck, CryptoKit; Apple platforms |
 | `StoicAttestation`   | The server's App Attest verifier: attestations, assertions, signed requests, challenges, the counter window, a ledger protocol, `AppAttestGate`, and a stand-in device for tests | `Stoic`; swift-crypto, swift-certificates, swift-asn1, behind `Attestation` |
 | `StoicMacros`        | `@Schema`, `@Refined`; `@StateMachine`, `@Services` planned                    | `StoicSchema`; swift-syntax, behind `Macros` |
 | `StoicLint`          | Build-tool plugin that fails the build on unsafe patterns                      | swift-syntax, behind `Lint` (host only) |

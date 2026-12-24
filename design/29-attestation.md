@@ -201,7 +201,7 @@ the platforms that cannot attest answer `.unsupported`.
 | ------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------ |
 | `StoicApple`        | Apple platforms (empty parts elsewhere, as today) | `Stoic`, `StoicFoundation`; DeviceCheck and CryptoKit, both system frameworks          | none                                 |
 | `StoicHTTP`         | portable                                          | as today; gains the authenticator seam                                                 | none                                 |
-| `StoicAttestedHTTP` | Apple platforms                                   | `StoicApple`, `StoicHTTP`, `Stoic`; CryptoKit                                          | none                                 |
+| `StoicAttestedHTTP` | Apple platforms                                   | `StoicApple`, `StoicHTTP`, `StoicJSON`, `Stoic`; CryptoKit                             | none                                 |
 | `StoicAttestation`  | portable (the server's)                           | `Stoic`; swift-crypto's `Crypto`, swift-certificates' `X509`, swift-asn1's `SwiftASN1` | **`Attestation`** (enables `Crypto`) |
 
 - **The client fetches nothing.** `DCAppAttestService` and CryptoKit's `SHA256`
