@@ -571,5 +571,4 @@ write wrongly by hand.
    real flow control (design/19) and the story for shields are what remain.
 2. **Upstreaming.** `retry` with schedules overlaps swift-async-algorithms
    PR #364. If it merges, Stoic wraps it; Stoic's budgets, deadline
-   awareness and classification are the value on top. Worth a forum post
-   once M1 is real.
+   awareness and classification are the value on top. Worth a forum post.

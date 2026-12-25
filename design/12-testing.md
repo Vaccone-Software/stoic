@@ -243,7 +243,8 @@ fault points where timing decides the path — `semaphore.arriving`,
 `admission.arriving`, `lease.arriving`, `singleflight.arriving`, `channel.send`,
 `slot.deliver`, `live.began`, `live.establish`, `live.receive`,
 `scope.finalizer`, `statemachine.work`, `service.start`, `supervisor.child`,
-`retry.attempt`.
+`retry.attempt`, `reconciler.read`, `reconciler.correct`,
+`process.input_written`, `xpc.loss_order`.
 Under simulation (`faults: .standard`) each site is switched on for a
 quarter of runs, chosen by the seed, and fires a quarter of the times it is
 reached: a few yields, or up to a second of virtual time. `faultsFired`

@@ -173,8 +173,8 @@ returned to the body and kept by the release closure).
 
 ## Events
 
-`scope.finalizer_failed`, `scope.finalizer_abandoned`, `scope.finalizer_slow`, `scope.release_quarantined`
-(over half its allowance), `scope.child_failed`, `scope.fork_abandoned`, `scope.fork_after_exit`,
+`scope.finalizer_failed`, `scope.finalizer_abandoned`, `scope.finalizer_slow`
+(over half its allowance), `scope.release_quarantined`, `scope.child_failed`, `scope.fork_abandoned`, `scope.fork_after_exit`,
 `saga.compensation_failed` (a saga's compensation threw; the scope event is
 not also emitted), `saga.compensation_overlapped` (a compensation started
 while an earlier, abandoned one was still running), and `abandoned.completed` when an abandoned finalizer
