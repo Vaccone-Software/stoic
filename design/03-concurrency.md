@@ -316,7 +316,7 @@ ledger already lists a superseded task still running), `race.slow_loser` (it
 needs a notion of "overrun" the API does not take; a loser that ignores
 cancellation is a timeout the caller should write), and `semaphore.wait` (it
 needs a caller-chosen threshold; `semaphore.rejected` and the deadline cover
-the waits that matter, and `Diagnostics` shows the queue).
+the waits that matter, and `waiterCount` shows the queue).
 
 ## Testing
 

@@ -233,13 +233,14 @@ a `Task { try? await f() }` that is itself a statement, because nobody can
 read that task's result.
 
 **Test code.** A file whose path contains `/Tests/` or whose name ends in
-`Tests.swift` is test code, and five rules skip it: `force-try` (a crash in a
+`Tests.swift` is test code, and seven rules skip it: `force-try` (a crash in a
 test is a failing test), `discarded-try` and `swallowed-error` (tests discard
 the errors of work they have just torn down), `swallowed-cancellation` (a
-test catches cancellation to assert that it happened) and `bare-task-sleep`
-(a test of real-time behaviour has to wait for real time). Every other rule
+test catches cancellation to assert that it happened), `bare-task-sleep`
+(a test of real-time behaviour has to wait for real time), `unverified-claim`
+and `error-text-shown`. Every other rule
 applies to tests too. (A project that lives under a directory named `Tests`
-is not linted by those five at all; keep sources out of it.)
+is not linted by those seven at all; keep sources out of it.)
 
 **What "swallowed" means.** `swallowed-error` flags a catch-all (`catch`,
 `catch let error`, `catch _`) whose body is empty or only calls `print`,
@@ -443,8 +444,8 @@ What was found, by building Stoic and two scratch consumers:
   plugin is in the manifest regardless of the trait; it only works when the
   tool behind it is real.
 - **The default `swift build` and `swift test` of the Stoic repo do not need
-  swift-syntax**, and pass: 173 and 158 tests, and `StoicLintCoreTests`
-  reports 0 tests. `swift test --traits Lint` runs 188 more.
+  swift-syntax**, and pass; without the trait `StoicLintCoreTests` reports 0
+  tests.
 - **Traits are additive across the graph.** If any package in an app's graph
   enables `Lint` on Stoic, it is on for all of it.
 - **Switching traits in one checkout rebuilds**, and both configurations share

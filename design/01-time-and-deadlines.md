@@ -53,7 +53,7 @@ public nonisolated(nonsending) func abandoningAfter<R: Sendable, Failure: Error>
 
 // Why the current task was cancelled: an extensible struct, first cause wins.
 public struct CancellationCause: Hashable, Sendable {
-    public static let deadline, userRequested, superseded, scopeEnded, supervisorStopped
+    public static let deadline, userRequested, superseded, siblingFailed, systemExpiring, scopeEnded, supervisorStopped
     public static var current: CancellationCause? { get }
 }
 ```
@@ -133,9 +133,8 @@ design answers each:
   unsafe executor code.)
 - **Use after close.** Abandoned work may still hold a resource that its
   scope is about to release. Scopes count abandoned work started inside
-  them and hand that count to finalizers (`Exit.abandoned`), and a resource
-  may declare its release `.quarantine`: leak it deliberately and report,
-  rather than close it under a zombie.
+  them, and a resource may declare its release `.quarantine`: leak it
+  deliberately and report, rather than close it under a zombie.
 - **Threads parked without bound.** A label never occupies more than `limit`
   threads, running or abandoned: a call keeps its slot until its operation
   actually returns. Counting only abandoned work is not enough — a dozen
@@ -183,12 +182,11 @@ virtual time for ever.
 **Clocks.** Deadlines use the ambient continuous clock: if the machine
 sleeps through a deadline, it has passed. A deadline remembers its clock;
 comparing deadlines from different clocks converts through each clock's
-remaining duration at the moment of comparison (documented as approximate;
-mixing clocks is linted in tests).
+remaining duration at the moment of comparison (documented as approximate).
 
 **Forwarding.** When the standard library ships SE-0526, `withDeadline`
 becomes a thin wrapper over it (same semantics, so callers see no change),
-`currentCancellationCause` maps from `Task.cancellationReason`, and the
+`CancellationCause.current` maps from `Task.cancellationReason`, and the
 duplicate types are deprecated with one minor version of overlap.
 
 ## Failure modes
@@ -210,7 +208,7 @@ duplicate types are deprecated with one minor version of overlap.
 | an inner timeout is longer than the outer deadline                | The outer deadline wins; the inner one is a no-op                                          |
 | the deadline has already passed on entry                          | Operation runs already cancelled (cooperative) / never starts (abandoning)                 |
 | the caller is already cancelled on entry (abandoning)             | Never starts: `.rejected(.cancelled)`                                                      |
-| the clock is a test clock that never advances                     | Nothing fires; the test clock reports the pending deadline in its idle diagnostics         |
+| the clock is a test clock that never advances                     | Nothing fires; the test clock lists the deadline in `pendingDeadlines`                     |
 | the Mac sleeps past the deadline                                  | Continuous clock: the deadline passes on wake and fires immediately                        |
 
 ## Events
@@ -230,8 +228,7 @@ duplicate types are deprecated with one minor version of overlap.
   abandoning form must return within one scheduler tick of the deadline and
   leave exactly one ledger entry.
 - Stress: ten thousand races between completion and expiry with seeded
-  timing; no lost results, no double resumes (the noncopyable `Continuation`
-  of SE-0528 makes a double resume a compile error, and Stoic uses it).
+  timing; no lost results, no double resumes.
 
 ## Open questions
 

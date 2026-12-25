@@ -194,7 +194,7 @@ one line, which take ordinals in the order they start. The attempts of a
 `hedge` count their ordinals separately, so its copies, being one
 operation, give a sub-operation one key.
 
-**Recur.** `recur` (next) runs an operation on a schedule after *success*
+**Recur.** `recur` runs an operation on a schedule after *success*
 — polling, periodic refresh — and may be unbounded, but only inside a scope
 or supervisor that can stop it.
 
@@ -244,7 +244,7 @@ operation inside the attempt settled it, design/22).
 - Budget property: over any request sequence, retries ≤ ratio × first
   attempts + floor × window.
 - Virtual-clock tests for every failure-mode row, with fault-injected
-  operations (`fail(times:)`, `fail(with: Retryable(.stop))`, `hang`).
+  operations (`FaultInjector`: `.failing(_:with:)`, `.hang`).
 
 ## Non-goals
 

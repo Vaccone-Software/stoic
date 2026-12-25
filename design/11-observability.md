@@ -47,21 +47,6 @@ values are always redacted.
 recording sink in tests (`withTestAmbient`, `@Test(.stoic)`), and any
 composition of sinks an app installs.
 
-## The catalog
-
-| Area           | Events                                                                                                                                                                                                                   |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Deadlines      | `deadline.expired`                                                                                                                                                                                                       |
-| Retry          | `retry.attempt_failed`, `retry.succeeded`, `retry.exhausted`, `retry.permanent`, `retry.defect`, `retry.nested`, `retry.cancelled`, `retry.deadline_skip`, `retry.budget_exhausted`, `retry.after_capped`; `recur.ended` |
-| Concurrency    | `slot.superseded`, `slot.superseded_late`, `race.won`, `race.all_failed`, `semaphore.rejected`, `semaphore.reentrant`, `singleflight.joined`, `singleflight.abandoned`, `channel.dropped`                                |
-| Scopes         | `scope.finalizer_failed`, `scope.finalizer_slow`, `scope.finalizer_abandoned`, `scope.child_failed`, `scope.fork_after_exit`                                                                                             |
-| State machines | `statemachine.transition`, `statemachine.invalid`, `statemachine.stale_event`                                                                                                                                            |
-| Supervision    | `supervisor.child_started`, `supervisor.child_exited`, `supervisor.child_restarting`, `supervisor.child_hung`, `supervisor.child_abandoned`, `supervisor.escalated`, `supervisor.stopped`                                |
-| Services       | `service.started`                                                                                                                                                                                                        |
-
-`EventCatalog.entries` is the authoritative list, with each event's level
-and meaning.
-
 ## Spans
 
 A span is a named, timed stretch of work with a parent: "this sync took
