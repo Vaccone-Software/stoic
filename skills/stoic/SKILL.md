@@ -69,13 +69,15 @@ struct Settings {
 }
 ```
 
-- Every property needs a default (the schema's default instance is `Settings()`);
-  a type with initialisers needs `init()`. Write the type of a property that has
-  no literal default.
+- A property with no default is a required key (a `T?` may be missing or `null`).
+  A type with initialisers needs `init()` and a default on every property; an
+  initialiser in an extension does not count. Write the type of a property that
+  has no literal default.
 - `@Range @GreaterThan @LessThan @MultipleOf @Length @Pattern` constrain the
   innermost value (`[String]` with `@Length` bounds each element); `@Count` and
   `@Unique` the collection. `@Key @Secret @Unit @Aliases @Deprecated @Nullable
-  @Ignored @PreserveUnknownKeys` are the other markers. `@Refined(Int.self,
+  @Ignored @PreserveUnknownKeys @UnknownCase @Lossy @Codable @DateFormat
+  @URLFormat @DataFormat` are the other markers. `@Refined(Int.self,
   .range(1...65_535)) enum PortRule {}` declares a refinement.
 - `@Schema(version: 2, migrations: […], unknownKeys: .reject)` takes what
   `Schema.object` takes. Other schemas refer to the type as `Settings.schema`.
