@@ -264,8 +264,11 @@ when this trait is enabled.", enabledTraits: ["Crypto"])`. Enabling `Crypto`
 
 **Verified at implementation.** swift-certificates admits swift-crypto 5 from
 1.21.0 (`"3.12.3"..<"6.0.0"`; 1.20 stopped below 5). Stoic depends on it
-`from: "1.21.0"`, and this checkout resolves swift-certificates 1.21.1 beside
-swift-crypto 5.1.1 and swift-asn1 1.7.4.
+`from: "1.23.1"`, the release that fixes how `RFC5280Policy` applies excluded
+name constraints (GHSA-48h7-29r9-gqp4, GHSA-jr8j-fgpq-6fx2). The verifier
+matches no names, so neither reached it; the floor keeps an adopter's own use of
+swift-certificates past them too. That release needs swift-crypto 4.0.0 or
+later, which Stoic's own floor already exceeds.
 
 ## API
 
