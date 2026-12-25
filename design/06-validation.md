@@ -845,9 +845,9 @@ write when they hold a `Settings`.
   such as `Refined<IntRange<1, 9>>`, is `Name.schema`, and the compiler says
   if it has none. The type's own name, anywhere inside a collection or an
   optional, is `.lazy { Name.schema }`, so a recursive type works. A type with
-  no schema that the macro can recognise (`Set`, `Date`, `URL`, `UUID`,
-  `Float`, a tuple, a function, an existential, a dictionary with non-`String`
-  keys) is refused by name, with what to use instead.
+  no schema that the macro can recognise (`Set`, `Float`, a tuple, a function,
+  an existential, a dictionary with non-`String` keys) is refused by name, with
+  what to use instead.
 - **A property without a type annotation** is typed from a literal default
   (`1` is `Int`, `1.5` is `Double`, a string, a boolean) or from a
   `Name(…)` initialiser call; anything else is refused ("write the type").

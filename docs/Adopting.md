@@ -37,7 +37,7 @@ An existing codebase will have findings. Record them once, so the build
 passes today and fails on anything new:
 
 ```sh
-swift run --traits Lint stoic-lint --write-baseline .stoic-lint-baseline.json Sources
+swift run stoic-lint --write-baseline .stoic-lint-baseline.json Sources
 ```
 
 Baselined findings appear as warnings; new ones are errors. When a finding

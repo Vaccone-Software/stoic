@@ -548,8 +548,7 @@ write wrongly by hand.
   Lodestar validates and refines it in production afterwards.
 - **No compile-time requirements channel.** Swift cannot express an unordered,
   subtractable set of requirements. The service graph is validated at
-  compile time by a macro when it is declared in one place, and at startup
-  otherwise (design/08).
+  startup; a macro that checks one at compile time is planned (design/08).
 - **Scope handles are `~Copyable` and borrowed.** The compiler rejects any
   attempt to capture one in an escaping closure, which is the guarantee
   `~Escapable` would give, without the experimental lifetime features that
