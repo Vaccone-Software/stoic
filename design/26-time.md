@@ -242,7 +242,7 @@ app holds.
 The sweep runs once per change of the rules' version, so a value written by a
 device or a server whose rules were older or newer is never refreshed; the
 reconciler's daily full pass checks every future value, whatever rules wrote
-it. `ZoneRulesSweep` stays, working as before, for this release; its
+it. `ZoneRulesSweep` stays, working as before; its
 deprecation message names the replacement.
 
 **Gaps and overlaps.** A local time that does not exist (clocks sprang forward
