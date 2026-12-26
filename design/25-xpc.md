@@ -31,13 +31,13 @@ extension Backend {
 enum ModelsAPI {
     static let respond = XPCMethod<Generate, String, ModelsFailure>(
         Backend.models.notRepeatable("respond", length: .long), ifStuck: .endService(after: .seconds(20)))
-    static let stats = XPCMethod<Empty, ModelsStats, Never>(Backend.modelsControl.readOnly("stats"))
+    static let stats = XPCMethod<XPCEmpty, ModelsStats, Never>(Backend.modelsControl.readOnly("stats"))
 }
 
 // The app.
 let models = XPCPeer(service: "com.example.app.models", build: Build.id)
 let text = try await models.call(ModelsAPI.respond, Generate(prompt))
-let stats = try await models.call(ModelsAPI.stats, Empty(), ifRunning: true)   // never starts the service
+let stats = try await models.call(ModelsAPI.stats, XPCEmpty(), ifRunning: true)   // never starts the service
 
 // The service's main.swift.
 let host = XPCHost(build: Build.id)
@@ -153,7 +153,7 @@ public final class XPCHost: Sendable {
     public func release(_ reason: String)
     public func run(service: String? = nil) -> Never
 }
-public struct XPCHostPolicy: Sendable { idleExit: Duration?, watchdogGrace, exit: (@Sendable (Int32) -> Never)?; static let standard }
+public struct XPCHostPolicy: Sendable { idleExit: Duration?, watchdogGrace, exit: @Sendable (Int32) -> Never; static let standard }
 public struct XPCRequestContext: Sendable { id, method, idempotencyKey, budget }
 
 public protocol XPCTransport: Sendable { … }     // the seam: XPCSession, or the simulation
@@ -190,7 +190,7 @@ peer's own tasks (the handshake, an end, a stuck watch) inherit nothing from
 the caller that started them but the context the peer was made in
 (`Task.owned`, package-level in the kernel). A service that is not in the
 bundle fails `.unavailable(.noSession)`. A run whose build is
-not the peer's is refused: the session is ended, `xpc.build_mismatch` is
+not the peer's is refused: `xpc.build_mismatch` is
 reported at error level, and every call fails `.buildMismatch` until the app
 restarts. A run that answers "exiting" is the old process lingering: the peer
 treats it as ending and waits for it to be gone; the "exiting" answer carries
@@ -339,7 +339,7 @@ counts; never a request or a reply.
 | `xpc.host_started`       | info    | the service listens: build, pid                                      |
 | `xpc.request_refused`    | notice  | unknown method, undecodable, exiting, or another build               |
 | `xpc.cancel_unknown`     | debug   | a cancel for a request no longer held                                |
-| `xpc.host_exiting`       | info    | the service exits as asked                                           |
+| `xpc.host_exiting`       | info    | the service exits as asked (error: it could not listen)              |
 | `xpc.idle_exit`          | info    | the service exits, idle                                              |
 | `xpc.watchdog_exit`      | error   | a handler ignored cancellation; the service exits                    |
 

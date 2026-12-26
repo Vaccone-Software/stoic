@@ -45,6 +45,7 @@ public nonisolated(nonsending) func hedge<R: Sendable, Failure: Error>(
     after delay: Duration,
     maxAttempts: Int = 2,
     budget: RetryBudget = .perCallSite,
+    label: String? = nil,
     operation: @escaping @concurrent @Sendable (Attempt) async throws(Failure) -> R
 ) async throws(Failure) -> R
 

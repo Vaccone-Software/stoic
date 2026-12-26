@@ -53,7 +53,8 @@ public struct RetryBudget { static let perCallSite, unlimited; static func named
 public nonisolated(nonsending) func retry<R, Failure: Error>(
     _ schedule: BoundedSchedule, budget: RetryBudget = .perCallSite,
     classify: RetryClassifier<Failure> = .standard, nesting: RetryNesting = .singleAttempt,
-    label: String? = nil, operation: nonisolated(nonsending) (Attempt) async throws(Failure) -> R
+    clock: AnyClock? = nil, label: String? = nil,
+    operation: nonisolated(nonsending) (Attempt) async throws(Failure) -> R
 ) async throws(Failure) -> R
 
 // Each attempt bounded by its own timeout; runs as a child task, inheriting the caller's actor.

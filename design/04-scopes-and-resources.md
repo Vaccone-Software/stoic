@@ -23,12 +23,13 @@ scope is cancelled and awaited before any release runs.
 ```swift
 public struct Scope: ~Copyable {
     public func acquire<R: Sendable, Failure: Error>(label:, shielded: Bool = false, timeout: Duration? = nil,
+        ifWorkAbandoned: IfWorkAbandoned = .release,     // or .quarantine
         _ acquire: nonisolated(nonsending) () async throws(Failure) -> R,
         release: @escaping @Sendable (R, Exit) async throws -> Void) async throws(Failure) -> R
     public func acquire<R, Failure>(_ resource: Resource<R, Failure>) async throws(Failure) -> R
-    public func onExit(label:, timeout:, _ finalizer: @escaping @Sendable (Exit) async throws -> Void)
+    public func onExit(label:, timeout:, ifWorkAbandoned:, _ finalizer: @escaping @Sendable (Exit) async throws -> Void)
 }
-public struct Resource<Value: Sendable, Failure: Error>: Sendable { init(label:shielded:timeout:acquire:release:) }
+public struct Resource<Value: Sendable, Failure: Error>: Sendable { init(label:shielded:timeout:ifWorkAbandoned:acquire:release:) }
 public enum Exit: Sendable { case success, failure(any Error), cancelled }
 
 public nonisolated(nonsending) func withScope<R, Failure: Error>(
