@@ -461,8 +461,9 @@ A primitive ships when, and only when, all of these hold.
   robust system solves with it, and that scenario exists as a runnable
   example or test.
 - **Sanitizers.** Clean under Thread Sanitizer and Address Sanitizer in CI.
-  `@unchecked Sendable` is forbidden in Stoic's own code; `unsafe`
-  expressions (strict memory safety) need a written justification.
+  `@unchecked Sendable` in Stoic's own code needs a `stoic:allow` reason,
+  recorded in `.stoic-lint-baseline.json`; `unsafe` expressions (strict
+  memory safety) need a written justification.
 - **Warnings are errors.** In Stoic's own build, always (Package.swift).
 - **Performance.** Hot paths (breaker admission, semaphore acquire,
   `Ambient.current`, schedule step) have benchmarks with allocation counts,
