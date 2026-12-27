@@ -43,8 +43,8 @@ magnitude, not for comparing machines.
 | `withTimeout`, completing at once          | ~38 µs    | 20          | a task group with two children: the price of cancelling work without cancelling the caller |
 | `FuzzyIndex.init`, 1,000 items of 2 fields | ~1.4 ms   | 11,068      | what a list that rebuilds its index on every render pays (design/36) |
 | `FuzzyIndex.search`, empty query, 1,000    | ~36 µs    | 1           | every item, in input order, no ranges |
-| `FuzzyIndex.search`, typing `lodestar`     | ~5.7 ms   | 45,210      | eight searches, one per letter, every result returned |
-| … with `limit: 20`                         | ~1.8 ms   | 2,627       | the same eight searches, the first 20 results of each |
+| `FuzzyIndex.search`, typing `lodestar`     | ~3.5 ms   | 12,864      | eight searches, one per letter, every result returned |
+| … with `limit: 20`                         | ~1.7 ms   | 1,160       | the same eight searches, the first 20 results of each |
 
 **What the numbers say.** Everything that sits on a per-call path costs
 less than about a microsecond. The two structural primitives cost tens of
@@ -55,9 +55,9 @@ require; they belong around I/O, not inside tight loops.
 feels: a list rebuilt on every render builds its index and searches it once
 per keystroke. Their items are a fixed, generated set of 1,000 projects, a
 name and a folder each, in an app-defined type, so the counts hold on any
-machine. The unlimited search allocates about seventeen times what the
-`limit: 20` one does: its cost follows the results it returns, each with
-its highlight ranges, more than the items it looks through.
+machine. The unlimited search allocates about eleven times what the
+`limit: 20` one does: its allocations follow the results it returns, each
+with its highlight ranges, more than the items it looks through.
 
 **Found and fixed by measuring.** Semaphore reentrancy tracking (a
 task-local push per permit) is now debug-only; instrumentation can say a
@@ -70,4 +70,7 @@ class) and `valuesInKeyOrder`'s `\.value` were rebuilt by the runtime,
 demangling generic arguments, on every call, and a full history shifted
 every record. The key paths are now built once, the map is a closure, and
 the history is a ring: ~0.9 µs, before the reentrancy guard and the
-stale-send check added a task-local each.
+stale-send check added a task-local each. `FuzzyIndex.search` built a
+dictionary, sets and an alignment table for every result it highlighted;
+one `Highlighter` per search now reuses its working arrays, and each match
+keeps its ranges in one array: 45,210 allocations became 12,864.

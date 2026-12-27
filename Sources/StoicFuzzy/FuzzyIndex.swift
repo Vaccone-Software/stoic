@@ -56,52 +56,17 @@ public struct FuzzyIndex<Item> {
             var matches: [FuzzyMatch<Item>] = []
             matches.reserveCapacity(min(limit, items.count))
             for offset in 0..<min(limit, items.count) {
-                matches.append(FuzzyMatch(item: items[offset], offset: offset, ranges: [:]))
+                matches.append(FuzzyMatch(item: items[offset], offset: offset, highlights: []))
             }
             return FuzzyResults(query: query, matches: matches)
         }
         var search = Search(storage: storage, terms: terms, limit: limit)
         guard let found = search.run(stop: stop) else { return nil }
-        return FuzzyResults(query: query, matches: found.map(match))
-    }
-
-    private func match(_ found: Found) -> FuzzyMatch<Item> {
-        let fields = Array(storage.fieldRange(of: found.offset))
-        var positions: [Int: Set<Int>] = [:]
-        if found.place.level == .exact {
-            let field = storage.fields[fields[found.place.field]]
-            positions[found.place.field] = Set(Alignment(storage: storage, field: field).words())
+        var highlighter = Highlighter(storage: storage)
+        let matches = found.map { found in
+            FuzzyMatch(item: items[found.offset], offset: found.offset, highlights: highlighter.highlights(of: found))
         }
-        for term in found.terms {
-            let field = storage.fields[fields[term.place.field]]
-            let alignment = Alignment(storage: storage, field: field)
-            if let aligned = alignment.positions(term.units, fromWordStarts: term.fromWordStarts) {
-                positions[term.place.field, default: []].formUnion(aligned)
-            }
-        }
-        var ranges: [Int: [Range<String.Index>]] = [:]
-        for (position, units) in positions {
-            let fieldIndex = fields[position]
-            ranges[position] = Self.ranges(of: units.sorted(), in: storage.fields[fieldIndex], text: storage.texts[fieldIndex], storage: storage)
-        }
-        return FuzzyMatch(item: items[found.offset], offset: found.offset, ranges: ranges)
-    }
-
-    private static func ranges(of units: [Int], in field: Field, text: String, storage: Storage) -> [Range<String.Index>] {
-        var runs: [Range<Int>] = []
-        for unit in units {
-            if let last = runs.last, last.upperBound == unit {
-                runs[runs.count - 1] = last.lowerBound..<unit + 1
-            } else {
-                runs.append(unit..<unit + 1)
-            }
-        }
-        let utf8 = text.utf8
-        return runs.map { run in
-            let lower = utf8.index(utf8.startIndex, offsetBy: storage.utf8Offset(field: field, unit: run.lowerBound))
-            let upper = utf8.index(utf8.startIndex, offsetBy: storage.utf8Offset(field: field, unit: run.upperBound))
-            return lower..<upper
-        }
+        return FuzzyResults(query: query, matches: matches)
     }
 }
 
@@ -143,7 +108,7 @@ public struct FuzzyMatch<Item> {
     public let item: Item
     /// The item's position in the sequence the index was built from.
     public let offset: Int
-    let ranges: [Int: [Range<String.Index>]]
+    let highlights: [Highlight]
 
     /// Where the query matched in a field, for highlighting.
     ///
@@ -152,7 +117,7 @@ public struct FuzzyMatch<Item> {
     /// - Returns: Ranges of that field's string, covering whole graphemes,
     ///   sorted and merged; empty for a field the match was not placed in.
     public func ranges(in field: Int) -> [Range<String.Index>] {
-        ranges[field] ?? []
+        highlights.lazy.filter { $0.field == field }.map(\.range)
     }
 }
 
