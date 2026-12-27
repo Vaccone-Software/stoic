@@ -195,6 +195,22 @@ private func highlighted(_ item: String, _ query: String) -> [String] {
         #expect(highlighted("alpha", "a l") == ["al"])
     }
 
+    @Test func termsPlacedInOneFieldMergeAndInSeveralStayApart() {
+        let item = ["fix sidebar", "woodsmoke"]
+        let match = FuzzyIndex([item]) { $0 }.search("wood side sid fix").first
+        #expect(match?.ranges(in: 0).map { String(item[0][$0]) } == ["fix", "side"])
+        #expect(match?.ranges(in: 1).map { String(item[1][$0]) } == ["wood"])
+    }
+
+    @Test func aMatchsRangesDoNotDependOnTheMatchesBeforeIt() {
+        let items = ["alphabetical beta", "ab", "a long line, then b", "Ábaco", "ab ab"]
+        let together = FuzzyIndex(items) { [$0] }.search("ab")
+        #expect(together.count == items.count)
+        for match in together {
+            #expect(match.ranges(in: 0).map { String(match.item[$0]) } == highlighted(match.item, "ab"))
+        }
+    }
+
     @Test func matchesAreIdentifiedByTheirItems() {
         struct Named: Identifiable {
             let id: Int

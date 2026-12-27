@@ -55,9 +55,10 @@ struct Alignment {
         }
     }
 
-    func positions(_ term: [UInt32], fromWordStarts: Bool) -> [Int]? {
-        guard term.count <= count else { return nil }
-        var table = [Int32](repeating: Self.unreachable, count: term.count * count)
+    func appendPositions(of term: [UInt32], fromWordStarts: Bool, table: inout [Int32], to result: inout [Int]) {
+        guard term.count <= count else { return }
+        table.removeAll(keepingCapacity: true)
+        table.append(contentsOf: repeatElement(Self.unreachable, count: term.count * count))
         for index in 0..<count where units[base + index] == term[0] && (!fromWordStarts || starts[base + index]) {
             table[index] = 1
         }
@@ -77,9 +78,9 @@ struct Alignment {
         }
         let last = (term.count - 1) * count
         let fewest = table[last..<last + count].min() ?? Self.unreachable
-        guard fewest < Self.unreachable, var index = table[last..<last + count].firstIndex(of: fewest) else { return nil }
+        guard fewest < Self.unreachable, var index = table[last..<last + count].firstIndex(of: fewest) else { return }
         index -= last
-        var result = [index]
+        result.append(index)
         var position = term.count - 1
         while position > 0 {
             let value = table[position * count + index]
@@ -92,7 +93,6 @@ struct Alignment {
             result.append(index)
             position -= 1
         }
-        return result.reversed()
     }
 
     func exactWords(_ terms: [[UInt32]]) -> Bool {
@@ -108,7 +108,7 @@ struct Alignment {
         return index == count
     }
 
-    func words() -> [Int] {
-        (0..<count).filter { units[base + $0] != Folding.space }
+    func appendWords(to result: inout [Int]) {
+        for index in 0..<count where units[base + index] != Folding.space { result.append(index) }
     }
 }
