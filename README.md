@@ -8,7 +8,7 @@
 [![CI](https://github.com/Vaccone-Software/stoic/actions/workflows/ci.yml/badge.svg)](https://github.com/Vaccone-Software/stoic/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Robustness primitives for Swift apps. [Website](https://vaccone-software.github.io/stoic-site/) · [Documentation](https://vaccone-software.github.io/stoic-site/docs/documentation/stoic/)
+Robustness primitives for Swift apps. [Website](https://stoic.vaccone.software/) · [Documentation](https://stoic.vaccone.software/docs/documentation/stoic/)
 
 Stoic gives an app the guarantees that make long-lived, asynchronous
 software dependable — resources are always released, failures are
