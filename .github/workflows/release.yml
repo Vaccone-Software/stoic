@@ -1,0 +1,66 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  website:
+    name: stoic.vaccone.software has the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Ask Vercel to build the website
+        env:
+          HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "::error::The secret VERCEL_DEPLOY_HOOK is not set in this repository, so stoic.vaccone.software was not rebuilt. It is the URL of a deploy hook for the branch main of the Vercel project stoic. Set it, then rerun this workflow."
+            exit 1
+          fi
+          curl -fsS --max-time 60 -X POST -o /dev/null "$HOOK"
+
+      - name: Check that the website names the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASED: ${{ github.event.release.tag_name }}
+        run: |
+          tag=$RELEASED
+          if [ -z "$tag" ]; then
+            tag=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '[.[] | select(.draft | not)] | sort_by(.published_at) | last | .tag_name')
+          fi
+          for _ in $(seq 30); do
+            page=$(curl -fsS --max-time 20 https://stoic.vaccone.software/changelog/ || true)
+            if grep -qF "/releases/tag/$tag\"" <<< "$page"; then
+              echo "stoic.vaccone.software has $tag."
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::stoic.vaccone.software does not have $tag 10 minutes after its build was asked for. Look at the last deployment of the project stoic on Vercel, then rerun this workflow."
+          exit 1
+
+  documentation:
+    name: the release has its documentation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check for docs-root.tgz
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASED: ${{ github.event.release.tag_name }}
+        run: |
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '[.[] | select(.draft | not)] | sort_by(.published_at) | map(select(env.RELEASED == "" or .tag_name == env.RELEASED)) | last | "\(.tag_name) \([.assets[].name] | index("docs-root.tgz") != null)"')
+          case "$release" in
+            *" true") echo "${release% *} has docs-root.tgz." ;;
+            *)
+              echo "::error::${release% *} was published without docs-root.tgz, and releases here are immutable, so it can never have it. The website's /docs stays at the newest release that does. Make the next release with scripts/release.sh, which attaches it."
+              exit 1
+              ;;
+          esac

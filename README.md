@@ -408,6 +408,20 @@ patterns to replace in order of payoff.
 wants the rules in one place: which primitive to reach for, the patterns
 to replace, and the conventions this repository holds itself to.
 
+## Releasing
+
+For maintainers: `scripts/release.sh X.Y.Z NOTES.md --prerelease` (or
+`--stable`; add `--dry-run` to rehearse) builds the documentation, attaches it
+to a draft release and publishes it. A plain `gh release create` would lose the
+documentation of that version for good, because a published release cannot be
+given another file.
+
+Publishing runs [release.yml](.github/workflows/release.yml), which asks Vercel
+to build [the website](https://github.com/Vaccone-Software/stoic-site) and
+checks that it names the new version. It needs the Actions secret
+`VERCEL_DEPLOY_HOOK` in this repository: the URL of a deploy hook for the branch
+`main` of the Vercel project `stoic`.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
