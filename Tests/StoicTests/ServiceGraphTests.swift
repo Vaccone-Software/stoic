@@ -192,20 +192,24 @@ struct ServiceGraphTests {
     @Test(.failureMode("design/08", "a stop hangs")) func aStopThatHangsIsAbandonedAfterItsTimeoutAndTheRestStillStop() async throws {
         let clock = TestClock()
         let log = OrderLog()
+        let stopping = TestGate()
         let run = Task {
+            defer { stopping.open() }
             try await withTestAmbient(clock: clock) {
                 let graph = try ServiceGraph(label: "app") {
                     Provide(Self.database) { _ in Database(name: "main") } stop: { _, _ in log.append("stop database") }
                     Provide(Self.sync, needs: [Self.database.any], stopTimeout: .seconds(5)) { services in
                         Sync(database: services[Self.database])
                     } stop: { _, _ in
+                        stopping.open()
                         try? await Ambient.sleep(for: .seconds(3600))
                     }
                 }
                 try await graph.run { _ in }
             }
         }
-        #expect(await eventually { clock.pendingDeadlines.contains { $0.offset == .seconds(5) } })
+        await stopping.wait()
+        try #require(await eventually { clock.pendingDeadlines.contains { $0.offset == .seconds(5) } })
         await clock.advance(by: .seconds(5))
         try await run.value
         #expect(log.values == ["stop database"])
@@ -286,7 +290,9 @@ struct ServiceGraphReviewTests {
         let clock = TestClock()
         let release = TestGate()
         let started = TestGate()
+        defer { release.open() }
         let run = Task {
+            defer { started.open() }
             try await withTestAmbient(clock: clock) {
                 let graph = try ServiceGraph(label: "app") {
                     Provide(Self.slow, startTimeout: .seconds(3600)) { _ in
@@ -302,7 +308,8 @@ struct ServiceGraphReviewTests {
                 try await graph.run(startGrace: .seconds(5)) { _ in }
             }
         }
-        #expect(await eventually { clock.pendingDeadlines.contains { $0.offset == .seconds(5) } })
+        await started.wait()
+        try #require(await eventually { clock.pendingDeadlines.contains { $0.offset == .seconds(5) } })
         await clock.advance(by: .seconds(5))
         do {
             try await run.value
@@ -311,7 +318,6 @@ struct ServiceGraphReviewTests {
             #expect(service.name == "failing")
             #expect(underlying is Boom)
         }
-        release.open()
     }
 
     @Test func aStartTimeoutIsADeadlineRejection() async {
