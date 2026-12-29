@@ -145,3 +145,6 @@ Package.swift`) only for an escape a reviewer should see.
   recorded outside locks; no type named `Stoic`.
 - **Commits:** small and focused, each building and passing tests, with a
   message that says what changed and why.
+- **After a release:** publishing one runs `.github/workflows/docs.yml`, which
+  builds its DocC reference for stoic.vaccone.software/docs. If GitHub has no
+  Mac for it, the last reference stays up: rerun it.
