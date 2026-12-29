@@ -145,11 +145,3 @@ Package.swift`) only for an escape a reviewer should see.
   recorded outside locks; no type named `Stoic`.
 - **Commits:** small and focused, each building and passing tests, with a
   message that says what changed and why.
-- **Releases:** only with `scripts/release.sh X.Y.Z NOTES.md
-  --prerelease|--stable`, from a clean commit on `origin/main`, on a Mac with
-  Xcode 27; `--dry-run` first. It attaches the DocC reference
-  (`docs-root.tgz`), which the website's `/docs` is made of, to a draft, and
-  then publishes. Never a plain `gh release create`, nor the Publish button:
-  releases are immutable, so one published without its documentation can never
-  have it. The script creates the tag; do not push one first. Publishing
-  runs `.github/workflows/release.yml`, which updates the website.
